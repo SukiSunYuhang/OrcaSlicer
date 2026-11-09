@@ -96,6 +96,8 @@ endif()
 # --- end common link libs ---
 
 
+add_subdirectory(plugin_host)
+
 add_subdirectory(libnest2d)
 add_subdirectory(libslic3r)
 add_subdirectory(slic3rutils)

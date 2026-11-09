@@ -738,6 +738,10 @@ if(WIN32 AND SLIC3R_WIDGET_INSPECTOR)
     list(APPEND SLIC3R_GUI_SOURCES GUI/WidgetInspector.cpp GUI/WidgetInspector.hpp)
 endif()
 
+list(APPEND SLIC3R_GUI_SOURCES
+    plugin/PythonPluginBridge.cpp
+)
+
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/GeneratedConfig.hpp.in
                ${CMAKE_CURRENT_BINARY_DIR}/GeneratedConfig.hpp
                @ONLY)
@@ -763,7 +767,43 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SLIC3R_GUI_SOURCES})
 encoding_check(libslic3r_gui)
 
 find_package(libnoise REQUIRED)
-target_link_libraries(libslic3r_gui libslic3r cereal::cereal imgui imguizmo minilzo GLEW::GLEW OpenGL::GL hidapi ${wxWidgets_LIBRARIES} glfw libcurl OpenSSL::SSL OpenSSL::Crypto noise::noise nanosvg)
+
+# Bundled CPython lives in the deps prefix. pybind11 is headers only.
+set(_bundled_python_version "3.12.13")
+set(_bundled_python_abi "312")
+set(_bundled_python_root "${CMAKE_PREFIX_PATH}/libpython")
+set(Python3_ROOT_DIR "${_bundled_python_root}" CACHE PATH "Root directory for bundled Python" FORCE)
+set(Python3_USE_STATIC_LIBS OFF)
+set(Python3_FIND_STRATEGY LOCATION)
+set(Python3_FIND_IMPLEMENTATIONS CPython)
+if(WIN32)
+    set(Python3_FIND_REGISTRY NEVER)
+    set(Python3_EXECUTABLE "${_bundled_python_root}/python.exe" CACHE FILEPATH "Bundled Python executable" FORCE)
+    set(Python3_INCLUDE_DIR "${_bundled_python_root}/include" CACHE PATH "Bundled Python include directory" FORCE)
+    set(Python3_LIBRARY "${_bundled_python_root}/libs/python${_bundled_python_abi}.lib" CACHE FILEPATH "Bundled Python embed import library" FORCE)
+elseif(APPLE)
+    set(Python3_FIND_FRAMEWORK NEVER)
+endif()
+find_package(Python3 ${_bundled_python_version} EXACT REQUIRED COMPONENTS Interpreter Development.Embed)
+
+include(FetchContent)
+FetchContent_Declare(
+    pybind11
+    URL https://github.com/pybind/pybind11/archive/refs/tags/v2.13.6.zip
+)
+FetchContent_GetProperties(pybind11)
+if(NOT pybind11_POPULATED)
+    FetchContent_Populate(pybind11)
+endif()
+if(NOT TARGET pybind11::embed)
+    add_library(pybind11_embed INTERFACE)
+    target_include_directories(pybind11_embed INTERFACE "${pybind11_SOURCE_DIR}/include")
+    target_link_libraries(pybind11_embed INTERFACE Python3::Python)
+    target_compile_definitions(pybind11_embed INTERFACE PYBIND11_SIMPLE_GIL_MANAGEMENT)
+    add_library(pybind11::embed ALIAS pybind11_embed)
+endif()
+
+target_link_libraries(libslic3r_gui libslic3r cereal::cereal imgui imguizmo minilzo GLEW::GLEW OpenGL::GL hidapi ${wxWidgets_LIBRARIES} glfw libcurl OpenSSL::SSL OpenSSL::Crypto noise::noise nanosvg pybind11::embed)
 
 # Root fix for the L3 layer: app-layer symbols referenced by the GUI library
 # (sentryReportLog / common::get_flutter_version / common::get_profile_version /

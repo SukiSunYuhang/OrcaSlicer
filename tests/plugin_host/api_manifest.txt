@@ -1,0 +1,20 @@
+Polygon.area scripts/polygon_area.py 500000000000.0
+Polygon.size scripts/polygon_size.py 3
+Polygon.is_valid scripts/polygon_is_valid.py True
+Polygon.is_counter_clockwise scripts/polygon_is_counter_clockwise.py True
+Polygon.is_clockwise scripts/polygon_is_clockwise.py False
+Polygon.make_counter_clockwise scripts/polygon_make_counter_clockwise.py False
+Polygon.make_clockwise scripts/polygon_make_clockwise.py True
+Polygon.length scripts/polygon_length.py 3414214
+Polygon.centroid scripts/polygon_centroid.py 333333 333333
+Polygon.contains scripts/polygon_contains.py True
+Polygon.translate scripts/polygon_translate.py 5 7
+Polygon.rotate scripts/polygon_rotate.py True
+Polygon.rotate_center scripts/polygon_rotate_center.py True
+Polygon.scale scripts/polygon_scale.py 2000000
+Polygon.reverse scripts/polygon_reverse.py 1000000
+Polygon.douglas_peucker scripts/polygon_douglas_peucker.py 3
+Polygon.simplify scripts/polygon_simplify.py 1
+Polygon.offset scripts/polygon_offset.py True
+Polygon.points scripts/polygon_points.py 7
+Polygon.set_points scripts/polygon_set_points.py 3

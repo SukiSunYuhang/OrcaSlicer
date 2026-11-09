@@ -1,0 +1,6 @@
+poly = orca.host.Polygon()
+poly.append(orca.host.Point(0, 0))
+poly.append(orca.host.Point(1000000, 0))
+poly.append(orca.host.Point(0, 1000000))
+poly.douglas_peucker(1.0)
+print(poly.size())

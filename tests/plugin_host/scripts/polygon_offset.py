@@ -1,0 +1,6 @@
+poly = orca.host.Polygon()
+poly.append(orca.host.Point(0, 0))
+poly.append(orca.host.Point(1000000, 0))
+poly.append(orca.host.Point(0, 1000000))
+grown = poly.offset(10000)
+print(len(grown) >= 1 and grown[0].area() > poly.area())
