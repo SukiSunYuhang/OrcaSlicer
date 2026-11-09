@@ -6762,6 +6762,19 @@ void PrintConfigDef::init_fff_params()
                      "Otherwise, the rectilinear pattern will be used by default.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("plugins", coStrings);
+    def->label = L("Plugins Used");
+    def->tooltip = L("Plugin capabilities referenced by this preset, stored as name;uuid;capability.");
+    def->mode = comDevelop;
+    def->set_default_value(new ConfigOptionStrings());
+
+    def = this->add("slicing_pipeline_plugin", coStrings);
+    def->label = L("Slicing Pipeline Plugin");
+    def->tooltip = L("Capability names invoked after each slicing step. The resolved references are stored in plugins.");
+    def->plugin_type = "slicing-pipeline";
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionStrings());
 }
 
 void PrintConfigDef::init_extruder_option_keys()

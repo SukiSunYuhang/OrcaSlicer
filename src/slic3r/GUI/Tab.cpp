@@ -1762,6 +1762,10 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         return;
     }
 
+    if (const ConfigOptionDef* opt_def = m_config->def() ? m_config->def()->get(opt_key) : nullptr;
+        opt_def && opt_def->is_plugin_backed())
+        m_config->update_plugin_manifest();
+
     if (opt_key == "compatible_prints")
         this->compatible_widget_reload(m_compatible_prints);
     if (opt_key == "compatible_printers")
