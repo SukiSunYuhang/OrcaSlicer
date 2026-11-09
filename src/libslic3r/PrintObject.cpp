@@ -401,6 +401,7 @@ void PrintObject::make_perimeters()
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
 
     this->set_done(posPerimeters);
+    m_print->notify_slicing_pipeline_step(this, posPerimeters, false);
 }
 
 void PrintObject::prepare_infill()
@@ -540,6 +541,7 @@ void PrintObject::prepare_infill()
 #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
 
     this->set_done(posPrepareInfill);
+    m_print->notify_slicing_pipeline_step(this, posPrepareInfill, false);
 }
 
 void PrintObject::infill()
@@ -568,6 +570,7 @@ void PrintObject::infill()
         ### $_->fill_surfaces->clear for map @{$_->regions}, @{$object->layers};
         */
         this->set_done(posInfill);
+        m_print->notify_slicing_pipeline_step(this, posInfill, false);
     }
 }
 
@@ -588,6 +591,7 @@ void PrintObject::ironing()
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Ironing in parallel - end";
         this->set_done(posIroning);
+        m_print->notify_slicing_pipeline_step(this, posIroning, false);
     }
 }
 
@@ -631,6 +635,7 @@ void PrintObject::detect_overhangs_for_lift()
             });
 
         this->set_done(posDetectOverhangsForLift);
+        m_print->notify_slicing_pipeline_step(this, posDetectOverhangsForLift, false);
     }
 }
 
@@ -724,6 +729,7 @@ void PrintObject::simplify_extrusion_path()
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Simplify wall extrusion path of object in parallel - end";
         this->set_done(posSimplifyPath);
+        m_print->notify_slicing_pipeline_step(this, posSimplifyPath, false);
     }
 
     if (this->set_started(posSimplifyInfill)) {

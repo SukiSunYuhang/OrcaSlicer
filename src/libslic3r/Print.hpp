@@ -877,6 +877,10 @@ public:
     ApplyStatus         apply(const Model &model, DynamicPrintConfig config) override;
 
     void                process(long long *time_cost_with_cache = nullptr, bool use_cache = false) override;
+    // object is null and is_print_step is true for PrintStep values (psWipeTower, psSkirtBrim).
+    // Otherwise step is a PrintObjectStep. No-op unless a hook is installed and slicing_pipeline_plugin is set.
+    void                notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step);
+    static void         set_slicing_pipeline_hook_fn(std::function<void(PrintObject*, int, bool)> fn);
     // Exports G-code into a file name based on the path_template, returns the file path of the generated G-code file.
     // If preview_data is not null, the preview_data is filled in for the G-code visualization (not used by the command line Slic3r).
     std::string         export_gcode(const std::string& path_template, GCodeProcessorResult* result, ThumbnailsGeneratorCallback thumbnail_cb = nullptr);
@@ -1053,6 +1057,10 @@ private:
     void                _make_skirt();
     void                _make_wipe_tower();
     void                finalize_first_layer_convex_hull();
+    void                update_slicing_pipeline_plugin_active();
+
+    static std::function<void(PrintObject*, int, bool)> s_slicing_pipeline_hook_fn;
+    bool                m_pipeline_plugin_active { false };
 
     // Islands of objects and their supports extruded at the 1st layer.
     Polygons            first_layer_islands() const;

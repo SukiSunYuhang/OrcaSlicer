@@ -2408,6 +2408,29 @@ std::map<ObjectID, unsigned int> getObjectExtruderMap(const Print& print) {
 }
 
 // Slicing process, running at a background thread.
+std::function<void(PrintObject*, int, bool)> Print::s_slicing_pipeline_hook_fn;
+
+void Print::set_slicing_pipeline_hook_fn(std::function<void(PrintObject*, int, bool)> fn)
+{
+    s_slicing_pipeline_hook_fn = std::move(fn);
+}
+
+void Print::update_slicing_pipeline_plugin_active()
+{
+    m_pipeline_plugin_active = false;
+    if (!s_slicing_pipeline_hook_fn)
+        return;
+    const auto* names = this->full_print_config().option<ConfigOptionStrings>("slicing_pipeline_plugin");
+    m_pipeline_plugin_active = names && std::any_of(names->values.begin(), names->values.end(),
+        [](const std::string& value) { return !value.empty(); });
+}
+
+void Print::notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step)
+{
+    if (m_pipeline_plugin_active && s_slicing_pipeline_hook_fn)
+        s_slicing_pipeline_hook_fn(object, step, is_print_step);
+}
+
 void Print::process(long long *time_cost_with_cache, bool use_cache)
 {
     long long start_time = 0, end_time = 0;
@@ -2420,6 +2443,8 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": this=%1%, enter, use_cache=%2%, object size=%3%")%this%use_cache%m_objects.size();
     if (m_objects.empty())
         return;
+
+    this->update_slicing_pipeline_plugin_active();
 
     for (PrintObject *obj : m_objects)
         obj->clear_shared_object();
@@ -2562,6 +2587,10 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             }
         }
 
+        std::vector<char> support_was_done(m_objects.size());
+        for (size_t i = 0; i < m_objects.size(); ++i)
+            support_was_done[i] = m_objects[i]->is_step_done(posSupportMaterial);
+
         tbb::parallel_for(tbb::blocked_range<int>(0, int(m_objects.size())),
             [this, need_slicing_objects](const tbb::blocked_range<int>& range) {
                 for (int i = range.begin(); i < range.end(); i++) {
@@ -2576,6 +2605,10 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 }
             }
         );
+
+        for (size_t i = 0; i < m_objects.size(); ++i)
+            if (!support_was_done[i] && m_objects[i]->is_step_done(posSupportMaterial))
+                this->notify_slicing_pipeline_step(m_objects[i], posSupportMaterial, false);
 
         for (PrintObject* obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
@@ -2609,7 +2642,10 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 obj->make_perimeters();
                 obj->infill();
                 obj->ironing();
+                const bool support_was_done = obj->is_step_done(posSupportMaterial);
                 obj->generate_support_material();
+                if (!support_was_done && obj->is_step_done(posSupportMaterial))
+                    this->notify_slicing_pipeline_step(obj, posSupportMaterial, false);
                 obj->detect_overhangs_for_lift();
                 obj->estimate_curled_extrusions();
             }
@@ -2636,6 +2672,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 throw Slic3r::SlicingError("The print is empty. The model is not printable with current print settings.");
         }
         this->set_done(psWipeTower);
+        this->notify_slicing_pipeline_step(nullptr, psWipeTower, true);
     }
     if (this->has_wipe_tower()) {
         m_fake_wipe_tower.set_pos({ m_config.wipe_tower_x.get_at(m_plate_index), m_config.wipe_tower_y.get_at(m_plate_index) });
@@ -2721,6 +2758,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
         this->finalize_first_layer_convex_hull();
         this->set_done(psSkirtBrim);
+        this->notify_slicing_pipeline_step(nullptr, psSkirtBrim, true);
 
         if (time_cost_with_cache) {
             end_time = (long long)Slic3r::Utils::get_current_time_utc();
