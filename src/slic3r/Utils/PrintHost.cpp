@@ -1,4 +1,5 @@
 #include "PrintHost.hpp"
+#include "libslic3r/LifecycleEvents.hpp"
 
 #include <vector>
 #include <thread>
@@ -322,12 +323,34 @@ void PrintHostJobQueue::priv::remove_source()
 void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 {
     emit_progress(0);   // Indicate the upload is starting
+    const std::string upload_filename = the_job.upload_data.source_path.filename().string();
+    {
+        LifecycleEventContext ctx;
+        ctx.name = upload_filename;
+        ctx.code = LifecycleEvtCode::Ok;
+        fire_lifecycle_event(LifecycleEvent::UploadStarted, ctx);
+    }
 
-    bool success = the_job.printhost->upload(std::move(the_job.upload_data),
+    bool success = false;
+    std::string error;
+    try {
+        success = the_job.printhost->upload(std::move(the_job.upload_data),
         [this](Http::Progress progress, bool &cancel)   { this->progress_fn(std::move(progress), cancel); },
         [this](wxString error)                          { this->error_fn(std::move(error)); },
         [this](wxString tag, wxString host)             { this->info_fn(std::move(tag), std::move(host)); }
     );
+    } catch (const std::exception& e) {
+        error = e.what();
+        this->error_fn(wxString::FromUTF8(error));
+    }
+
+    {
+        LifecycleEventContext ctx;
+        ctx.name = upload_filename;
+        ctx.code = success ? LifecycleEvtCode::Ok : LifecycleEvtCode::Error;
+        ctx.msg = error;
+        fire_lifecycle_event(LifecycleEvent::UploadFinished, ctx);
+    }
 
     if (success) {
         emit_progress(100);

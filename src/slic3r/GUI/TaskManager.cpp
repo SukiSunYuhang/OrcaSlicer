@@ -1,4 +1,5 @@
 #include "TaskManager.hpp"
+#include "libslic3r/LifecycleEvents.hpp"
 
 #include "libslic3r/Thread.hpp"
 #include "nlohmann/json.hpp"
@@ -214,17 +215,24 @@ int TaskManager::schedule(TaskStateInfo* task)
     boost::thread* new_sending_thread = new boost::thread();
     *new_sending_thread = Slic3r::create_thread(
         [this, task] {
+            LifecycleEventContext start_ctx;
+            start_ctx.name = task->params().project_name;
+            start_ctx.device_id = task->params().dev_id;
+            start_ctx.job_id = std::to_string(task->task_info_id);
+            start_ctx.source = "task_manager";
+            fire_lifecycle_event(LifecycleEvent::PrintJobStarted, start_ctx);
+
+            int result = -1;
             if (!m_agent) {
                 BOOST_LOG_TRIVIAL(trace) << "task_manager: NetworkAgent is nullptr";
-                return;
-            }
-            assert(m_agent);
+            } else {
 // DEBUG FOR TEST
 #if 0
-            int result = start_print_test(task->get_params(), task->update_status_fn, task->cancel_fn, task->wait_fn);
+            result = start_print_test(task->get_params(), task->update_status_fn, task->cancel_fn, task->wait_fn);
 #else
-            int result = m_agent->start_print(task->get_params(), task->update_status_fn, task->cancel_fn, task->wait_fn);
+            result = m_agent->start_print(task->get_params(), task->update_status_fn, task->cancel_fn, task->wait_fn);
 #endif
+            }
             if (result == 0) {
                 last_sent_timestamp = std::chrono::system_clock::now();
                 task->set_sent_time(last_sent_timestamp);
@@ -237,7 +245,16 @@ int TaskManager::schedule(TaskStateInfo* task)
                     task->set_state(TaskState::TS_SEND_CANCELED);
                 }
             }
-     
+
+            LifecycleEventContext finish_ctx;
+            finish_ctx.name = task->params().project_name;
+            finish_ctx.device_id = task->params().dev_id;
+            finish_ctx.job_id = std::to_string(task->task_info_id);
+            finish_ctx.source = "task_manager";
+            finish_ctx.code = result == 0 ? LifecycleEvtCode::Ok : (task->is_canceled() ? LifecycleEvtCode::Warn : LifecycleEvtCode::Error);
+            finish_ctx.msg = result == 0 ? "" : (task->is_canceled() ? "cancelled" : "failed");
+            fire_lifecycle_event(LifecycleEvent::PrintJobFinished, finish_ctx);
+
             /* remove from sending task list */
             m_scedule_mutex.lock();
             auto it = std::find(m_scedule_list.begin(), m_scedule_list.end(), task);

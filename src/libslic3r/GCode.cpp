@@ -17,6 +17,7 @@
 #include "ShortestPath.hpp"
 #include "MixedFilament.hpp"
 #include "Print.hpp"
+#include "LifecycleEvents.hpp"
 #include "Utils.hpp"
 #include "ClipperUtils.hpp"
 #include "libslic3r.h"
@@ -2168,6 +2169,37 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
     GCodeProcessor::s_IsBBLPrinter = print->is_BBL_printer();
     print->set_started(psGCodeExport);
 
+    struct GCodeExportEvent {
+        Print* print;
+        const char* path;
+        bool succeeded = false;
+        GCodeExportEvent(Print* print, const char* path) : print(print), path(path)
+        {
+            LifecycleEventContext ctx;
+            ctx.id = std::to_string(print->model().id().id);
+            ctx.name = print->get_model_name();
+            ctx.code = LifecycleEvtCode::Ok;
+            ctx.msg = path;
+            ctx.cancellation_check = [print]() { return print->canceled(); };
+            fire_lifecycle_event(LifecycleEvent::GCodeExportStarted, ctx);
+        }
+        ~GCodeExportEvent()
+        {
+            if (succeeded)
+                return;
+            try {
+                LifecycleEventContext ctx;
+                ctx.id = std::to_string(print->model().id().id);
+                ctx.name = print->get_model_name();
+                ctx.code = LifecycleEvtCode::Error;
+                ctx.msg = path ? path : "";
+                ctx.cancellation_check = [this]() { return print->canceled(); };
+                fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, ctx);
+            } catch (...) {
+            }
+        }
+    } export_event(print, path);
+
     // check if any custom gcode contains keywords used by the gcode processor to
     // produce time estimation and gcode toolpaths
     std::vector<std::pair<std::string, std::string>> validation_res = DoExport::validate_custom_gcode(*print);
@@ -2308,6 +2340,16 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
 
     BOOST_LOG_TRIVIAL(info) << "Exporting G-code finished" << log_memory_info();
     print->set_done(psGCodeExport);
+    export_event.succeeded = true;
+    {
+        LifecycleEventContext ctx;
+        ctx.id = std::to_string(print->model().id().id);
+        ctx.name = print->get_model_name();
+        ctx.code = LifecycleEvtCode::Ok;
+        ctx.msg = path;
+        ctx.cancellation_check = [print]() { return print->canceled(); };
+        fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, ctx);
+    }
 
     if (is_BBL_Printer())
         result->label_object_enabled = m_enable_exclude_object;

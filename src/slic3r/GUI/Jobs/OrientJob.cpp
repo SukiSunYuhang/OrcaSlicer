@@ -1,6 +1,7 @@
 #include "OrientJob.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/LifecycleEvents.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -215,6 +216,12 @@ void OrientJob::finalize(bool canceled, std::exception_ptr &eptr)
         mesh.apply();
     }
 
+    if (!m_selected.empty()) {
+        LifecycleEventContext ctx;
+        ctx.code = LifecycleEvtCode::Ok;
+        ctx.msg = "auto_oriented";
+        fire_lifecycle_event(LifecycleEvent::ObjectTransformed, ctx);
+    }
 
     m_plater->update();
 
