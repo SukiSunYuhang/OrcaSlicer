@@ -735,7 +735,11 @@ if(ORCA_UPDATER_SIG_KEY_B64)
 endif()
 
 if(WIN32 AND SLIC3R_WIDGET_INSPECTOR)
-    list(APPEND SLIC3R_GUI_SOURCES GUI/WidgetInspector.cpp GUI/WidgetInspector.hpp)
+    list(APPEND SLIC3R_GUI_SOURCES
+        GUI/WidgetInspector.cpp
+        GUI/WidgetInspector.hpp
+        plugin/host/PluginHostUi.cpp
+        plugin/host/PluginHostUi.hpp)
 endif()
 
 list(APPEND SLIC3R_GUI_SOURCES
@@ -750,6 +754,7 @@ list(APPEND SLIC3R_GUI_SOURCES
     plugin/PythonInterpreter.cpp
     plugin/PythonPluginBridge.cpp
     plugin/host/PluginHostData.cpp
+    plugin/host/PluginHostScene.cpp
     plugin/pluginTypes/pages/PagesPluginCapability.cpp
     plugin/pluginTypes/script/ScriptPluginCapability.cpp
     plugin/pluginTypes/slicingPipeline/SlicingPipelinePluginCapability.cpp

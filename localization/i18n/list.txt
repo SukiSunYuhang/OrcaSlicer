@@ -192,6 +192,7 @@ src/slic3r/plugin/PluginManager.cpp
 src/slic3r/plugin/PluginResolver.cpp
 src/slic3r/plugin/PythonPluginBridge.cpp
 src/slic3r/plugin/host/PluginHostData.cpp
+src/slic3r/plugin/host/PluginHostUi.cpp
 src/slic3r/plugin/pluginTypes/pages/PagesPluginCapability.cpp
 src/slic3r/plugin/pluginTypes/script/ScriptPluginCapability.cpp
 src/slic3r/plugin/pluginTypes/slicingPipeline/SlicingPipelinePluginCapability.cpp

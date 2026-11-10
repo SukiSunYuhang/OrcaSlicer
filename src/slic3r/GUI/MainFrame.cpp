@@ -72,6 +72,7 @@
 #include "ConfigWizard.hpp"
 #include "Widgets/WebView.hpp"
 #include "DailyTips.hpp"
+#include "slic3r/plugin/host/PluginHostUi.hpp"
 
 #ifdef _WIN32
 #include <dbt.h>
@@ -2464,6 +2465,11 @@ static wxMenu* generate_help_menu()
         };
         new DelayedReleaseTimer(dlg); // Timer will delete itself
     });
+
+    if constexpr (Slic3r::host_api_browser_enabled()) {
+        append_menu_item(helpMenu, wxID_ANY, _L("Host API"), _L("Browse orca.host and run registered calls"),
+            [](wxCommandEvent&) { Slic3r::open_host_api_browser(); });
+    }
 
     // About
 #ifndef __APPLE__
