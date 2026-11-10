@@ -505,6 +505,19 @@ if (WIN32)
             )
         endforeach ()
 
+        # The loader resolves python312.dll beside the executable. The interpreter
+        # then looks for the standard library in <exe>/python.
+        add_custom_command(TARGET Snapmaker_Orca POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_PREFIX_PATH}/libpython/python312.dll"
+                "${CMAKE_PREFIX_PATH}/libpython/vcruntime140.dll"
+                "${CMAKE_PREFIX_PATH}/libpython/vcruntime140_1.dll"
+                "$<TARGET_FILE_DIR:Snapmaker_Orca>"
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_PREFIX_PATH}/libpython" "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+            COMMENT "Copying Python runtime next to the executable"
+            VERBATIM)
+
         # For multi-config generators (Visual Studio), copy DLLs for all configurations
         foreach (CONF ${CMAKE_CONFIGURATION_TYPES})
             if ("${CONF}" STREQUAL "Debug")
@@ -526,6 +539,16 @@ if (WIN32)
             COMMENT "Symlinking the resources directory into the build tree"
             VERBATIM
         )
+        add_custom_command(TARGET Snapmaker_Orca POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_PREFIX_PATH}/libpython/python312.dll"
+                "${CMAKE_PREFIX_PATH}/libpython/vcruntime140.dll"
+                "${CMAKE_PREFIX_PATH}/libpython/vcruntime140_1.dll"
+                "$<TARGET_FILE_DIR:Snapmaker_Orca>"
+            COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_PREFIX_PATH}/libpython" "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+            COMMENT "Copying Python runtime next to the executable"
+            VERBATIM)
         # Copy DLLs for single-config generators
         if ("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
             Snapmaker_Orca_copy_dlls(COPY_DLLS "Debug" "d" output_dlls_Debug)
@@ -642,6 +665,12 @@ if (WIN32)
         install(TARGETS Snapmaker_Orca_app_gui RUNTIME DESTINATION ".")
     endif ()
     install(FILES ${output_dlls_${build_type}} DESTINATION ".")
+    install(FILES
+        "${CMAKE_PREFIX_PATH}/libpython/python312.dll"
+        "${CMAKE_PREFIX_PATH}/libpython/vcruntime140.dll"
+        "${CMAKE_PREFIX_PATH}/libpython/vcruntime140_1.dll"
+        DESTINATION ".")
+    install(DIRECTORY "${CMAKE_PREFIX_PATH}/libpython/" DESTINATION "python")
     # MESA llvmpipe software-OpenGL fallback: the snapmaker-orca.exe shim loads
     # <install>/mesa/opengl32.dll before Snapmaker_Orca.dll whenever the system
     # OpenGL driver is unusable (< 2.0, e.g. disabled GPU -> GDI generic 1.1),
