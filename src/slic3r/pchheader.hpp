@@ -198,4 +198,10 @@
 #include "GUI/format.hpp"
 #endif // _WIN32
 
+// wx 3.1 setup.h does `#define pid_t int`. Python's pyconfig.h and boost.process
+// then fail to parse their own pid_t typedefs.
+#ifdef pid_t
+#undef pid_t
+#endif
+
 #endif // __cplusplus
