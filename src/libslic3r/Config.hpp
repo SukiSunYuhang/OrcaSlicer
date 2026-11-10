@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -2230,6 +2231,15 @@ private:
 
     static std::function<std::string(std::string, std::string)> resolve_capability_fn;
 };
+
+struct PluginCapabilityRef
+{
+    std::string name;
+    std::string capability_name;
+    std::string uuid;
+};
+
+std::optional<PluginCapabilityRef> parse_capability_ref(const std::string& value);
 
 // Configuration store with dynamic number of configuration values.
 // In Slic3r, the dynamic config is mostly used at the user interface layer.

@@ -19,6 +19,8 @@
 #include "slic3r/Utils/PresetUpdater.hpp"
 #include "slic3r/Config/Version.hpp"
 #include "libslic3r/MixedFilament.hpp"
+#include "slic3r/plugin/PluginManager.hpp"
+#include "slic3r/plugin/PythonInterpreter.hpp"
 
 // Localization headers: include libslic3r version first so everything in this file
 // uses the slic3r/GUI version (the macros will take precedence over the functions).
@@ -1251,6 +1253,19 @@ void GUI_App::post_init()
            }
         }
     }
+    try {
+        PluginManager& plugin_mgr = PluginManager::instance();
+        if (plugin_mgr.initialize()) {
+            plugin_mgr.discover_plugins(false, true);
+            for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
+                if (!plugin_mgr.is_plugin_loaded(plugin_key))
+                    plugin_mgr.load_plugin(plugin_key, false);
+            }
+        }
+    } catch (const std::exception& ex) {
+        BOOST_LOG_TRIVIAL(error) << "Plugin startup failed: " << ex.what();
+    }
+
     BOOST_LOG_TRIVIAL(info) << "finished post_init";
 //BBS: remove the single instance currently
 #ifdef _WIN32
@@ -2076,6 +2091,8 @@ GUI_App::~GUI_App()
         BOOST_LOG_TRIVIAL(warning) << "~GUI_App: version-check callbacks still in flight, proceeding with teardown";
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": enter");
+    Slic3r::PluginManager::instance().shutdown();
+    Slic3r::PythonInterpreter::instance().shutdown();
     if (app_config != nullptr) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy app_config");
         delete app_config;

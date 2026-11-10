@@ -739,7 +739,20 @@ if(WIN32 AND SLIC3R_WIDGET_INSPECTOR)
 endif()
 
 list(APPEND SLIC3R_GUI_SOURCES
+    plugin/CloudPluginService.cpp
+    plugin/PluginAuditManager.cpp
+    plugin/PluginConfig.cpp
+    plugin/PluginFsUtils.cpp
+    plugin/PluginHooks.cpp
+    plugin/PluginLoader.cpp
+    plugin/PluginManager.cpp
+    plugin/PluginResolver.cpp
+    plugin/PythonInterpreter.cpp
     plugin/PythonPluginBridge.cpp
+    plugin/host/PluginHostData.cpp
+    plugin/pluginTypes/pages/PagesPluginCapability.cpp
+    plugin/pluginTypes/script/ScriptPluginCapability.cpp
+    plugin/pluginTypes/slicingPipeline/SlicingPipelinePluginCapability.cpp
 )
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/GeneratedConfig.hpp.in

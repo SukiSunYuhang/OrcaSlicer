@@ -2409,9 +2409,9 @@ std::map<ObjectID, unsigned int> getObjectExtruderMap(const Print& print) {
 }
 
 // Slicing process, running at a background thread.
-std::function<void(PrintObject*, int, bool)> Print::s_slicing_pipeline_hook_fn;
+std::function<void(Print*, PrintObject*, int, bool)> Print::s_slicing_pipeline_hook_fn;
 
-void Print::set_slicing_pipeline_hook_fn(std::function<void(PrintObject*, int, bool)> fn)
+void Print::set_slicing_pipeline_hook_fn(std::function<void(Print*, PrintObject*, int, bool)> fn)
 {
     s_slicing_pipeline_hook_fn = std::move(fn);
 }
@@ -2429,7 +2429,7 @@ void Print::update_slicing_pipeline_plugin_active()
 void Print::notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step)
 {
     if (m_pipeline_plugin_active && s_slicing_pipeline_hook_fn)
-        s_slicing_pipeline_hook_fn(object, step, is_print_step);
+        s_slicing_pipeline_hook_fn(this, object, step, is_print_step);
 }
 
 void Print::process(long long *time_cost_with_cache, bool use_cache)

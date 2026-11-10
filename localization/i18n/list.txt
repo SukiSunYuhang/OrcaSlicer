@@ -182,3 +182,16 @@ src/slic3r/GUI/BackgroundSlicingProcess.cpp
 src/slic3r/GUI/Gizmos/GLGizmoBrimEars.cpp
 src/slic3r/GUI/MixedFilamentBatchDialog.cpp
 src/slic3r/GUI/MixedColorMatchHelpers.cpp
+src/slic3r/plugin/CloudPluginService.cpp
+src/slic3r/plugin/PluginAuditManager.cpp
+src/slic3r/plugin/PluginConfig.cpp
+src/slic3r/plugin/PluginFsUtils.cpp
+src/slic3r/plugin/PluginHooks.cpp
+src/slic3r/plugin/PluginLoader.cpp
+src/slic3r/plugin/PluginManager.cpp
+src/slic3r/plugin/PluginResolver.cpp
+src/slic3r/plugin/PythonPluginBridge.cpp
+src/slic3r/plugin/host/PluginHostData.cpp
+src/slic3r/plugin/pluginTypes/pages/PagesPluginCapability.cpp
+src/slic3r/plugin/pluginTypes/script/ScriptPluginCapability.cpp
+src/slic3r/plugin/pluginTypes/slicingPipeline/SlicingPipelinePluginCapability.cpp
