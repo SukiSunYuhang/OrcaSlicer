@@ -100,23 +100,11 @@ py::list points_to_list(const Points& points)
     return out;
 }
 
-Vec3d tuple_to_vec3(py::handle source, const char* what)
-{
-    if (!py::isinstance<py::sequence>(source) || py::isinstance<py::str>(source) || py::len(source) != 3)
-        throw py::value_error(std::string(what) + " must be (x, y, z)");
-    py::sequence xyz = source.cast<py::sequence>();
-    return Vec3d(xyz[0].cast<double>(), xyz[1].cast<double>(), xyz[2].cast<double>());
-}
-
 void register_geometry(py::module_& host)
 {
-    // Millimetres. Returned by value from meshes and models, and constructible so a
-    // headless script can build one without a loaded project.
+    // Millimetres. Returned by value from meshes and models. No constructor: a script
+    // reads the box an object already has, matching the upstream host API.
     py::class_<BoundingBoxf3>(host, "BoundingBox")
-        .def(py::init([](py::handle min_point, py::handle max_point) {
-                 return BoundingBoxf3(tuple_to_vec3(min_point, "BoundingBox.min"),
-                                      tuple_to_vec3(max_point, "BoundingBox.max"));
-             }), py::arg("min"), py::arg("max"), "Example: (0, 0, 0), (2, 4, 6)")
         .def_property_readonly("defined", [](const BoundingBoxf3& box) { return box.defined; })
         .def_property_readonly("min", [](const BoundingBoxf3& box) { return vec3_to_tuple(box.min); })
         .def_property_readonly("max", [](const BoundingBoxf3& box) { return vec3_to_tuple(box.max); })
@@ -129,7 +117,14 @@ void register_geometry(py::module_& host)
         .def_property("x", [](const Point& point) { return point.x(); },
                           [](Point& point, coord_t value) { point.x() = value; })
         .def_property("y", [](const Point& point) { return point.y(); },
-                          [](Point& point, coord_t value) { point.y() = value; });
+                          [](Point& point, coord_t value) { point.y() = value; })
+        .def("__add__", [](const Point& left, const Point& right) { return Point(left + right); }, py::is_operator())
+        .def("__sub__", [](const Point& left, const Point& right) { return Point(left - right); }, py::is_operator())
+        .def("__mul__", [](const Point& point, double factor) { return Point(point.x() * factor, point.y() * factor); },
+             py::is_operator())
+        .def("__repr__", [](const Point& point) {
+            return "orca.host.Point(" + std::to_string(point.x()) + ", " + std::to_string(point.y()) + ")";
+        });
 
     py::class_<Polygon>(host, "Polygon")
         .def(py::init<>())
@@ -140,7 +135,6 @@ void register_geometry(py::module_& host)
         .def("make_counter_clockwise", [](Polygon& polygon) { return polygon.make_counter_clockwise(); })
         .def("make_clockwise", [](Polygon& polygon) { return polygon.make_clockwise(); })
         .def("area", [](const Polygon& polygon) { return polygon.area(); })
-        .def("length", [](const Polygon& polygon) { return polygon.length(); })
         .def("centroid", [](const Polygon& polygon) { return polygon.centroid(); })
         .def("contains", [](const Polygon& polygon, const Point& point) { return polygon.contains(point); },
              py::arg("point"))
@@ -149,8 +143,6 @@ void register_geometry(py::module_& host)
         .def("rotate", [](Polygon& polygon, double angle) { polygon.rotate(angle); }, py::arg("angle"))
         .def("rotate", [](Polygon& polygon, double angle, const Point& center) { polygon.rotate(angle, center); },
              py::arg("angle"), py::arg("center"))
-        .def("scale", [](Polygon& polygon, double factor) { polygon.scale(factor); }, py::arg("factor"))
-        .def("reverse", [](Polygon& polygon) { polygon.reverse(); })
         .def("douglas_peucker", [](Polygon& polygon, double tolerance) { polygon.douglas_peucker(tolerance); },
              py::arg("tolerance"))
         .def("simplify", [](const Polygon& polygon, double tolerance) {
@@ -245,31 +237,13 @@ void register_geometry(py::module_& host)
              }, py::arg("other"));
 
     // Lists, not numpy views: the embedded interpreter does not ship numpy.
+    // No constructor. A mesh is read from a ModelVolume, and the copy Python holds
+    // is not the shared mesh stored on that volume.
     py::class_<TriangleMesh>(host, "TriangleMesh")
-        .def(py::init([](py::handle vertices, py::handle faces) {
-                 if (!py::isinstance<py::sequence>(vertices) || py::isinstance<py::str>(vertices))
-                     throw py::value_error("vertices must be a sequence of (x, y, z)");
-                 if (!py::isinstance<py::sequence>(faces) || py::isinstance<py::str>(faces))
-                     throw py::value_error("faces must be a sequence of (i, j, k)");
-                 std::vector<Vec3f> points;
-                 for (py::handle item : vertices) {
-                     const Vec3d point = tuple_to_vec3(item, "vertex");
-                     points.emplace_back(static_cast<float>(point.x()), static_cast<float>(point.y()), static_cast<float>(point.z()));
-                 }
-                 std::vector<Vec3i32> indices;
-                 for (py::handle item : faces) {
-                     if (!py::isinstance<py::sequence>(item) || py::len(item) != 3)
-                         throw py::value_error("each triangle must be (i, j, k)");
-                     py::sequence triangle = item.cast<py::sequence>();
-                     indices.emplace_back(triangle[0].cast<int32_t>(), triangle[1].cast<int32_t>(), triangle[2].cast<int32_t>());
-                 }
-                 return TriangleMesh(std::move(points), std::move(indices));
-             }), py::arg("vertices"), py::arg("faces"),
-             "Example: [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]")
         .def("vertex_count", [](const TriangleMesh& mesh) { return mesh.its.vertices.size(); })
         .def("triangle_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })
-        .def("facets_count", [](const TriangleMesh& mesh) { return mesh.facets_count(); })
-        .def("is_empty", [](const TriangleMesh& mesh) { return mesh.empty(); })
+        .def("facets_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })
+        .def("is_empty", [](const TriangleMesh& mesh) { return mesh.its.indices.empty(); })
         .def("vertices", [](const TriangleMesh& mesh) {
             py::list out;
             for (const stl_vertex& vertex : mesh.its.vertices)
@@ -300,8 +274,13 @@ void register_geometry(py::module_& host)
             const stl_triangle_vertex_indices& triangle = mesh.its.indices[index];
             return py::make_tuple(triangle[0], triangle[1], triangle[2]);
         }, py::arg("index"))
-        .def("volume", [](TriangleMesh& mesh) { return mesh.volume(); })
-        .def("bounding_box", [](const TriangleMesh& mesh) { return mesh.bounding_box(); })
+        .def("volume", [](const TriangleMesh& mesh) { return mesh.stats().volume; })
+        .def("bounding_box", [](const TriangleMesh& mesh) {
+            const TriangleMeshStats& stats = mesh.stats();
+            if (stats.number_of_facets == 0)
+                return BoundingBoxf3();
+            return BoundingBoxf3(stats.min.cast<double>(), stats.max.cast<double>());
+        })
         .def("is_manifold", [](const TriangleMesh& mesh) { return mesh.stats().manifold(); });
 }
 
@@ -322,7 +301,9 @@ void register_slicing(py::module_& host)
         .export_values();
 
     py::class_<Surface>(host, "Surface")
-        .def(py::init<SurfaceType, const ExPolygon&>(), py::arg("surface_type"), py::arg("expolygon"))
+        .def(py::init([](SurfaceType type, const ExPolygon& expolygon) { return Surface(type, expolygon); }),
+             py::arg("surface_type"), py::arg("expolygon"))
+        .def(py::init([](SurfaceType type) { return Surface(type); }), py::arg("surface_type"))
         .def_readwrite("surface_type", &Surface::surface_type)
         .def_readwrite("expolygon", &Surface::expolygon)
         .def_readwrite("thickness", &Surface::thickness)

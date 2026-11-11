@@ -138,19 +138,14 @@ def _split_default(part):
 # Plain-language notes for parameters whose names are not self-explanatory.
 # The example is shown separately and, when the binding has no default, is also the starting value.
 _PARAM_HELP = {
-    ("BoundingBox", "min"): "较小的那个角，单位是毫米。写成 (x, y, z)：左右、前后、离底板的高度。",
-    ("BoundingBox", "max"): "对角，单位同样是毫米。x、y、z 都要大于 min 里对应的数。宽 2 mm、深 4 mm、高 6 mm 就写成 (2, 4, 6)。",
     ("Point", "x"): "横坐标，整数。1 个单位是 0.000001 毫米，1000000 才是 1 毫米。",
     ("Point", "y"): "纵坐标，单位和 x 相同。",
-    ("TriangleMesh", "vertices"): "顶点列表，单位毫米。每一项是一个 (x, y, z)。",
-    ("TriangleMesh", "faces"): "三角形列表。每一项是三个顶点序号，从 0 开始，对应 vertices 里的顺序。",
     ("TriangleMesh", "index"): "从 0 开始的序号。顶点个数或三角形个数范围内的一个整数。",
     ("Polygon", "point"): "要检测的点，写成 (x, y)。整数，1000000 等于 1 毫米。",
     ("Polygon", "x"): "沿横向移动的距离，整数，单位同 Point。1000000 大约是向右 1 毫米。",
     ("Polygon", "y"): "沿纵向移动的距离，整数，单位同 x。",
     ("Polygon", "angle"): "逆时针转过的弧度，不是角度。1.5708 大约是 90 度，3.1416 大约是 180 度。",
     ("Polygon", "center"): "绕着哪一个点转，写成 (x, y)，单位同 Point。",
-    ("Polygon", "factor"): "缩放倍数。1 是保持原样，2 是放大到两倍。",
     ("Polygon", "tolerance"): "允许离开原来边线的距离，整数，单位同 Point。1000 大约是 0.001 毫米。",
     ("Polygon", "delta"): "向外扩的距离，整数，单位同 Point。负数是向内缩。1000000 大约是 1 毫米。",
     ("Polygon", "points"): "顶点，按顺序至少 3 个，每个写成 (x, y)。1000000 等于 1 毫米。",
