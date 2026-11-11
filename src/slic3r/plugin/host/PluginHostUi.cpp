@@ -494,7 +494,7 @@ void register_host_ui(py::module_& host)
         [](std::string html, std::string title, int width, int height, py::object on_message, py::object on_close) {
             return open_window(std::move(html), std::move(title), width, height, std::move(on_message), std::move(on_close));
         },
-        py::arg("html"), py::arg("title") = "orca.host", py::arg("width") = 1100, py::arg("height") = 720,
+        py::arg("html"), py::arg("title") = "OrcaSlicer", py::arg("width") = 820, py::arg("height") = 600,
         py::arg("on_message") = py::none(), py::arg("on_close") = py::none(),
         "Open an HTML window and return a UiWindow. The page calls on_message with its payload. "
         "The window stays open after this call returns.");

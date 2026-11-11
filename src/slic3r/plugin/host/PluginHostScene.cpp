@@ -1,4 +1,6 @@
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/libslic3r.h"
@@ -64,9 +66,8 @@ void run_on_ui(const std::function<void()>& function)
 
 GUI::Plater* current_plater()
 {
-    require_main_thread("plater");
     if (wxTheApp == nullptr)
-        throw std::runtime_error("The application is not running");
+        throw std::runtime_error("OrcaSlicer application is not initialized");
     GUI::Plater* plater = GUI::wxGetApp().plater();
     if (plater == nullptr)
         throw std::runtime_error("Plater is not available");
@@ -75,9 +76,8 @@ GUI::Plater* current_plater()
 
 PresetBundle* current_preset_bundle()
 {
-    require_main_thread("preset_bundle");
     if (wxTheApp == nullptr)
-        throw std::runtime_error("The application is not running");
+        throw std::runtime_error("OrcaSlicer application is not initialized");
     PresetBundle* bundle = GUI::wxGetApp().preset_bundle;
     if (bundle == nullptr)
         throw std::runtime_error("Preset bundle is not available");
@@ -288,11 +288,9 @@ py::dict app_info()
 
 py::object gl_info()
 {
-    require_main_thread("gl_info");
-    GUI::Plater* plater = wxTheApp == nullptr ? nullptr : GUI::wxGetApp().plater();
-    if (plater == nullptr || plater->get_view3D_canvas3D() == nullptr)
-        return py::none();
     const GUI::OpenGLManager::GLInfo& info = GUI::OpenGLManager::get_gl_info();
+    if (!info.is_detected())
+        return py::none();
     py::dict out;
     out["vendor"]       = info.get_vendor();
     out["renderer"]     = info.get_renderer();
@@ -322,17 +320,16 @@ py::object selected_printer()
 void register_model(py::module_& host)
 {
     py::enum_<ModelVolumeType>(host, "ModelVolumeType")
-        .value("INVALID", ModelVolumeType::INVALID)
-        .value("MODEL_PART", ModelVolumeType::MODEL_PART)
-        .value("NEGATIVE_VOLUME", ModelVolumeType::NEGATIVE_VOLUME)
-        .value("PARAMETER_MODIFIER", ModelVolumeType::PARAMETER_MODIFIER)
-        .value("SUPPORT_BLOCKER", ModelVolumeType::SUPPORT_BLOCKER)
-        .value("SUPPORT_ENFORCER", ModelVolumeType::SUPPORT_ENFORCER)
-        .export_values();
+        .value("Invalid", ModelVolumeType::INVALID)
+        .value("ModelPart", ModelVolumeType::MODEL_PART)
+        .value("NegativeVolume", ModelVolumeType::NEGATIVE_VOLUME)
+        .value("ParameterModifier", ModelVolumeType::PARAMETER_MODIFIER)
+        .value("SupportBlocker", ModelVolumeType::SUPPORT_BLOCKER)
+        .value("SupportEnforcer", ModelVolumeType::SUPPORT_ENFORCER);
 
     py::class_<ModelVolume, std::unique_ptr<ModelVolume, py::nodelete>>(host, "ModelVolume")
         .def("id", [](const ModelVolume& volume) { return volume.id().id; })
-        .def_readwrite("name", &ModelVolume::name)
+        .def_readonly("name", &ModelVolume::name)
         .def("type", &ModelVolume::type)
         .def("is_model_part", &ModelVolume::is_model_part)
         .def("is_modifier", &ModelVolume::is_modifier)
@@ -349,7 +346,12 @@ void register_model(py::module_& host)
              "Volume matrix as four rows of four numbers.")
         .def("facets_count", [](const ModelVolume& volume) { return volume.mesh().facets_count(); })
         .def("volume", [](const ModelVolume& volume) { return volume.mesh().stats().volume; })
-        .def("bounding_box", [](const ModelVolume& volume) { return volume.mesh().bounding_box(); })
+        .def("bounding_box", [](const ModelVolume& volume) {
+            const TriangleMeshStats& stats = volume.mesh().stats();
+            if (stats.number_of_facets == 0)
+                return BoundingBoxf3();
+            return BoundingBoxf3(stats.min.cast<double>(), stats.max.cast<double>());
+        })
         .def("is_manifold", [](const ModelVolume& volume) { return volume.mesh().stats().manifold(); })
         .def("mesh", [](const ModelVolume& volume) { return volume.mesh(); })
         .def("mesh_errors_count", [](const ModelVolume& volume) { return volume.get_repaired_errors_count(); })
@@ -364,7 +366,7 @@ void register_model(py::module_& host)
 
     py::class_<ModelInstance, std::unique_ptr<ModelInstance, py::nodelete>>(host, "ModelInstance")
         .def("id", [](const ModelInstance& instance) { return instance.id().id; })
-        .def_readwrite("printable", &ModelInstance::printable)
+        .def_readonly("printable", &ModelInstance::printable)
         .def("is_printable", &ModelInstance::is_printable)
         .def("offset", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_offset()); })
         .def("rotation", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_rotation()); })
@@ -383,37 +385,18 @@ void register_model(py::module_& host)
         })
         .def("offset_to_assembly", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_offset_to_assembly()); })
         .def("bounding_box", [](const ModelInstance& instance) {
-            if (!wxIsMainThread() || wxTheApp == nullptr)
-                throw std::runtime_error("ModelInstance.bounding_box() must be called from the UI thread");
-            GUI::Plater* plater = GUI::wxGetApp().plater();
-            if (plater == nullptr)
-                throw std::runtime_error("Plater is not available");
-            auto find_owner = [&](Model& model) -> ModelObject* {
-                for (ModelObject* object : model.objects) {
-                    if (object == nullptr)
-                        continue;
-                    for (const ModelInstance* candidate : object->instances)
-                        if (candidate == &instance)
-                            return object;
-                }
-                return nullptr;
-            };
-            if (ModelObject* object = find_owner(plater->model()))
-                return object->instance_bounding_box(instance);
-            if (!plater->get_partplate_list().get_plate_list().empty()) {
-                Model& printed = const_cast<Model&>(plater->get_partplate_list().get_current_fff_print().model());
-                if (ModelObject* object = find_owner(printed))
-                    return object->instance_bounding_box(instance);
-            }
-            throw std::runtime_error("This instance is not on the current plate");
+            const ModelObject* object = instance.get_object();
+            if (object == nullptr)
+                return BoundingBoxf3();
+            return object->instance_bounding_box(instance);
         });
 
     py::class_<ModelObject, std::unique_ptr<ModelObject, py::nodelete>>(host, "ModelObject")
         .def("id", [](const ModelObject& object) { return object.id().id; })
-        .def_readwrite("name", &ModelObject::name)
-        .def_readwrite("module_name", &ModelObject::module_name)
-        .def_readwrite("input_file", &ModelObject::input_file)
-        .def_readwrite("printable", &ModelObject::printable)
+        .def_readonly("name", &ModelObject::name)
+        .def_readonly("module_name", &ModelObject::module_name)
+        .def_readonly("input_file", &ModelObject::input_file)
+        .def_readonly("printable", &ModelObject::printable)
         .def("instance_count", [](const ModelObject& object) { return object.instances.size(); })
         .def("volume_count", [](const ModelObject& object) { return object.volumes.size(); })
         .def("instances", [](py::object self) {
@@ -507,8 +490,7 @@ void register_presets(py::module_& host)
         .value("Printer", Preset::TYPE_PRINTER)
         .value("PhysicalPrinter", Preset::TYPE_PHYSICAL_PRINTER)
         .value("Plate", Preset::TYPE_PLATE)
-        .value("Model", Preset::TYPE_MODEL)
-        .export_values();
+        .value("Model", Preset::TYPE_MODEL);
 
     py::class_<Preset, std::unique_ptr<Preset, py::nodelete>>(host, "Preset")
         .def_readonly("type", &Preset::type)
@@ -610,22 +592,22 @@ void register_ui_controls(py::module_& host)
 {
     auto ui = host.def_submodule("ui", "Interface calls. They run on the UI thread.");
     py::enum_<GUI::NotificationManager::NotificationLevel>(ui, "NotificationLevel")
-        .value("ProgressBar", GUI::NotificationManager::NotificationLevel::ProgressBarNotificationLevel)
-        .value("Hint", GUI::NotificationManager::NotificationLevel::HintNotificationLevel)
-        .value("Regular", GUI::NotificationManager::NotificationLevel::RegularNotificationLevel)
-        .value("PrintInfo", GUI::NotificationManager::NotificationLevel::PrintInfoNotificationLevel)
-        .value("PrintInfoShort", GUI::NotificationManager::NotificationLevel::PrintInfoShortNotificationLevel)
-        .value("Important", GUI::NotificationManager::NotificationLevel::ImportantNotificationLevel)
-        .value("Warning", GUI::NotificationManager::NotificationLevel::WarningNotificationLevel)
-        .value("SeriousWarning", GUI::NotificationManager::NotificationLevel::SeriousWarningNotificationLevel)
-        .value("Error", GUI::NotificationManager::NotificationLevel::ErrorNotificationLevel)
+        .value("ProgressBarNotificationLevel", GUI::NotificationManager::NotificationLevel::ProgressBarNotificationLevel)
+        .value("HintNotificationLevel", GUI::NotificationManager::NotificationLevel::HintNotificationLevel)
+        .value("RegularNotificationLevel", GUI::NotificationManager::NotificationLevel::RegularNotificationLevel)
+        .value("PrintInfoNotificationLevel", GUI::NotificationManager::NotificationLevel::PrintInfoNotificationLevel)
+        .value("PrintInfoShortNotificationLevel", GUI::NotificationManager::NotificationLevel::PrintInfoShortNotificationLevel)
+        .value("ImportantNotificationLevel", GUI::NotificationManager::NotificationLevel::ImportantNotificationLevel)
+        .value("WarningNotificationLevel", GUI::NotificationManager::NotificationLevel::WarningNotificationLevel)
+        .value("SeriousWarningNotificationLevel", GUI::NotificationManager::NotificationLevel::SeriousWarningNotificationLevel)
+        .value("ErrorNotificationLevel", GUI::NotificationManager::NotificationLevel::ErrorNotificationLevel)
         .export_values();
 
     ui.def("message", &ui_message, py::arg("text"), py::arg("title") = "OrcaSlicer", py::arg("buttons") = "ok",
            py::arg("icon") = "info",
            "Show a modal message box. buttons is ok, ok_cancel, yes_no or yes_no_cancel. "
            "icon is info, warning, error or question. Returns ok, cancel, yes or no.");
-    ui.def("push_notification", &ui_push_notification, py::arg("level"), py::arg("text"), py::arg("hyper_text") = "",
+    ui.def("push_notification", &ui_push_notification, py::arg("notification_level"), py::arg("text"), py::arg("hyper_text") = "",
            py::arg("on_click") = py::none(),
            "Push a plater notification. on_click, when set, is called on the UI thread with no arguments.");
 
@@ -673,7 +655,12 @@ void register_ui_controls(py::module_& host)
             py::gil_scoped_release release;
             run_on_ui([&] { live_dialog(handle)->stop_pulse(); });
         })
-        .def("close", [](ProgressHandle& handle) { handle.close(); });
+        .def("close", [](ProgressHandle& handle) { handle.close(); })
+        .def("__enter__", [](ProgressHandle& handle) -> ProgressHandle& { return handle; }, py::return_value_policy::reference)
+        .def("__exit__", [](ProgressHandle& handle, py::object, py::object, py::object) {
+            handle.close();
+            return false;
+        });
 
     ui.def("create_progress_dialog", &make_progress, py::arg("title"), py::arg("message"), py::arg("maximum") = 100,
            py::arg("style") = progress_style, "Open a progress dialog and return it.");
@@ -704,7 +691,7 @@ void register_host_scene(py::module_& host)
              "The plater's live model. A slicing hook should use its Print.model() instead.");
     host.def("preset_bundle", []() { return hold_existing(current_preset_bundle()); });
     host.def("app_info", &app_info, "version, mode and language of the running app. UI thread only.");
-    host.def("gl_info", &gl_info, "OpenGL vendor, renderer, version and glsl_version. None before the 3D view exists.");
+    host.def("gl_info", &gl_info, "OpenGL vendor, renderer, version and glsl_version. None before OpenGL has been detected.");
     host.def("selected_printer", &selected_printer,
              "model_id, connection, online, connected and firmware of the printer selected in the device list. "
              "None when none is selected.");
