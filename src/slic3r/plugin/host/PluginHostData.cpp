@@ -544,4 +544,28 @@ void register_host_data(py::module_& host)
     register_host_ui(host);
 }
 
+template <class T>
+py::object hold_published(T* value)
+{
+    if (value == nullptr)
+        return py::none();
+    return py::cast(std::unique_ptr<T, py::nodelete>(value));
+}
+
+void publish_slicing_fixture(py::dict& globals, Print* print, PrintObject* print_object, Layer* layer, Layer* upper,
+                             LayerRegion* region, PrintRegion* print_region, ExtrusionPath* path, ExtrusionLoop* loop,
+                             ExtrusionMultiPath* multi, ExtrusionEntityCollection* collection)
+{
+    globals["fixture_print"] = hold_published(print);
+    globals["fixture_print_object"] = hold_published(print_object);
+    globals["fixture_layer"] = hold_published(layer);
+    globals["fixture_upper_layer"] = hold_published(upper);
+    globals["fixture_region"] = hold_published(region);
+    globals["fixture_print_region"] = hold_published(print_region);
+    globals["fixture_path"] = hold_published(path);
+    globals["fixture_loop"] = hold_published(loop);
+    globals["fixture_multipath"] = hold_published(multi);
+    globals["fixture_collection"] = hold_published(collection);
+}
+
 } // namespace Slic3r

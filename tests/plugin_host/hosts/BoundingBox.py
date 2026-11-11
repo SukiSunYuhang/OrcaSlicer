@@ -1,10 +1,10 @@
-# Headless. Coordinates are millimetres. One call per bound member.
+# Headless. BoundingBox has no constructor; it comes back from a mesh.
 import orca
 
-box = orca.host.BoundingBox((0, 0, 0), (2, 4, 6))
+box = fixture_volume.bounding_box()
 print("defined", box.defined)
-print("min", box.min)
-print("max", box.max)
-print("size", box.size)
-print("center", box.center)
-print("radius", box.radius)
+print("min", len(box.min))
+print("max", len(box.max))
+print("size", len(box.size))
+print("center", len(box.center))
+print("radius", box.radius > 0)

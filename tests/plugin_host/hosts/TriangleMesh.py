@@ -1,10 +1,7 @@
-# Headless. Vertices are millimetres. Lists stand in for the numpy views.
+# Headless. The mesh is the copy returned by a model volume.
 import orca
 
-mesh = orca.host.TriangleMesh(
-    [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
-    [(0, 1, 2), (0, 3, 1), (0, 2, 3), (1, 3, 2)],
-)
+mesh = fixture_volume.mesh()
 print("vertex_count", mesh.vertex_count())
 print("triangle_count", mesh.triangle_count())
 print("facets_count", mesh.facets_count())
@@ -16,5 +13,5 @@ print("vertex", mesh.vertex(0))
 print("triangle", mesh.triangle(0))
 print("volume", mesh.volume())
 box = mesh.bounding_box()
-print("bounding_box", box.defined, box.size)
+print("bounding_box", box.defined, len(box.size))
 print("is_manifold", mesh.is_manifold())

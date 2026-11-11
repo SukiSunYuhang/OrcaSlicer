@@ -699,4 +699,20 @@ void register_host_scene(py::module_& host)
     register_ui_controls(host);
 }
 
+template <class T>
+py::object hold_published(T* value)
+{
+    if (value == nullptr)
+        return py::none();
+    return py::cast(std::unique_ptr<T, py::nodelete>(value));
+}
+
+void publish_model_fixture(py::dict& globals, Model* model, ModelObject* object, ModelVolume* volume, ModelInstance* instance)
+{
+    globals["fixture_model"] = hold_published(model);
+    globals["fixture_object"] = hold_published(object);
+    globals["fixture_volume"] = hold_published(volume);
+    globals["fixture_instance"] = hold_published(instance);
+}
+
 } // namespace Slic3r
