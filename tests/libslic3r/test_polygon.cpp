@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
 
@@ -11,6 +12,13 @@ SCENARIO("Converted Perl tests", "[Polygon]") {
         Polygon cw_square(ccw_square);
         cw_square.reverse();
 
+        THEN("empty polygon simplify and douglas_peucker do not read a missing first point") {
+            Polygon empty;
+            REQUIRE(empty.simplify(1.).empty());
+            empty.douglas_peucker(1.);
+            REQUIRE(empty.points.empty());
+            REQUIRE(ExPolygon().simplify(1.).empty());
+        }
         THEN("ccw_square is valid") {
             REQUIRE(ccw_square.is_valid());
         }

@@ -95,9 +95,12 @@ bool Polygon::make_clockwise()
 
 void Polygon::douglas_peucker(double tolerance)
 {
+    if (this->points.empty())
+        return;
     this->points.push_back(this->points.front());
     Points p = MultiPoint::_douglas_peucker(this->points, tolerance);
-    p.pop_back();
+    if (!p.empty())
+        p.pop_back();
     this->points = std::move(p);
 }
 
@@ -113,6 +116,10 @@ void Polygon::round_to_grid(double grid_size)
 
 Polygons Polygon::simplify(double tolerance) const
 {
+    // An empty contour has no first point to close. Returning no polygons matches "nothing to simplify".
+    if (this->points.empty())
+        return {};
+
     // Works on CCW polygons only, CW contour will be reoriented to CCW by Clipper's simplify_polygons()!
     assert(this->is_counter_clockwise());
 
@@ -121,7 +128,8 @@ Polygons Polygon::simplify(double tolerance) const
     Points points = this->points;
     points.push_back(points.front());
     Polygon p(MultiPoint::_douglas_peucker(points, tolerance));
-    p.points.pop_back();
+    if (!p.points.empty())
+        p.points.pop_back();
     
     Polygons pp;
     pp.push_back(p);

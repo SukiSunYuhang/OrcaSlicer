@@ -14,7 +14,7 @@ Polygon.rotate_center scripts/polygon_rotate_center.py True
 Polygon.scale scripts/polygon_scale.py 2000000
 Polygon.reverse scripts/polygon_reverse.py 1000000
 Polygon.douglas_peucker scripts/polygon_douglas_peucker.py 3
-Polygon.simplify scripts/polygon_simplify.py 1
+Polygon.simplify scripts/polygon_simplify.py 1 0
 Polygon.offset scripts/polygon_offset.py True
 Polygon.points scripts/polygon_points.py 7
 Polygon.set_points scripts/polygon_set_points.py 3

@@ -234,20 +234,26 @@ Polygons ExPolygon::simplify_p(double tolerance) const
     Polygons pp;
     pp.reserve(this->holes.size() + 1);
     // contour
-    {
+    if (!this->contour.points.empty()) {
         Polygon p = this->contour;
         p.points.push_back(p.points.front());
         p.points = MultiPoint::_douglas_peucker(p.points, tolerance);
-        p.points.pop_back();
+        if (!p.points.empty())
+            p.points.pop_back();
         pp.emplace_back(std::move(p));
     }
     // holes
     for (Polygon p : this->holes) {
+        if (p.points.empty())
+            continue;
         p.points.push_back(p.points.front());
         p.points = MultiPoint::_douglas_peucker(p.points, tolerance);
-        p.points.pop_back();
+        if (!p.points.empty())
+            p.points.pop_back();
         pp.emplace_back(std::move(p));
     }
+    if (pp.empty())
+        return {};
     return simplify_polygons(pp);
 }
 
