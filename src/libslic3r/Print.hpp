@@ -879,7 +879,8 @@ public:
     void                process(long long *time_cost_with_cache = nullptr, bool use_cache = false) override;
     // object is null and is_print_step is true for PrintStep values (psWipeTower, psSkirtBrim).
     // Otherwise step is a PrintObjectStep. The Print* is this print, including plate-level steps
-    // where object is null. No-op unless a hook is installed and slicing_pipeline_plugin is set.
+    // where object is null. No-op unless a hook is installed. An empty slicing_pipeline_plugin
+    // still notifies, and the hook runs every enabled pipeline capability.
     void                notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step);
     static void         set_slicing_pipeline_hook_fn(std::function<void(Print*, PrintObject*, int, bool)> fn);
     // Exports G-code into a file name based on the path_template, returns the file path of the generated G-code file.

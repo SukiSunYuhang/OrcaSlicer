@@ -15,6 +15,8 @@
 
 #include <boost/log/trivial.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <exception>
 #include <memory>
 #include <string>
@@ -79,6 +81,40 @@ void install_lifecycle_event_hook()
     });
 }
 
+void run_slicing_pipeline_capability(Print* print, PrintObject* object, int step, bool is_print_step,
+                                     const std::shared_ptr<SlicingPipelinePluginCapability>& cap,
+                                     const std::string& capability_name)
+{
+    ExecutionResult result;
+    try {
+        PythonGILState gil;
+        if (!gil)
+            throw std::runtime_error("Python interpreter is shutting down");
+        if (print->canceled())
+            throw CanceledException();
+        SlicingPipelineContext ctx;
+        ctx.orca_version  = SLIC3R_VERSION;
+        ctx.step          = step;
+        ctx.is_print_step = is_print_step;
+        ctx.print         = print;
+        ctx.object        = object;
+        result = cap->execute(ctx);
+    } catch (const CanceledException&) {
+        throw;
+    } catch (const std::exception& ex) {
+        throw SlicingError(GUI::format(_u8L("Slicing pipeline plugin '%1%' error: %2%"),
+                                       capability_name, ex.what()));
+    }
+    if (result.status == PluginResult::FatalError)
+        throw SlicingError(GUI::format(_u8L("Slicing pipeline plugin '%1%' error: %2%"),
+                                       capability_name, result.message));
+    if (!result.message.empty()) {
+        const char* step_name = is_print_step ? print_step_name(step) : object_step_name(step);
+        BOOST_LOG_TRIVIAL(info) << "Slicing pipeline plugin '" << capability_name
+                                << "' [" << step_name << "]: " << result.message;
+    }
+}
+
 void install_slicing_pipeline_hook()
 {
     Print::set_slicing_pipeline_hook_fn(
@@ -87,41 +123,29 @@ void install_slicing_pipeline_hook()
                 return;
             const auto* caps  = print->config().option<ConfigOptionStrings>("slicing_pipeline_plugin");
             const auto* plugs = print->full_print_config().option<ConfigOptionStrings>("plugins");
-            if (caps == nullptr || caps->values.empty())
+            const bool named = caps != nullptr && std::any_of(caps->values.begin(), caps->values.end(),
+                [](const std::string& value) { return !value.empty(); });
+            if (named) {
+                execute_capabilities_from_refs<SlicingPipelinePluginCapability>(
+                    *caps, plugs, PluginCapabilityType::SlicingPipeline,
+                    [&](std::shared_ptr<SlicingPipelinePluginCapability> cap, const PluginCapabilityRef& ref) {
+                        run_slicing_pipeline_capability(print, object, step, is_print_step, cap, ref.capability_name);
+                    });
                 return;
+            }
 
-            execute_capabilities_from_refs<SlicingPipelinePluginCapability>(
-                *caps, plugs, PluginCapabilityType::SlicingPipeline,
-                [&](std::shared_ptr<SlicingPipelinePluginCapability> cap, const PluginCapabilityRef& ref) {
-                    ExecutionResult result;
-                    try {
-                        PythonGILState gil;
-                        if (!gil)
-                            throw std::runtime_error("Python interpreter is shutting down");
-                        if (print->canceled())
-                            throw CanceledException();
-                        SlicingPipelineContext ctx;
-                        ctx.orca_version  = SLIC3R_VERSION;
-                        ctx.step          = step;
-                        ctx.is_print_step = is_print_step;
-                        ctx.print         = print;
-                        ctx.object        = object;
-                        result = cap->execute(ctx);
-                    } catch (const CanceledException&) {
-                        throw;
-                    } catch (const std::exception& ex) {
-                        throw SlicingError(GUI::format(_u8L("Slicing pipeline plugin '%1%' error: %2%"),
-                                                       ref.capability_name, ex.what()));
-                    }
-                    if (result.status == PluginResult::FatalError)
-                        throw SlicingError(GUI::format(_u8L("Slicing pipeline plugin '%1%' error: %2%"),
-                                                       ref.capability_name, result.message));
-                    if (!result.message.empty()) {
-                        const char* step_name = is_print_step ? print_step_name(step) : object_step_name(step);
-                        BOOST_LOG_TRIVIAL(info) << "Slicing pipeline plugin '" << ref.capability_name
-                                                << "' [" << step_name << "]: " << result.message;
-                    }
-                });
+            // No preset entry: run every enabled slicing-pipeline capability.
+            PluginManager& plugin_mgr = PluginManager::instance();
+            if (!plugin_mgr.wait_for_all_plugin_loads(std::chrono::seconds(10))) {
+                BOOST_LOG_TRIVIAL(warning) << "Slicing Pipeline: timed out waiting for plugin loads; enabled capabilities may be skipped";
+            }
+            const auto enabled = plugin_mgr.get_plugin_capabilities("", PluginCapabilityType::SlicingPipeline, true);
+            for (const auto& capability : enabled) {
+                auto pipeline = std::dynamic_pointer_cast<SlicingPipelinePluginCapability>(capability);
+                if (!pipeline)
+                    continue;
+                run_slicing_pipeline_capability(print, object, step, is_print_step, pipeline, pipeline->get_name());
+            }
         });
 }
 

@@ -2418,12 +2418,9 @@ void Print::set_slicing_pipeline_hook_fn(std::function<void(Print*, PrintObject*
 
 void Print::update_slicing_pipeline_plugin_active()
 {
-    m_pipeline_plugin_active = false;
-    if (!s_slicing_pipeline_hook_fn)
-        return;
-    const auto* names = this->full_print_config().option<ConfigOptionStrings>("slicing_pipeline_plugin");
-    m_pipeline_plugin_active = names && std::any_of(names->values.begin(), names->values.end(),
-        [](const std::string& value) { return !value.empty(); });
+    // The hook itself decides whether any pipeline plugin should run. An empty
+    // slicing_pipeline_plugin option still reaches it, so a loaded plugin needs no preset edit.
+    m_pipeline_plugin_active = static_cast<bool>(s_slicing_pipeline_hook_fn);
 }
 
 void Print::notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step)
