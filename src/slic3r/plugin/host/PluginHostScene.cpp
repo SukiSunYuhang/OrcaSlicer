@@ -7,6 +7,7 @@
 #include "slic3r/GUI/DeviceManager.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/NotificationManager.hpp"
 #include "slic3r/GUI/OpenGLManager.hpp"
@@ -684,6 +685,49 @@ void register_host_scene(py::module_& host)
             require_main_thread("project_path");
             return GUI::into_u8(plater.get_project_filename(".3mf"));
         }, "Path the project was last opened from or saved to. Empty when it has never been saved.");
+
+    host.def("add_cube", [](double side_mm) {
+        require_main_thread("add_cube");
+        if (!(side_mm > 0.0))
+            side_mm = 20.0;
+        GUI::Plater* plater = current_plater();
+        GUI::ObjectList* list = wxGetApp().obj_list();
+        if (plater == nullptr || list == nullptr)
+            throw std::runtime_error("The plate is not ready");
+        // Run after this call returns. The page message handler holds the GIL, and the
+        // slicing hook needs that lock; doing the work here deadlocks the UI thread.
+        plater->CallAfter([plater, list, side_mm]() {
+            GUI::Plater::TakeSnapshot snapshot(plater, "Add cube");
+            list->load_mesh_object(make_cube(side_mm, side_mm, side_mm), wxString::FromUTF8("Cube"));
+            if (wxGetApp().mainframe != nullptr)
+                wxGetApp().mainframe->update_title();
+        });
+    }, py::arg("side_mm") = 20.0, "Add a cube, in millimeters, on the current plate. UI thread only. The cube is added after this call returns.");
+    host.def("reslice", []() {
+        require_main_thread("reslice");
+        GUI::Plater* plater = current_plater();
+        if (plater == nullptr)
+            throw std::runtime_error("The plate is not ready");
+        plater->CallAfter([plater]() { plater->reslice(); });
+    }, "Start slicing the current plate after this call returns. UI thread only.");
+    host.def("add_cube_and_slice", [](double side_mm) {
+        require_main_thread("add_cube_and_slice");
+        if (!(side_mm > 0.0))
+            side_mm = 20.0;
+        GUI::Plater* plater = current_plater();
+        GUI::ObjectList* list = wxGetApp().obj_list();
+        if (plater == nullptr || list == nullptr)
+            throw std::runtime_error("The plate is not ready");
+        plater->CallAfter([plater, list, side_mm]() {
+            {
+                GUI::Plater::TakeSnapshot snapshot(plater, "Add cube");
+                list->load_mesh_object(make_cube(side_mm, side_mm, side_mm), wxString::FromUTF8("Cube"));
+            }
+            if (wxGetApp().mainframe != nullptr)
+                wxGetApp().mainframe->update_title();
+            plater->reslice();
+        });
+    }, py::arg("side_mm") = 20.0, "Add a cube and slice after this call returns. UI thread only.");
 
     host.def("plater", []() { return hold_existing(current_plater()); },
              "The plater. Available once the window is up, and only on the UI thread.");
