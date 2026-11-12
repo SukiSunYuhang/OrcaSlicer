@@ -15801,3 +15801,356 @@ msgstr "参与冷却降速的悬垂阈值"
 
 msgid "Decide which overhang part join the cooling function to slow down the speed. Expressed as percentage which indicates how much width of the line is without support from the lower layer. 100% means forcing cooling for all outer wall no matter how much overhang degree."
 msgstr "决定哪部分悬垂结构参与冷却降速。以线宽无下层支撑的比例表示。100% 表示无论悬垂程度如何，所有外墙都强制参与冷却降速。"
+
+# AI Translated
+msgid "Search plugins"
+msgstr "搜索插件"
+
+# AI Translated
+msgid "Clear search"
+msgstr "清除搜索"
+
+# AI Translated
+msgid "Match case"
+msgstr "区分大小写"
+
+# AI Translated
+msgid "Match whole word"
+msgstr "全字匹配"
+
+# AI Translated
+msgid "More plugin install options"
+msgstr "更多插件安装选项"
+
+# AI Translated
+msgid "Install plugin"
+msgstr "安装插件"
+
+# AI Translated
+msgid "Install local plugin"
+msgstr "安装本地插件"
+
+# AI Translated
+msgid "Activate"
+msgstr "激活"
+
+# AI Translated
+msgid "Sort by name"
+msgstr "按名称排序"
+
+# AI Translated
+msgid "Sort by version"
+msgstr "按版本排序"
+
+# AI Translated
+msgid "Plugin Version"
+msgstr "插件版本"
+
+# AI Translated
+msgid "Sort by source"
+msgstr "按来源排序"
+
+# AI Translated
+msgid "Source"
+msgstr "来源"
+
+# AI Translated
+msgid "Sort by status"
+msgstr "按状态排序"
+
+# AI Translated
+msgid "Drag to resize; double-click to reset"
+msgstr "拖动以调整大小；双击以重置"
+
+# AI Translated
+msgid "Resize the plugin list"
+msgstr "调整插件列表大小"
+
+# AI Translated
+msgid "Plugin details"
+msgstr "插件详情"
+
+# AI Translated
+msgid "Plugin Info"
+msgstr "插件信息"
+
+# AI Translated
+msgid "Description"
+msgstr "描述"
+
+# AI Translated
+msgid "Config"
+msgstr "配置"
+
+# AI Translated
+msgid "Changelog"
+msgstr "更新日志"
+
+# AI Translated
+msgid "Diagnostics"
+msgstr "诊断"
+
+# AI Translated
+msgid "Types"
+msgstr "类型"
+
+# AI Translated
+msgid "Installed Version"
+msgstr "已安装版本"
+
+# AI Translated
+msgid "Latest Version"
+msgstr "最新版本"
+
+# AI Translated
+msgid "Update available"
+msgstr "有可用更新"
+
+# AI Translated
+msgid "Update to the latest version"
+msgstr "更新到最新版本"
+
+# AI Translated
+msgid "No description available"
+msgstr "暂无描述"
+
+# AI Translated
+msgid "Select a plugin to configure its capabilities"
+msgstr "选择一个插件以配置其功能"
+
+# AI Translated
+msgid "Configurable capabilities"
+msgstr "可配置的功能"
+
+# AI Translated
+msgid "Capability configuration (JSON)"
+msgstr "功能配置（JSON）"
+
+# AI Translated
+msgid "Plugin configuration"
+msgstr "插件配置"
+
+# AI Translated
+msgid "Discard the settings saved for this capability and restore the plugin's defaults"
+msgstr "放弃为此功能保存的设置，恢复插件的默认配置"
+
+# AI Translated
+msgid "Restore defaults"
+msgstr "恢复默认"
+
+# AI Translated
+msgid "Plugin changelog"
+msgstr "插件更新日志"
+
+# AI Translated
+msgid "Date"
+msgstr "日期"
+
+# AI Translated
+msgid "Changes"
+msgstr "更新内容"
+
+# AI Translated
+msgid "No changelog available"
+msgstr "暂无更新日志"
+
+# AI Translated
+msgid "No issues detected"
+msgstr "未检测到问题"
+
+# AI Translated
+msgid "No plugins found"
+msgstr "未找到插件"
+
+# AI Translated
+#, c-format, boost-format
+msgid "No plugins match \"%s\""
+msgstr "没有与“%s”匹配的插件"
+
+# AI Translated
+msgid "Mine"
+msgstr "我的"
+
+# AI Translated
+msgid "Orphaned"
+msgstr "孤立"
+
+# AI Translated
+msgid "Some plugin capabilities are enabled"
+msgstr "已启用部分插件功能"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Collapse %s capabilities"
+msgstr "收起 %s 的功能"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Expand %s capabilities"
+msgstr "展开 %s 的功能"
+
+# AI Translated
+msgid "Collapse capabilities"
+msgstr "收起功能"
+
+# AI Translated
+msgid "Expand capabilities"
+msgstr "展开功能"
+
+# AI Translated
+msgid "Open this plugin in your browser"
+msgstr "在浏览器中打开此插件"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Capabilities: %s"
+msgstr "功能：%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Run \"%s\""
+msgstr "运行“%s”"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Enable %s"
+msgstr "启用 %s"
+
+# AI Translated
+msgid "Unauthorized for updates"
+msgstr "未获更新授权"
+
+msgid "Not installed"
+msgstr "未安装"
+
+# AI Translated
+msgid "Loading the plugin…"
+msgstr "正在加载插件…"
+
+# AI Translated
+msgid "This plugin exposes no capabilities"
+msgstr "此插件未提供任何功能"
+
+# AI Translated
+msgid "Activate this plugin to configure its capabilities"
+msgstr "激活此插件后即可配置其功能"
+
+# AI Translated
+msgid "Invalid JSON"
+msgstr "无效的 JSON"
+
+# AI Translated
+msgid "View on OrcaCloud <a>here</a>"
+msgstr "点击<a>此处</a>前往 OrcaCloud 查看"
+
+# AI Translated
+msgid "Activated"
+msgstr "已激活"
+
+# AI Translated
+msgid "Runtime error"
+msgstr "运行时错误"
+
+# AI Translated
+msgid "Inactive"
+msgstr "未激活"
+
+# AI Translated
+msgid "This plugin is active and ready to be used."
+msgstr "此插件已激活，可以使用。"
+
+# AI Translated
+msgid "This plugin is still loading."
+msgstr "此插件仍在加载中。"
+
+# AI Translated
+msgid "This plugin is blocked until its error is fixed."
+msgstr "此插件存在错误，修复之前无法使用。"
+
+# AI Translated
+msgid "This plugin is loaded but a capability reported an error."
+msgstr "此插件已加载，但有功能报告了错误。"
+
+# AI Translated
+msgid "This plugin is inactive. Activate it to install or load it."
+msgstr "此插件未激活。激活后即可安装或加载。"
+
+# AI Translated
+msgid "Select a plugin to view its status and details."
+msgstr "选择一个插件以查看其状态和详细信息。"
+
+# AI Translated
+msgid "Orphaned: This plugin is no longer subscribed or available in OrcaCloud. The local copy remains installed and can still be used."
+msgstr "孤立：此插件已不再订阅，或已无法在 OrcaCloud 中获取。本地副本仍保持安装，可以继续使用。"
+
+# AI Translated
+msgid "A newer plugin version is available."
+msgstr "插件有新版本可用。"
+
+# AI Translated
+msgid "Cloud updates are unavailable because this plugin is unauthorized for updates."
+msgstr "此插件未获更新授权，无法获取云端更新。"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Status"
+msgstr "状态"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Subscribed"
+msgstr "已订阅"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Local"
+msgstr "本地"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Capabilities"
+msgstr "功能"
+
+# AI Translated
+msgid "Plugins"
+msgstr "插件"
+
+# AI Translated
+msgid "Load and unload plugins"
+msgstr "加载和卸载插件"
+
+# AI Translated
+msgid "Printer connection"
+msgstr "打印机连接"
+
+# AI Translated
+msgid "Pages"
+msgstr "页面"
+
+# AI Translated
+msgid "Analysis"
+msgstr "分析"
+
+# AI Translated
+msgid "Importer"
+msgstr "导入器"
+
+# AI Translated
+msgid "Exporter"
+msgstr "导出器"
+
+# AI Translated
+msgid "Visualization"
+msgstr "可视化"
+
+# AI Translated
+msgid "Script"
+msgstr "脚本"
+
+# AI Translated
+msgid "Slicing Pipeline"
+msgstr "切片流水线"
+
+# AI Translated
+msgid "Resource Texture"
+msgstr "资源纹理"

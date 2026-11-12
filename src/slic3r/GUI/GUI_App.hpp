@@ -102,6 +102,7 @@ class Downloader;
 class DownloadManager;
 struct GUI_InitParams;
 class ParamsDialog;
+class PluginsDialog;
 class HMSQuery;
 class ModelMallDialog;
 class PingCodeBindDialog;
@@ -700,6 +701,7 @@ public:
     bool            is_localized() const { return m_wxLocale->GetLocale() != "English"; }
 
     void            open_preferences(size_t open_on_tab = 0, const std::string& highlight_option = std::string());
+    void            open_plugins_dialog();
 
     virtual bool OnExceptionInMainLoop() override;
     // Calls wxLaunchDefaultBrowser if user confirms in dialog.
@@ -732,6 +734,7 @@ public:
     PingCodeBindDialog* m_ping_code_binding_dialog{ nullptr };
 
     NetworkErrorDialog* m_server_error_dialog { nullptr };
+    PluginsDialog*      m_plugins_dlg{ nullptr };
 
     void            set_download_model_url(std::string url) {m_mall_model_download_url = url;}
     void            set_download_model_name(std::string name) {m_mall_model_download_name = name;}

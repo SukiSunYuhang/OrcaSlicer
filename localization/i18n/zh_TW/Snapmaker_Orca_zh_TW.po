@@ -18274,3 +18274,356 @@ msgstr "啟用內支撐肋以增強擦料塔的穩定性。"
 
 msgid "Enable tower interface features"
 msgstr "啟用料塔接觸層最佳化"
+
+# AI Translated
+msgid "Search plugins"
+msgstr "搜尋外掛"
+
+# AI Translated
+msgid "Clear search"
+msgstr "清除搜尋"
+
+# AI Translated
+msgid "Match case"
+msgstr "大小寫須相符"
+
+# AI Translated
+msgid "Match whole word"
+msgstr "全字拼寫須相符"
+
+# AI Translated
+msgid "More plugin install options"
+msgstr "更多外掛安裝選項"
+
+# AI Translated
+msgid "Install plugin"
+msgstr "安裝外掛"
+
+# AI Translated
+msgid "Install local plugin"
+msgstr "安裝本機外掛"
+
+# AI Translated
+msgid "Activate"
+msgstr "啟用"
+
+# AI Translated
+msgid "Sort by name"
+msgstr "依名稱排序"
+
+# AI Translated
+msgid "Sort by version"
+msgstr "依版本排序"
+
+# AI Translated
+msgid "Plugin Version"
+msgstr "外掛版本"
+
+# AI Translated
+msgid "Sort by source"
+msgstr "依來源排序"
+
+# AI Translated
+msgid "Source"
+msgstr "來源"
+
+# AI Translated
+msgid "Sort by status"
+msgstr "依狀態排序"
+
+# AI Translated
+msgid "Drag to resize; double-click to reset"
+msgstr "拖曳以調整大小；按兩下以重設"
+
+# AI Translated
+msgid "Resize the plugin list"
+msgstr "調整外掛清單大小"
+
+# AI Translated
+msgid "Plugin details"
+msgstr "外掛詳細資訊"
+
+# AI Translated
+msgid "Plugin Info"
+msgstr "外掛資訊"
+
+# AI Translated
+msgid "Description"
+msgstr "描述"
+
+# AI Translated
+msgid "Config"
+msgstr "設定"
+
+# AI Translated
+msgid "Changelog"
+msgstr "變更記錄"
+
+# AI Translated
+msgid "Diagnostics"
+msgstr "診斷"
+
+# AI Translated
+msgid "Types"
+msgstr "類型"
+
+# AI Translated
+msgid "Installed Version"
+msgstr "已安裝版本"
+
+# AI Translated
+msgid "Latest Version"
+msgstr "最新版本"
+
+# AI Translated
+msgid "Update available"
+msgstr "有可用的更新"
+
+# AI Translated
+msgid "Update to the latest version"
+msgstr "更新至最新版本"
+
+# AI Translated
+msgid "No description available"
+msgstr "沒有可用的描述"
+
+# AI Translated
+msgid "Select a plugin to configure its capabilities"
+msgstr "選擇一個外掛以設定其功能"
+
+# AI Translated
+msgid "Configurable capabilities"
+msgstr "可設定的功能"
+
+# AI Translated
+msgid "Capability configuration (JSON)"
+msgstr "功能設定（JSON）"
+
+# AI Translated
+msgid "Plugin configuration"
+msgstr "外掛設定"
+
+# AI Translated
+msgid "Discard the settings saved for this capability and restore the plugin's defaults"
+msgstr "捨棄為此功能儲存的設定，並還原外掛的預設值"
+
+# AI Translated
+msgid "Restore defaults"
+msgstr "還原預設值"
+
+# AI Translated
+msgid "Plugin changelog"
+msgstr "外掛變更記錄"
+
+# AI Translated
+msgid "Date"
+msgstr "日期"
+
+# AI Translated
+msgid "Changes"
+msgstr "變更內容"
+
+# AI Translated
+msgid "No changelog available"
+msgstr "沒有可用的變更記錄"
+
+# AI Translated
+msgid "No issues detected"
+msgstr "未偵測到問題"
+
+# AI Translated
+msgid "No plugins found"
+msgstr "找不到外掛"
+
+# AI Translated
+#, c-format, boost-format
+msgid "No plugins match \"%s\""
+msgstr "沒有符合「%s」的外掛"
+
+# AI Translated
+msgid "Mine"
+msgstr "我的"
+
+# AI Translated
+msgid "Orphaned"
+msgstr "孤立"
+
+# AI Translated
+msgid "Some plugin capabilities are enabled"
+msgstr "已啟用部分外掛功能"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Collapse %s capabilities"
+msgstr "摺疊 %s 的功能"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Expand %s capabilities"
+msgstr "展開 %s 的功能"
+
+# AI Translated
+msgid "Collapse capabilities"
+msgstr "摺疊功能"
+
+# AI Translated
+msgid "Expand capabilities"
+msgstr "展開功能"
+
+# AI Translated
+msgid "Open this plugin in your browser"
+msgstr "在瀏覽器中開啟此外掛"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Capabilities: %s"
+msgstr "功能：%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Run \"%s\""
+msgstr "執行「%s」"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Enable %s"
+msgstr "啟用 %s"
+
+# AI Translated
+msgid "Unauthorized for updates"
+msgstr "未獲更新授權"
+
+msgid "Not installed"
+msgstr "未安裝"
+
+# AI Translated
+msgid "Loading the plugin…"
+msgstr "正在載入外掛…"
+
+# AI Translated
+msgid "This plugin exposes no capabilities"
+msgstr "此外掛未提供任何功能"
+
+# AI Translated
+msgid "Activate this plugin to configure its capabilities"
+msgstr "啟用此外掛以設定其功能"
+
+# AI Translated
+msgid "Invalid JSON"
+msgstr "無效的 JSON"
+
+# AI Translated
+msgid "View on OrcaCloud <a>here</a>"
+msgstr "<a>點此</a>在 OrcaCloud 上檢視"
+
+# AI Translated
+msgid "Activated"
+msgstr "已啟用"
+
+# AI Translated
+msgid "Runtime error"
+msgstr "執行階段錯誤"
+
+# AI Translated
+msgid "Inactive"
+msgstr "未啟用"
+
+# AI Translated
+msgid "This plugin is active and ready to be used."
+msgstr "此外掛已啟用，可以使用。"
+
+# AI Translated
+msgid "This plugin is still loading."
+msgstr "此外掛仍在載入中。"
+
+# AI Translated
+msgid "This plugin is blocked until its error is fixed."
+msgstr "此外掛已被封鎖，需修正其錯誤後才能使用。"
+
+# AI Translated
+msgid "This plugin is loaded but a capability reported an error."
+msgstr "此外掛已載入，但有功能回報了錯誤。"
+
+# AI Translated
+msgid "This plugin is inactive. Activate it to install or load it."
+msgstr "此外掛未啟用。啟用後即可安裝或載入。"
+
+# AI Translated
+msgid "Select a plugin to view its status and details."
+msgstr "選擇一個外掛以檢視其狀態與詳細資訊。"
+
+# AI Translated
+msgid "Orphaned: This plugin is no longer subscribed or available in OrcaCloud. The local copy remains installed and can still be used."
+msgstr "孤立：此外掛已不再訂閱，或已無法在 OrcaCloud 中取得。本機副本仍保持安裝，可繼續使用。"
+
+# AI Translated
+msgid "A newer plugin version is available."
+msgstr "有較新的外掛版本可用。"
+
+# AI Translated
+msgid "Cloud updates are unavailable because this plugin is unauthorized for updates."
+msgstr "此外掛未獲更新授權，因此無法取得雲端更新。"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Status"
+msgstr "狀態"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Subscribed"
+msgstr "已訂閱"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Local"
+msgstr "本機"
+
+# AI Translated
+msgctxt "Plugin"
+msgid "Capabilities"
+msgstr "功能"
+
+# AI Translated
+msgid "Plugins"
+msgstr "外掛"
+
+# AI Translated
+msgid "Load and unload plugins"
+msgstr "載入和卸載外掛"
+
+# AI Translated
+msgid "Printer connection"
+msgstr "列印裝置連線"
+
+# AI Translated
+msgid "Pages"
+msgstr "頁面"
+
+# AI Translated
+msgid "Analysis"
+msgstr "分析"
+
+# AI Translated
+msgid "Importer"
+msgstr "匯入器"
+
+# AI Translated
+msgid "Exporter"
+msgstr "匯出器"
+
+# AI Translated
+msgid "Visualization"
+msgstr "視覺化"
+
+# AI Translated
+msgid "Script"
+msgstr "指令碼"
+
+# AI Translated
+msgid "Slicing Pipeline"
+msgstr "切片管線"
+
+# AI Translated
+msgid "Resource Texture"
+msgstr "資源紋理"

@@ -2677,6 +2677,9 @@ void MainFrame::init_menubar_as_editor()
 
         fileMenu->AppendSeparator();
 
+        append_menu_item(fileMenu, wxID_ANY, _L("Plugins"), _L("Load and unload plugins"),
+            [](wxCommandEvent&) { wxGetApp().open_plugins_dialog(); }, "", nullptr);
+
 #ifndef __APPLE__
         append_menu_item(fileMenu, wxID_EXIT, _L("Quit"), wxString::Format(_L("Quit")),
             [this](wxCommandEvent&) { Close(false); }, "menu_exit", nullptr);

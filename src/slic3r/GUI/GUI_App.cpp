@@ -109,6 +109,7 @@
 #include "../Utils/UndoRedo.hpp"
 #include "slic3r/Config/Snapshot.hpp"
 #include "Preferences.hpp"
+#include "PluginsDialog.hpp"
 #include "Tab.hpp"
 #include "SysInfoDialog.hpp"
 #include "UpdateDialogs.hpp"
@@ -6679,6 +6680,22 @@ void  GUI_App::show_ip_address_enter_dialog_handler(wxCommandEvent& evt)
 {
     wxString title = evt.GetString();
     show_modal_ip_address_enter_dialog(title);
+}
+
+void GUI_App::open_plugins_dialog()
+{
+    if (mainframe == nullptr)
+        return;
+
+    if (m_plugins_dlg != nullptr) {
+        m_plugins_dlg->Show();
+        m_plugins_dlg->Raise();
+        return;
+    }
+
+    m_plugins_dlg = new PluginsDialog(mainframe);
+    m_plugins_dlg->Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent&) { m_plugins_dlg = nullptr; });
+    m_plugins_dlg->Show();
 }
 
 void GUI_App::open_preferences(size_t open_on_tab, const std::string& highlight_option)
