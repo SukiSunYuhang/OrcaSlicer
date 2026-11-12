@@ -1,4 +1,5 @@
 #include "MainFrame.hpp"
+#include "slic3r/plugin/host/PluginPages.hpp"
 
 #include <wx/panel.h>
 #include <wx/notebook.h>
@@ -238,6 +239,8 @@ static const wxString ctrl = _L("Ctrl+");
 static const wxString ctrl_t = ctrl;
 #endif
 static const wxString shift = _L("Shift+");
+
+MainFrame::~MainFrame() = default;
 
 MainFrame::MainFrame() :
 DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_STYLE, "mainframe")
@@ -1312,6 +1315,9 @@ void MainFrame::init_tabpanel() {
     m_calibration->SetBackgroundColour(*wxWHITE);
     m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);
 
+    m_plugin_pages = std::make_unique<PluginPages>();
+    m_plugin_pages->initialize(m_tabpanel);
+
     if (m_plater) {
         // load initial config
         auto full_config = wxGetApp().preset_bundle->full_config();
@@ -1328,6 +1334,11 @@ void MainFrame::init_tabpanel() {
 
 // SoftFever
 void MainFrame::show_device(bool bBBLPrinter) {
+    // Plugin tabs sit in this same notebook. Move them back to the end before the
+    // fixed-index insert below, or Device / Project land on the wrong page.
+    if (m_plugin_pages)
+        m_plugin_pages->rebase_tabs();
+
     auto idx = -1;
     if (bBBLPrinter) {
         if (m_tabpanel->FindPage(m_monitor) != wxNOT_FOUND)
@@ -1398,6 +1409,9 @@ void MainFrame::show_device(bool bBBLPrinter) {
         m_tabpanel->InsertPage(tpMonitor, m_printer_view, _L("Device"), std::string("tab_monitor_active"),
                                std::string("tab_monitor_active"));
     }
+
+    if (m_plugin_pages)
+        m_plugin_pages->rebase_tabs();
 }
 
 bool MainFrame::preview_only_hint()

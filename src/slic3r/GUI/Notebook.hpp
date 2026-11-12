@@ -175,8 +175,13 @@ public:
 
         GetBtnsListCtrl()->InsertPage(n, text, bSelect, bmp_name, inactive_bmp_name);
 
+        // InsertPage only puts the window in the page list and sizes it. A new wxWindow
+        // starts shown, so a tab added after startup paints over the current page and
+        // the fixed tab indices appear to open the wrong page.
         if (bSelect)
             SetSelection(n);
+        else if (GetSelection() != wxNOT_FOUND)
+            page->Hide();
 
         return true;
     }
