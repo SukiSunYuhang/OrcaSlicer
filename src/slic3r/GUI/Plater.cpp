@@ -21497,6 +21497,9 @@ void Plater::export_toolpaths_to_obj() const
 //BBS: add multiple plate reslice logic
 bool Plater::reslice()
 {
+    Print* pipeline_print = p->background_process.fff_print();
+    const bool pipeline_active = printer_technology() == ptFFF && pipeline_print != nullptr &&
+                                 pipeline_print->pipeline_reslice_required();
     p->partplate_list.set_filament_group_dirty(false);
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", Line %1%: enter, process_completed_with_error=%2%")%__LINE__ %p->process_completed_with_error;
     // There is "invalid data" button instead "slice now"
@@ -21504,7 +21507,8 @@ bool Plater::reslice()
     {
         BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": process_completed_with_error, return directly");
         reset_gcode_toolpaths();
-        return true;
+        if (!pipeline_active)
+            return true;
     }
 
     // In case SLA gizmo is in editing mode, refuse to continue
@@ -21519,6 +21523,12 @@ bool Plater::reslice()
         BOOST_LOG_TRIVIAL(error) << "Could not stop UI job within "
                                  << timeout_ms << " milliseconds timeout!";
         return true;
+    }
+
+    // Explicit plugin reslicing must get past the GUI's finished-result shortcut.
+    if (pipeline_active) {
+        p->background_process.stop();
+        pipeline_print->invalidate_pipeline_cache();
     }
 
     // Orca: regenerate CalibPressureAdvancePattern custom G-code to apply changes

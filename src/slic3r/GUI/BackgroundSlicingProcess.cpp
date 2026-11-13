@@ -239,7 +239,14 @@ void BackgroundSlicingProcess::process_fff()
 		m_temp_output_path = this->get_current_plate()->get_tmp_gcode_path();
 		m_fff_print->export_gcode(m_temp_output_path, m_gcode_result, [this](const ThumbnailsParams& params) { return this->render_thumbnails(params); });
 		if(m_fff_print->is_BBL_printer())
-			run_post_process_scripts(m_temp_output_path, false, "File", m_temp_output_path, m_fff_print->full_print_config());
+			run_post_process_scripts(m_temp_output_path, false, "File", m_temp_output_path, m_fff_print->full_print_config(), true, false);
+		{
+			// The plugin observes an independent copy, never the mapped native preview.
+			std::string preview_path = m_temp_output_path;
+			std::string output_name = m_temp_output_path;
+			if (run_post_process_scripts(preview_path, true, "Preview", output_name, m_fff_print->full_print_config(), false))
+				boost::filesystem::remove(preview_path);
+		}
 
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": export gcode finished");
 	}
@@ -855,6 +862,14 @@ void BackgroundSlicingProcess::export_gcode()
 	// Perform the final post-processing of the export path by applying the print statistics over the file name.
 	std::string export_path = m_fff_print->print_statistics().finalize_output_path(m_export_path);
 	std::string output_path = m_temp_output_path;
+	const bool plugin_copy = run_post_process_scripts(output_path, true, "File", export_path,
+	                                                m_fff_print->full_print_config(), false);
+	ScopeGuard remove_plugin_copy([&] {
+		if (plugin_copy) {
+			boost::system::error_code error;
+			boost::filesystem::remove(output_path, error);
+		}
+	});
 
 	//FIXME localize the messages
 	std::string error_message;
@@ -923,11 +938,11 @@ void BackgroundSlicingProcess::prepare_upload()
 		
             // Make a copy of the source path, as run_post_process_scripts() is allowed to change it when making a copy of the source file
             // (not here, but when the final target is a file). 
-            if (!m_fff_print->is_BBL_printer()) {
+            {
                 std::string source_path_str = source_path.string();
                 std::string output_name_str = m_upload_job.upload_data.upload_path.string();
                 if (run_post_process_scripts(source_path_str, false, m_upload_job.printhost->get_name(), output_name_str,
-                                             m_fff_print->full_print_config()))
+										 m_fff_print->full_print_config(), !m_fff_print->is_BBL_printer()))
 			    m_upload_job.upload_data.upload_path = output_name_str;
 			}
 		}

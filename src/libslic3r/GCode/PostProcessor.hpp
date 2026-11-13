@@ -9,8 +9,8 @@
 namespace Slic3r {
 
 // Run post processing script / scripts if defined.
-// Returns true if a post-processing script was executed.
-// Returns false if no post-processing script was defined.
+// Returns true if scripts or a selected slicing plugin required processing.
+// Returns false if neither scripts nor slicing plugins are configured.
 // Throws an exception on error.
 // host is one of "File", "PrusaLink", "Repetier", "SL1Host", "OctoPrint", "FlashAir", "Duet", "AstroBox" ...
 // If make_copy, then a temp file will be created for src_path by adding a ".pp" suffix and src_path will be updated.
@@ -18,7 +18,7 @@ namespace Slic3r {
 // output_name is the final name of the G-code on SD card or when uploaded to PrusaLink or OctoPrint.
 // If uploading to PrusaLink or OctoPrint, then the file will be renamed to output_name first on the target host.
 // The post-processing script may change the output_name.
-extern bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::string &host, std::string &output_name, const DynamicPrintConfig &config);
+extern bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::string &host, std::string &output_name, const DynamicPrintConfig &config, bool run_classic_scripts = true, bool run_pipeline_plugins = true);
 
 inline bool run_post_process_scripts(std::string &src_path, const DynamicPrintConfig &config)
 {

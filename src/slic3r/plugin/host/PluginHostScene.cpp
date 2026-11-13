@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <wx/msgdlg.h>
+#include <wx/filedlg.h>
 #include <wx/progdlg.h>
 #include <wx/thread.h>
 #include <wx/timer.h>
@@ -34,6 +35,14 @@ namespace py = pybind11;
 
 namespace Slic3r {
 namespace {
+
+struct ModelImportState {
+    size_t id{0};
+    std::string status{"idle"};
+    std::string error;
+};
+
+ModelImportState model_import_state; // UI thread only.
 
 void require_main_thread(const char* function_name)
 {
@@ -703,6 +712,43 @@ void register_host_scene(py::module_& host)
                 wxGetApp().mainframe->update_title();
         });
     }, py::arg("side_mm") = 20.0, "Add a cube, in millimeters, on the current plate. UI thread only. The cube is added after this call returns.");
+    host.def("import_model", []() {
+        require_main_thread("import_model");
+        if (model_import_state.status == "queued" || model_import_state.status == "open")
+            throw std::runtime_error("A model import is already in progress");
+        GUI::Plater* plater = current_plater();
+        ++model_import_state.id;
+        model_import_state.status = "queued";
+        model_import_state.error.clear();
+        plater->CallAfter([plater]() {
+            model_import_state.status = "open";
+            wxFileDialog dialog(plater, "Import model", wxEmptyString, wxEmptyString,
+                "Model files (*.stl;*.obj;*.3mf;*.step;*.stp;*.amf;*.svg)|*.stl;*.obj;*.3mf;*.step;*.stp;*.amf;*.svg",
+                wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+            if (dialog.ShowModal() != wxID_OK) {
+                model_import_state.status = "cancelled";
+                return;
+            }
+            try {
+                auto objects = plater->load_files(std::vector<std::string>{GUI::into_u8(dialog.GetPath())}, LoadStrategy::LoadModel);
+                model_import_state.status = objects.empty() ? "error" : "complete";
+                if (objects.empty())
+                    model_import_state.error = "No model was imported; check the file and the host message";
+            } catch (const std::exception& error) {
+                model_import_state.status = "error";
+                model_import_state.error = error.what();
+            }
+        });
+        return model_import_state.id;
+    }, "Open the native model import dialog after this page handler returns. Cancelling does not start a slice.");
+    host.def("import_status", []() {
+        require_main_thread("import_status");
+        py::dict result;
+        result["id"] = model_import_state.id;
+        result["status"] = model_import_state.status;
+        result["error"] = model_import_state.error;
+        return result;
+    }, "The last deferred model-import operation: id, status and error. UI thread only.");
     host.def("reslice", []() {
         require_main_thread("reslice");
         GUI::Plater* plater = current_plater();

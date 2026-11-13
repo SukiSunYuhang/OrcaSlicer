@@ -3,6 +3,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/format.hpp"
 #include "libslic3r/I18N.hpp"
+#include "libslic3r/SlicingPipeline.hpp"
 
 #include <boost/algorithm/string.hpp>
 #include <boost/log/trivial.hpp>
@@ -15,6 +16,8 @@
 // BBS
 #include <iostream>
 #include <fstream>
+#include <utility>
+#include <vector>
 
 #ifdef WIN32
 
@@ -235,13 +238,12 @@ void gcode_add_line_number(const std::string& path, const DynamicPrintConfig& co
 // output_name is the final name of the G-code on SD card or when uploaded to PrusaLink or OctoPrint.
 // If uploading to PrusaLink or OctoPrint, then the file will be renamed to output_name first on the target host.
 // The post-processing script may change the output_name.
-bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::string &host, std::string &output_name, const DynamicPrintConfig &config)
+bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::string &host, std::string &output_name, const DynamicPrintConfig &config, bool run_classic_scripts, bool run_pipeline_plugins)
 {
     const auto *post_process = config.opt<ConfigOptionStrings>("post_process");
-    if (// likely running in SLA mode
-        post_process == nullptr || 
-        // no post-processing script
-        post_process->values.empty())
+    const bool  has_scripts  = run_classic_scripts && post_process && !post_process->values.empty();
+    const bool  has_plugin   = run_pipeline_plugins && slicing_pipeline_hook_active(config, true);
+    if (!has_scripts && !has_plugin)
         return false;
 
     std::string path;
@@ -301,8 +303,9 @@ bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::
     remove_output_name_file();
 
     try {
-        for (const std::string &scripts : post_process->values) {
-    		std::vector<std::string> lines;
+        const std::vector<std::string> no_scripts;
+        for (const std::string& scripts : has_scripts ? post_process->values : no_scripts) {
+            std::vector<std::string> lines;
     		boost::split(lines, scripts, boost::is_any_of("\r\n"));
             for (std::string script : lines) {
                 // Ignore empty post processing script lines.
@@ -365,6 +368,15 @@ bool run_post_process_scripts(std::string &src_path, bool make_copy, const std::
                                                           path_output_name, err.what()));
             }
             remove_output_name_file();
+        }
+        if (has_plugin) {
+            SlicingPipelineHookContext context;
+            context.step        = SlicingPipelineStep::psGCodePostProcess;
+            context.full_config = &config;
+            context.gcode_path  = path;
+            context.host        = host;
+            context.output_name = output_name;
+            fire_slicing_pipeline_hook(std::move(context));
         }
     } catch (...) {
         remove_output_name_file();
