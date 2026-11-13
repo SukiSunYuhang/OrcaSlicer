@@ -104,6 +104,14 @@ public:
     }
 
 private:
+    void on_new_window(wxWebViewEvent& event)
+    {
+        const wxString url = event.GetURL();
+        if (!url.empty() && m_browser != nullptr)
+            m_browser->LoadURL(url);
+        event.Veto();
+    }
+
     void on_script_message(wxWebViewEvent& event)
     {
         if (!m_cap)
@@ -138,6 +146,7 @@ private:
         Layout();
         m_browser->AddUserScript(wxString::FromUTF8(PLUGIN_PAGE_BRIDGE_JS));
         m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &PluginPage::on_script_message, this);
+        m_browser->Bind(wxEVT_WEBVIEW_NEWWINDOW, &PluginPage::on_new_window, this);
         // Edge creates the controller asynchronously. SetPage before that is ignored,
         // so the tab stays blank. about:blank is queued and fires LOADED once the
         // controller exists; the real document is loaded from that callback.
