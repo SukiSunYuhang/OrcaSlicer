@@ -14,6 +14,7 @@
 #include "slic3r/plugin/PluginManager.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include <boost/log/trivial.hpp>
 
 #include <wx/filedlg.h>
+#include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/webview.h>
 
@@ -482,14 +484,42 @@ void PluginsDialog::handle_command(const nlohmann::json& payload)
         PluginManager::instance().set_capability_enabled(id, payload.value("enabled", false));
         send_plugins();
     } else if (command == "install_local_plugin") {
-        // TRN: file-dialog filter. Keep the "|*.py" suffix unchanged.
-        wxFileDialog dialog(this, _L("Install plugin"), wxEmptyString, wxEmptyString, _L("Python files (*.py)|*.py"),
+        // TRN: file-dialog filter. Keep the "|*.py;*.whl" suffix unchanged.
+        wxFileDialog dialog(this, _L("Select plugin package"), wxEmptyString, wxEmptyString,
+                            _L("Plugin files (*.py;*.whl)|*.py;*.whl"),
                             wxFD_OPEN | wxFD_FILE_MUST_EXIST);
         if (dialog.ShowModal() != wxID_OK)
             return;
+
+        const boost::filesystem::path package_file = into_path(dialog.GetPath());
+        std::string extension = package_file.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (extension != ".py" && extension != ".whl") {
+            show_status(_L("Select a .py or .whl plugin package."), "error");
+            return;
+        }
+
+        PluginDescriptor inspected;
+        bool existing_installation = false;
         std::string error;
+        if (!PluginManager::instance().inspect_local_plugin_package(package_file, inspected, existing_installation, error)) {
+            show_status(format_wxstr(_L("Failed to install the plugin: %1%"), from_u8(error)), "error");
+            return;
+        }
+        if (existing_installation) {
+            const wxString plugin_name = from_u8(inspected.name.empty() ? package_file.filename().string() : inspected.name);
+            wxMessageDialog confirm(
+                this,
+                format_wxstr(_L("Plugin \"%1%\" is already installed.\n\nInstalling this package will overwrite the existing plugin."), plugin_name),
+                _L("Overwrite Plugin"), wxOK | wxCANCEL | wxCANCEL_DEFAULT | wxICON_WARNING);
+            confirm.SetOKCancelLabels(_L("Overwrite"), _L("Cancel"));
+            if (confirm.ShowModal() != wxID_OK)
+                return;
+        }
+
         PluginDescriptor installed;
-        if (!PluginManager::instance().install_plugin(into_path(dialog.GetPath()), installed, error)) {
+        if (!PluginManager::instance().install_plugin(package_file, installed, error)) {
             show_status(format_wxstr(_L("Failed to install the plugin: %1%"), from_u8(error)), "error");
             return;
         }

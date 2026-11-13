@@ -1,7 +1,9 @@
+import numpy as np
+
 poly = orca.host.Polygon()
-poly.set_points([
-    orca.host.Point(0, 0),
-    orca.host.Point(2000000, 0),
-    orca.host.Point(0, 2000000),
-])
+poly.set_points(np.array([
+    [0, 0],
+    [2000000, 0],
+    [0, 2000000],
+], dtype=np.int64))
 print(poly.size())

@@ -1,16 +1,17 @@
 # Headless. Coordinates are scaled integers. One call per bound member.
-# as_array needs numpy, which this embedded interpreter does not ship.
+import numpy as np
 import orca
 
 polygon = orca.host.Polygon()
-polygon.set_points([
-    orca.host.Point(0, 0),
-    orca.host.Point(1000000, 0),
-    orca.host.Point(1000000, 1000000),
-    orca.host.Point(0, 1000000),
-])
+polygon.set_points(np.array([
+    [0, 0],
+    [1000000, 0],
+    [1000000, 1000000],
+    [0, 1000000],
+], dtype=np.int64))
 print("points", [(point.x, point.y) for point in polygon.points])
-print("as_array", "目标无此函数")
+view = polygon.as_array()
+print("as_array", view.shape, str(view.dtype))
 print("size", polygon.size())
 print("is_valid", polygon.is_valid())
 print("area", polygon.area())

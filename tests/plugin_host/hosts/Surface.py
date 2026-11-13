@@ -1,13 +1,14 @@
 # Headless. Surface can be constructed without a slicing context.
 # Layer, PrintObject and Print stay in the slice-step scripts.
+import numpy as np
 import orca
 
 ring = orca.host.Polygon()
-ring.set_points([
-    orca.host.Point(0, 0),
-    orca.host.Point(1000000, 0),
-    orca.host.Point(1000000, 1000000),
-])
+ring.set_points(np.array([
+    [0, 0],
+    [1000000, 0],
+    [1000000, 1000000],
+], dtype=np.int64))
 surface = orca.host.Surface(orca.host.SurfaceType.stTop, orca.host.ExPolygon(ring))
 typed_only = orca.host.Surface(orca.host.SurfaceType.stBottom)
 print("surface_type", surface.surface_type)

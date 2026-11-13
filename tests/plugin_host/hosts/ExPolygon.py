@@ -1,20 +1,21 @@
 # Headless. One call per bound member.
+import numpy as np
 import orca
 
 outer = orca.host.Polygon()
-outer.set_points([
-    orca.host.Point(0, 0),
-    orca.host.Point(1000000, 0),
-    orca.host.Point(1000000, 1000000),
-    orca.host.Point(0, 1000000),
-])
+outer.set_points(np.array([
+    [0, 0],
+    [1000000, 0],
+    [1000000, 1000000],
+    [0, 1000000],
+], dtype=np.int64))
 hole = orca.host.Polygon()
-hole.set_points([
-    orca.host.Point(200000, 200000),
-    orca.host.Point(200000, 400000),
-    orca.host.Point(400000, 400000),
-    orca.host.Point(400000, 200000),
-])
+hole.set_points(np.array([
+    [200000, 200000],
+    [200000, 400000],
+    [400000, 400000],
+    [400000, 200000],
+], dtype=np.int64))
 expolygon = orca.host.ExPolygon(outer, [hole])
 print("contour", expolygon.contour.size())
 print("holes", len(expolygon.holes))

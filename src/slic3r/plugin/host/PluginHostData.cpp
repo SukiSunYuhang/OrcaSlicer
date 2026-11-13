@@ -15,8 +15,10 @@
 #include "libslic3r/SurfaceCollection.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "slic3r/plugin/PluginAuditManager.hpp"
+#include "slic3r/plugin/PluginBindingUtils.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -53,19 +55,6 @@ py::tuple vec3_to_tuple(const Vec3d& value)
     return py::make_tuple(value.x(), value.y(), value.z());
 }
 
-py::list mat4_to_list(const Transform3d& trafo)
-{
-    const auto& matrix = trafo.matrix();
-    py::list rows;
-    for (int row = 0; row < 4; ++row) {
-        py::list line;
-        for (int column = 0; column < 4; ++column)
-            line.append(matrix(row, column));
-        rows.append(std::move(line));
-    }
-    return rows;
-}
-
 template <class Config>
 py::object config_value_or_none(const Config& config, const std::string& key)
 {
@@ -92,12 +81,42 @@ void collect_extrusion_paths(const ExtrusionEntity* entity, std::vector<const Ex
     }
 }
 
-py::list points_to_list(const Points& points)
+// (N, 2) int64 array -> Polygon. A Point sequence is rejected: bulk edits go through the array.
+Polygon parse_polygon(py::handle source, const char* who)
 {
-    py::list out;
-    for (const Point& point : points)
-        out.append(py::make_tuple(point.x(), point.y()));
-    return out;
+    try {
+        py::module_::import("numpy");
+    } catch (py::error_already_set& err) {
+        if (err.matches(PyExc_ImportError))
+            throw py::import_error("numpy is required to access geometry/mesh arrays; "
+                                   "add dependencies = [\"numpy\"] to your plugin metadata");
+        throw;
+    }
+    if (!py::isinstance<py::array>(source))
+        throw py::value_error(std::string(who) + ": each contour/hole must be an (N,2) int64 ndarray");
+    py::array array = py::reinterpret_borrow<py::array>(source);
+    if (array.dtype().kind() != 'i' || array.itemsize() != static_cast<py::ssize_t>(sizeof(coord_t)))
+        throw py::value_error(std::string(who) + ": polygon coordinates must be int64 (scaled coords)");
+    if (array.ndim() != 2 || array.shape(1) != 2)
+        throw py::value_error(std::string(who) + ": each polygon array must have shape (N,2)");
+    if (array.shape(0) < 3)
+        throw py::value_error(std::string(who) + ": a polygon needs at least 3 points");
+    auto contiguous = py::array_t<coord_t, py::array::c_style | py::array::forcecast>::ensure(array);
+    if (!contiguous)
+        throw py::value_error(std::string(who) + ": could not read polygon as a contiguous int64 array");
+    auto view = contiguous.unchecked<2>();
+    Polygon polygon;
+    polygon.points.reserve(static_cast<size_t>(contiguous.shape(0)));
+    for (py::ssize_t i = 0; i < contiguous.shape(0); ++i)
+        polygon.points.emplace_back(static_cast<coord_t>(view(i, 0)), static_cast<coord_t>(view(i, 1)));
+    return polygon;
+}
+
+Polygon as_polygon(py::handle source, const char* who)
+{
+    if (py::isinstance<Polygon>(source))
+        return source.cast<Polygon>();
+    return parse_polygon(source, who);
 }
 
 void register_geometry(py::module_& host)
@@ -159,27 +178,29 @@ void register_geometry(py::module_& host)
             return out;
         })
         .def("append", [](Polygon& polygon, const Point& point) { polygon.append(point); }, py::arg("point"))
+        .def("as_array", [](py::object self) {
+            Polygon& polygon = self.cast<Polygon&>();
+            return with_numpy([&] {
+                return py::object(make_writable_rows<coord_t, 2>(
+                    self, polygon.points.empty() ? nullptr : polygon.points.front().data(),
+                    static_cast<py::ssize_t>(polygon.points.size())));
+            });
+        }, "Writable int64 (N, 2) view of the vertices in scaled coordinates. Requires numpy.")
         .def("set_points", [](Polygon& polygon, py::handle source) {
-            if (!py::isinstance<py::sequence>(source) || py::isinstance<py::str>(source))
-                throw py::value_error("set_points expects a sequence of Point");
-            Points points;
-            for (py::handle item : source)
-                points.push_back(item.cast<Point>());
-            if (points.size() < 3)
-                throw py::value_error("set_points needs at least 3 points");
-            polygon.points = std::move(points);
-        }, py::arg("points"));
+            polygon = parse_polygon(source, "Polygon.set_points");
+        }, py::arg("points"),
+           "Replace the vertices from an int64 (N, 2) array in scaled coordinates. Requires numpy.");
 
     py::class_<ExPolygon>(host, "ExPolygon")
-        .def(py::init([](const Polygon& contour, py::handle holes) {
+        .def(py::init([](py::handle contour, py::handle holes) {
                  ExPolygon expolygon;
-                 expolygon.contour = contour;
+                 expolygon.contour = as_polygon(contour, "ExPolygon.contour");
                  expolygon.contour.make_counter_clockwise();
                  if (!holes.is_none()) {
                      if (!py::isinstance<py::sequence>(holes) || py::isinstance<py::str>(holes))
-                         throw py::value_error("ExPolygon holes must be a sequence of Polygon");
+                         throw py::value_error("ExPolygon holes must be a sequence of Polygon or (N,2) int64 arrays");
                      for (py::handle hole : holes) {
-                         Polygon ring = hole.cast<Polygon>();
+                         Polygon ring = as_polygon(hole, "ExPolygon.hole");
                          ring.make_clockwise();
                          expolygon.holes.push_back(std::move(ring));
                      }
@@ -188,7 +209,9 @@ void register_geometry(py::module_& host)
              }), py::arg("contour"), py::arg("holes") = py::none())
         .def_property("contour",
                       [](ExPolygon& expolygon) -> Polygon& { return expolygon.contour; },
-                      [](ExPolygon& expolygon, const Polygon& contour) { expolygon.contour = contour; },
+                      [](ExPolygon& expolygon, py::handle contour) {
+                          expolygon.contour = as_polygon(contour, "ExPolygon.contour");
+                      },
                       py::return_value_policy::reference_internal)
         .def_property_readonly("holes", [](py::object self) {
             ExPolygon& expolygon = self.cast<ExPolygon&>();
@@ -199,10 +222,10 @@ void register_geometry(py::module_& host)
         })
         .def("set_holes", [](ExPolygon& expolygon, py::handle holes) {
             if (!py::isinstance<py::sequence>(holes) || py::isinstance<py::str>(holes))
-                throw py::value_error("set_holes expects a sequence of Polygon");
+                throw py::value_error("set_holes expects a sequence of Polygon or (N,2) int64 arrays");
             Polygons rings;
             for (py::handle hole : holes) {
-                Polygon ring = hole.cast<Polygon>();
+                Polygon ring = as_polygon(hole, "ExPolygon.set_holes");
                 ring.make_clockwise();
                 rings.push_back(std::move(ring));
             }
@@ -236,32 +259,50 @@ void register_geometry(py::module_& host)
                  return intersection_ex(expolygon, other);
              }, py::arg("other"));
 
-    // Lists, not numpy views: the embedded interpreter does not ship numpy.
     // No constructor. A mesh is read from a ModelVolume, and the copy Python holds
-    // is not the shared mesh stored on that volume.
+    // is not the shared mesh stored on that volume. vertices/triangles are zero-copy
+    // views, so the Eigen rows must be packed.
+    static_assert(sizeof(stl_vertex) == 3 * sizeof(float), "stl_vertex must be a packed float[3]");
+    static_assert(sizeof(stl_triangle_vertex_indices) == 3 * sizeof(std::int32_t),
+                  "triangle index must be a packed int32[3]");
     py::class_<TriangleMesh>(host, "TriangleMesh")
         .def("vertex_count", [](const TriangleMesh& mesh) { return mesh.its.vertices.size(); })
         .def("triangle_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })
         .def("facets_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })
         .def("is_empty", [](const TriangleMesh& mesh) { return mesh.its.indices.empty(); })
-        .def("vertices", [](const TriangleMesh& mesh) {
-            py::list out;
-            for (const stl_vertex& vertex : mesh.its.vertices)
-                out.append(py::make_tuple(vertex.x(), vertex.y(), vertex.z()));
-            return out;
-        })
-        .def("triangles", [](const TriangleMesh& mesh) {
-            py::list out;
-            for (const stl_triangle_vertex_indices& triangle : mesh.its.indices)
-                out.append(py::make_tuple(triangle[0], triangle[1], triangle[2]));
-            return out;
-        })
+        .def("vertices", [](py::object self) {
+            const TriangleMesh& mesh = self.cast<const TriangleMesh&>();
+            return with_numpy([&] {
+                const std::vector<stl_vertex>& vertices = mesh.its.vertices;
+                return py::object(make_readonly_rows<float, 3>(
+                    self, vertices.empty() ? nullptr : vertices.front().data(),
+                    static_cast<py::ssize_t>(vertices.size())));
+            });
+        }, "Read-only (N, 3) float32 view of vertex positions in millimetres. Requires numpy.")
+        .def("triangles", [](py::object self) {
+            const TriangleMesh& mesh = self.cast<const TriangleMesh&>();
+            return with_numpy([&] {
+                const std::vector<stl_triangle_vertex_indices>& indices = mesh.its.indices;
+                return py::object(make_readonly_rows<std::int32_t, 3>(
+                    self, indices.empty() ? nullptr : indices.front().data(),
+                    static_cast<py::ssize_t>(indices.size())));
+            });
+        }, "Read-only (M, 3) int32 view of triangle vertex indices. Requires numpy.")
         .def("face_normals", [](const TriangleMesh& mesh) {
-            py::list out;
-            for (const Vec3f& normal : its_face_normals(mesh.its))
-                out.append(py::make_tuple(normal.x(), normal.y(), normal.z()));
-            return out;
-        })
+            return with_numpy([&] {
+                std::vector<Vec3f> normals = its_face_normals(mesh.its);
+                py::array_t<float> array({ static_cast<py::ssize_t>(normals.size()), py::ssize_t(3) });
+                if (!normals.empty()) {
+                    auto view = array.mutable_unchecked<2>();
+                    for (size_t i = 0; i < normals.size(); ++i) {
+                        view(i, 0) = normals[i].x();
+                        view(i, 1) = normals[i].y();
+                        view(i, 2) = normals[i].z();
+                    }
+                }
+                return py::object(std::move(array));
+            });
+        }, "Per-triangle normals as an (M, 3) float32 array. Requires numpy.")
         .def("vertex", [](const TriangleMesh& mesh, size_t index) {
             if (index >= mesh.its.vertices.size())
                 throw py::index_error("vertex index out of range");
@@ -353,8 +394,23 @@ void register_slicing(py::module_& host)
         }, "Extrusion role, for example Outer wall or Sparse infill.");
 
     py::class_<ExtrusionPath, ExtrusionEntity, std::unique_ptr<ExtrusionPath, py::nodelete>>(host, "ExtrusionPath")
-        .def("points", [](const ExtrusionPath& path) { return points_to_list(path.polyline.points); },
-             "Path vertices as (x, y) in scaled coordinates.")
+        .def("points", [](const ExtrusionPath& path) {
+            const Points& points = path.polyline.points;
+            return with_numpy([&] {
+                // Upstream stores a 3D polyline and returns a zero-copy (N, 3) view.
+                // This tree's polyline is planar, so copy x, y and leave z at 0.
+                py::array_t<coord_t> array({ static_cast<py::ssize_t>(points.size()), py::ssize_t(3) });
+                auto view = array.mutable_unchecked<2>();
+                for (py::ssize_t i = 0; i < view.shape(0); ++i) {
+                    view(i, 0) = points[static_cast<size_t>(i)].x();
+                    view(i, 1) = points[static_cast<size_t>(i)].y();
+                    view(i, 2) = 0;
+                }
+                array.attr("setflags")(py::arg("write") = false);
+                return py::object(std::move(array));
+            });
+        }, "Path vertices as a read-only int64 (N, 3) array in scaled coordinates. "
+           "The third column is 0. Requires numpy.")
         .def_readonly("width", &ExtrusionPath::width)
         .def_readonly("height", &ExtrusionPath::height)
         .def_readonly("mm3_per_mm", &ExtrusionPath::mm3_per_mm);
@@ -497,8 +553,8 @@ void register_slicing(py::module_& host)
             const BoundingBox box = object.bounding_box();
             return py::make_tuple(box.min.x(), box.min.y(), box.max.x(), box.max.y());
         }, "XY bounding box in scaled coordinates, (min_x, min_y, max_x, max_y).")
-        .def("trafo", [](const PrintObject& object) { return mat4_to_list(object.trafo()); },
-             "Object-to-print matrix as four rows of four numbers.")
+        .def("trafo", [](const PrintObject& object) { return mat4_to_numpy(object.trafo()); },
+             "Object-to-print 4x4 float64 matrix. Requires numpy.")
         .def("config_keys", [](const PrintObject& object) { return object.config().keys(); })
         .def("config_value", [](const PrintObject& object, const std::string& key) {
             return config_value_or_none(object.config(), key);

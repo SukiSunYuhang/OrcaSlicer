@@ -646,6 +646,17 @@ else ()
     endif()
 endif ()
 
+# macOS and Linux dev builds never run install(), so stage uv beside the binary.
+# Windows uses the configure-time download, and the installer copies it into resources/tools/uv.
+if(NOT WIN32 AND ORCA_BUNDLED_UV_EXECUTABLE AND EXISTS "${ORCA_BUNDLED_UV_EXECUTABLE}")
+    add_custom_command(TARGET Snapmaker_Orca POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Snapmaker_Orca>/tools/uv"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ORCA_BUNDLED_UV_EXECUTABLE}" "$<TARGET_FILE_DIR:Snapmaker_Orca>/tools/uv/${ORCA_BUNDLED_UV_FILENAME}"
+        COMMAND chmod +x "$<TARGET_FILE_DIR:Snapmaker_Orca>/tools/uv/${ORCA_BUNDLED_UV_FILENAME}"
+        COMMENT "Copying bundled uv next to the executable"
+        VERBATIM)
+endif()
+
 # Slic3r binary install target. Default build type is release in case no CMAKE_BUILD_TYPE is provided.
 if( ("${CMAKE_BUILD_TYPE}" STREQUAL "Release") OR ("${CMAKE_BUILD_TYPE}" STREQUAL "") )
     set (build_type "Release")
