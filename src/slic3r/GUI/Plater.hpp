@@ -1,6 +1,7 @@
 #ifndef slic3r_Plater_hpp_
 #define slic3r_Plater_hpp_
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -463,6 +464,13 @@ public:
     Sidebar::DockingState get_sidebar_docking_state() const;
 
     void reset_window_layout();
+
+    // Adds a window beside the 3D view. dock is "left", "right", "bottom" or "float".
+    // on_close runs once when the user closes the pane. size is in DIP.
+    void add_dock_pane(wxWindow* window, const std::string& name, const wxString& caption, const std::string& dock,
+                       const wxSize& size, std::function<void()> on_close);
+    void remove_dock_pane(wxWindow* window);
+    void show_dock_pane(wxWindow* window, bool show);
 
     // Called after the Preferences dialog is closed and the program settings are saved.
     // Update the UI based on the current preferences.
