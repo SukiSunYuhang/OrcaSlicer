@@ -4,6 +4,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
@@ -1062,6 +1063,46 @@ void register_host_ui(py::module_& host)
        "shape.size_mm is the bounding box in millimeters, shape.volume_mm3 is the mesh volume, "
        "shape.facets and shape.vertices count the mesh, and shape.samples_mm lists up to 48 vertices "
        "measured from the box minimum. id is the graphic's ObjectID. The values describe the mesh and do not name its shape.");
+    ui.def("set_extruder", [](size_t object_id, int extruder) {
+        std::string error;
+        {
+            py::gil_scoped_release release;
+            run_on_ui([&] {
+                try {
+                    GUI::Plater* plater = GUI::wxGetApp().plater();
+                    GUI::ObjectList* list = GUI::wxGetApp().obj_list();
+                    if (plater == nullptr || list == nullptr || list->GetModel() == nullptr)
+                        throw std::runtime_error("The object list is not available");
+                    if (extruder < 1)
+                        throw std::runtime_error("Filament slot starts at 1");
+                    const std::vector<std::string> colors = plater->get_extruder_colors_from_plater_config();
+                    if (static_cast<size_t>(extruder) > colors.size())
+                        throw std::runtime_error("Filament slot is out of range");
+                    ModelObject* found = nullptr;
+                    for (ModelObject* object : plater->model().objects) {
+                        if (object != nullptr && object->id().valid() && object->id().id == object_id) {
+                            found = object;
+                            break;
+                        }
+                    }
+                    if (found == nullptr)
+                        throw std::runtime_error("That graphic is not on the current plate");
+                    const wxDataViewItem item = list->GetModel()->GetObjectItem(found);
+                    if (!item.IsOk())
+                        throw std::runtime_error("That graphic is not in the object list");
+                    list->select_item(item);
+                    list->set_extruder_for_selected_items(extruder);
+                } catch (const std::exception& ex) {
+                    error = ex.what();
+                }
+            });
+        }
+        if (!error.empty())
+            throw std::runtime_error(error);
+    }, py::arg("object_id"), py::arg("extruder"),
+       "Set one object's filament slot. object_id is the id from plate_objects. extruder starts at 1. "
+       "Selects that object and applies the object list's filament change. "
+       "Raises when the object is missing or the slot is out of range, and then changes nothing.");
     ui.def("lock_object", [](size_t object_id) {
         const PlateSnapshot plate = read_plate();
         if (object_id == 0) {
