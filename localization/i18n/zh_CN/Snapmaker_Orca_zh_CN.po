@@ -15830,6 +15830,15 @@ msgstr "安装插件"
 msgid "Install local plugin"
 msgstr "安装本地插件"
 
+msgid "Show in folder"
+msgstr "在文件夹中显示"
+
+msgid "Reload"
+msgstr "重新加载"
+
+msgid "Delete cache and reload"
+msgstr "删除缓存并重新加载"
+
 # AI Translated
 msgid "Select plugin package"
 msgstr "选择插件包"
