@@ -13,39 +13,26 @@
 namespace py = pybind11;
 namespace Slic3r {
 
-bool SlicingPipelineContext::cancelled() const { return print && print->canceled(); }
 
 void SlicingPipelinePluginCapability::RegisterBindings(py::module_& module) {
     auto slicing = module.def_submodule("slicing", "Slicing pipeline API (research/experimental).");
 
-    // Object-step values match PrintObjectStep. Print-wide steps live on PrintStep because
-    // psWipeTower is 0, the same integer as posSlice.
-    py::enum_<PrintObjectStep>(slicing, "Step")
-        .value("posSlice", posSlice)
-        .value("posPerimeters", posPerimeters)
-        .value("posEstimateCurledExtrusions", posEstimateCurledExtrusions)
-        .value("posPrepareInfill", posPrepareInfill)
-        .value("posInfill", posInfill)
-        .value("posIroning", posIroning)
-        .value("posSupportMaterial", posSupportMaterial)
-        .value("posSimplifyPath", posSimplifyPath)
-        .value("posSimplifySupportPath", posSimplifySupportPath)
-        .value("posDetectOverhangsForLift", posDetectOverhangsForLift)
-        .value("posSimplifyWall", posSimplifyWall)
-        .value("posSimplifyInfill", posSimplifyInfill)
+    py::enum_<SlicingPipelineStep>(slicing, "Step")
+        .value("posSlice", SlicingPipelineStep::posSlice)
+        .value("posPerimeters", SlicingPipelineStep::posPerimeters)
+        .value("posEstimateCurledExtrusions", SlicingPipelineStep::posEstimateCurledExtrusions)
+        .value("posPrepareInfill", SlicingPipelineStep::posPrepareInfill)
+        .value("posInfill", SlicingPipelineStep::posInfill)
+        .value("posIroning", SlicingPipelineStep::posIroning)
+        .value("posContouring", SlicingPipelineStep::posContouring)
+        .value("posSupportMaterial", SlicingPipelineStep::posSupportMaterial)
+        .value("posDetectOverhangsForLift", SlicingPipelineStep::posDetectOverhangsForLift)
+        .value("posSimplifyPath", SlicingPipelineStep::posSimplifyPath)
+        .value("psWipeTower", SlicingPipelineStep::psWipeTower)
+        .value("psSkirtBrim", SlicingPipelineStep::psSkirtBrim)
+        .value("psGCodePostProcess", SlicingPipelineStep::psGCodePostProcess)
         .export_values();
-
-    py::enum_<PrintStep>(slicing, "PrintStep")
-        .value("psWipeTower", psWipeTower)
-        .value("psSkirtBrim", psSkirtBrim)
-        .value("psGCodeExport", psGCodeExport)
-        .value("psConflictCheck", psConflictCheck)
-        .export_values();
-
-    // The read-graph data model (Surface / ExPolygon / the extrusion tree / LayerRegion /
-    // Layer / PrintObject / Print) and the 2D-geometry mutators live in orca.host, registered
-    // by PluginHostSlicing.cpp. orca.slicing is workflow-only: Step, unscale, the context, and
-    // the capability base. See PluginHostSlicing.cpp for the mandatory reference-lifetime rule.
+    slicing.attr("PrintStep") = slicing.attr("Step");
 
     // Scaled integer coordinate -> millimeters. Reads the live SCALING_FACTOR at call
     // time (1e-6 normal, 1e-5 for beds > 2147mm), so it is never cached.
@@ -54,48 +41,47 @@ void SlicingPipelinePluginCapability::RegisterBindings(py::module_& module) {
 
     py::class_<SlicingPipelineContext>(slicing, "SlicingPipelineContext")
         .def_readonly("orca_version", &SlicingPipelineContext::orca_version)
-        .def_property_readonly("is_print_step", [](const SlicingPipelineContext& ctx) { return ctx.is_print_step; },
-            "True when step is an orca.slicing.PrintStep (psWipeTower, psSkirtBrim). False when step is an orca.slicing.Step.")
-        .def_property_readonly("step", [](const SlicingPipelineContext& ctx) -> py::object {
-            if (ctx.is_print_step)
-                return py::cast(static_cast<PrintStep>(ctx.step));
-            return py::cast(static_cast<PrintObjectStep>(ctx.step));
-        }, "orca.slicing.Step for an object step, orca.slicing.PrintStep for a plate step.")
+        .def_property_readonly("is_print_step", &SlicingPipelineContext::is_print_step)
+        .def_readonly("step", &SlicingPipelineContext::step)
         .def_readonly("gcode_path", &SlicingPipelineContext::gcode_path,
-            "Path to the working G-code file, set ONLY at Step.psGCodePostProcess. Edit it in "
-            "place; empty at every other step.")
+                      "Path to the working G-code file, set ONLY at Step.psGCodePostProcess. Edit it in "
+                      "place; empty at every other step.")
         .def_readonly("host", &SlicingPipelineContext::host,
-            "Target host at Step.psGCodePostProcess (\"File\", \"OctoPrint\", ...); empty otherwise.")
+                      "Target host at Step.psGCodePostProcess (\"File\", \"OctoPrint\", ...); empty otherwise.")
         .def_readonly("output_name", &SlicingPipelineContext::output_name,
-            "Final output G-code name at Step.psGCodePostProcess (mirrors SLIC3R_PP_OUTPUT_NAME); "
-            "empty otherwise.")
-        .def_property_readonly("print", [](const SlicingPipelineContext& ctx) -> py::object {
-            if (ctx.print == nullptr)
+                      "Final output G-code name at Step.psGCodePostProcess (mirrors SLIC3R_PP_OUTPUT_NAME); "
+                      "empty otherwise.")
+        .def_property_readonly(
+            "print",
+            [](const SlicingPipelineContext& ctx) -> py::object {
+                if (ctx.print == nullptr)
+                    return py::none();
+                return py::cast(ctx.print, py::return_value_policy::reference);
+            },
+            "Live print graph, valid only during execute(ctx); None at psGCodePostProcess.")
+        .def_property_readonly(
+            "object",
+            [](const SlicingPipelineContext& ctx) -> py::object {
+                if (ctx.object == nullptr)
+                    return py::none();
+                return py::cast(ctx.object, py::return_value_policy::reference);
+            },
+            "orca.host.PrintObject for object-scoped steps, or None for print-wide steps. "
+            "Valid only during the execute(ctx) call.")
+        .def(
+            "config_value",
+            [](const SlicingPipelineContext& ctx, const std::string& key) -> py::object {
+                // In-pipeline steps read the live Print's full config; at psGCodePostProcess (print == null)
+                // fall back to the config the export path handed in.
+                if (ctx.print != nullptr)
+                    return config_value_or_none(ctx.print->full_print_config(), key);
+                if (ctx.full_config != nullptr)
+                    return config_value_or_none(*ctx.full_config, key);
                 return py::none();
-            return py::cast(ctx.print, py::return_value_policy::reference);
-        }, "The orca.host.Print being sliced — the raw slicing graph, exactly what the "
-           "C++ pipeline walks. Valid only during the execute(ctx) call. For mesh access "
-           "use ctx.print.model() (the Print's snapshot), never orca.host.model().")
-        .def_property_readonly("object", [](const SlicingPipelineContext& ctx) -> py::object {
-            if (ctx.object == nullptr)
-                return py::none();
-            // The hook signature hands objects out as const; they are genuinely mutable
-            // (owned by the Print), so the const_cast is safe — done once here at the
-            // graph entry point so Python steps receive a mutable PrintObject.
-            return py::cast(const_cast<PrintObject*>(ctx.object), py::return_value_policy::reference);
-        }, "orca.host.PrintObject for object-scoped steps, or None for print-wide steps. "
-           "Valid only during the execute(ctx) call.")
-        .def("config_value", [](const SlicingPipelineContext& ctx, const std::string& key) -> py::object {
-            // In-pipeline steps read the live Print's full config; at psGCodePostProcess (print == null)
-            // fall back to the config the export path handed in.
-            if (ctx.print != nullptr)
-                return config_value_or_none(ctx.print->full_print_config(), key);
-            if (ctx.full_config != nullptr)
-                return config_value_or_none(*ctx.full_config, key);
-            return py::none();
-        }, py::arg("key"),
-           "serialized value of a resolved (full) print config option for this slice, or "
-           "None if absent. Shorthand for ctx.print.config_value(key).")
+            },
+            py::arg("key"),
+            "serialized value of a resolved (full) print config option for this slice, or "
+            "None if absent.")
         .def("cancelled", &SlicingPipelineContext::cancelled);
 
     py::class_<SlicingPipelinePluginCapability, PluginCapabilityInterface,

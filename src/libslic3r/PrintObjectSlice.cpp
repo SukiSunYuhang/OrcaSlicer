@@ -892,7 +892,7 @@ void PrintObject::slice()
 
     // BBS
     this->set_done(posSlice);
-    m_print->notify_slicing_pipeline_step(this, posSlice, false);
+    m_print->notify_slicing_pipeline_step(this, SlicingPipelineStep::posSlice);
 }
 
 static bool bool_from_full_config(const DynamicPrintConfig &full_cfg, const char *key, bool fallback)

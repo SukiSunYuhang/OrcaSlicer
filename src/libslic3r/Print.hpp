@@ -1,6 +1,8 @@
 #ifndef slic3r_Print_hpp_
 #define slic3r_Print_hpp_
 
+#include "SlicingPipeline.hpp"
+#include <atomic>
 #include "Fill/FillAdaptive.hpp"
 #include "Fill/FillLightning.hpp"
 #include "PrintBase.hpp"
@@ -877,12 +879,12 @@ public:
     ApplyStatus         apply(const Model &model, DynamicPrintConfig config) override;
 
     void                process(long long *time_cost_with_cache = nullptr, bool use_cache = false) override;
-    // object is null and is_print_step is true for PrintStep values (psWipeTower, psSkirtBrim).
-    // Otherwise step is a PrintObjectStep. The Print* is this print, including plate-level steps
-    // where object is null. No-op unless a hook is installed. An empty slicing_pipeline_plugin
-    // still notifies, and the hook runs every enabled pipeline capability.
-    void                notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step);
-    static void         set_slicing_pipeline_hook_fn(std::function<void(Print*, PrintObject*, int, bool)> fn);
+    // Typed plugin checkpoints are independent of native cache-state enums.
+    // With no preset selection, the bridge dispatches enabled pipeline capabilities.
+    void                notify_slicing_pipeline_step(PrintObject* object, SlicingPipelineStep step);
+    // Call only on the worker, or after the GUI has stopped its background process.
+    void                invalidate_pipeline_cache();
+    bool                pipeline_reslice_required() const;
     // Exports G-code into a file name based on the path_template, returns the file path of the generated G-code file.
     // If preview_data is not null, the preview_data is filled in for the G-code visualization (not used by the command line Slic3r).
     std::string         export_gcode(const std::string& path_template, GCodeProcessorResult* result, ThumbnailsGeneratorCallback thumbnail_cb = nullptr);
@@ -1061,8 +1063,7 @@ private:
     void                finalize_first_layer_convex_hull();
     void                update_slicing_pipeline_plugin_active();
 
-    static std::function<void(Print*, PrintObject*, int, bool)> s_slicing_pipeline_hook_fn;
-    bool                m_pipeline_plugin_active { false };
+    std::atomic<bool>   m_pipeline_plugin_active { false };
 
     // Islands of objects and their supports extruded at the 1st layer.
     Polygons            first_layer_islands() const;

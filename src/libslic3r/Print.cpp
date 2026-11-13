@@ -2409,24 +2409,35 @@ std::map<ObjectID, unsigned int> getObjectExtruderMap(const Print& print) {
 }
 
 // Slicing process, running at a background thread.
-std::function<void(Print*, PrintObject*, int, bool)> Print::s_slicing_pipeline_hook_fn;
+void Print::update_slicing_pipeline_plugin_active() { m_pipeline_plugin_active = slicing_pipeline_hook_active(this->full_print_config(), true); }
 
-void Print::set_slicing_pipeline_hook_fn(std::function<void(Print*, PrintObject*, int, bool)> fn)
+void Print::notify_slicing_pipeline_step(PrintObject* object, SlicingPipelineStep step)
 {
-    s_slicing_pipeline_hook_fn = std::move(fn);
+    if (!m_pipeline_plugin_active)
+        return;
+    SlicingPipelineHookContext context;
+    context.step        = step;
+    context.print       = this;
+    context.object      = object;
+    context.full_config = &this->full_print_config();
+    fire_slicing_pipeline_hook(std::move(context));
 }
 
-void Print::update_slicing_pipeline_plugin_active()
+bool Print::pipeline_reslice_required() const
 {
-    // The hook itself decides whether any pipeline plugin should run. An empty
-    // slicing_pipeline_plugin option still reaches it, so a loaded plugin needs no preset edit.
-    m_pipeline_plugin_active = static_cast<bool>(s_slicing_pipeline_hook_fn);
+    return m_pipeline_plugin_active.load() || slicing_pipeline_hook_active(this->full_print_config());
 }
 
-void Print::notify_slicing_pipeline_step(PrintObject* object, int step, bool is_print_step)
+void Print::invalidate_pipeline_cache()
 {
-    if (m_pipeline_plugin_active && s_slicing_pipeline_hook_fn)
-        s_slicing_pipeline_hook_fn(this, object, step, is_print_step);
+    std::scoped_lock<std::mutex> lock(this->state_mutex());
+    this->invalidate_all_steps_without_cancel();
+    for (PrintObject* object : m_objects) {
+        object->clear_shared_object();
+        object->invalidate_all_steps_without_cancel();
+        object->m_slicing_params.valid = false;
+        object->clear_local_z_plan();
+    }
 }
 
 void Print::process(long long *time_cost_with_cache, bool use_cache)
@@ -2442,12 +2453,19 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     if (m_objects.empty())
         return;
 
+    const bool plugins_were_active = m_pipeline_plugin_active;
     this->update_slicing_pipeline_plugin_active();
+    if (m_pipeline_plugin_active || plugins_were_active) {
+        // Until plugins have a cache fingerprint, always rebuild their native inputs.
+        use_cache = false;
+        this->invalidate_pipeline_cache();
+    }
 
     {
         LifecycleEventContext ctx;
         ctx.id = std::to_string(this->model().id().id);
         ctx.name = this->get_model_name();
+        ctx.job_id = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         ctx.code = LifecycleEvtCode::Ok;
         ctx.cancellation_check = [this]() { return this->canceled(); };
         fire_lifecycle_event(LifecycleEvent::SliceStarted, ctx);
@@ -2509,7 +2527,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             PrintObject *obj =  m_objects[index];
             for (PrintObject *slicing_obj : need_slicing_objects)
             {
-                if (is_print_object_the_same(obj, slicing_obj)) {
+                if (!m_pipeline_plugin_active && is_print_object_the_same(obj, slicing_obj)) {
                     obj->set_shared_object(slicing_obj);
                     break;
                 }
@@ -2532,7 +2550,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             if (need_slicing_objects.find(obj) == need_slicing_objects.end()) {
                 for (PrintObject *slicing_obj : need_slicing_objects)
                 {
-                    if (is_print_object_the_same(obj, slicing_obj)) {
+                    if (!m_pipeline_plugin_active && is_print_object_the_same(obj, slicing_obj)) {
                         obj->set_shared_object(slicing_obj);
                         found_shared = true;
                         break;
@@ -2586,7 +2604,10 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         }
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
+                const bool ironing_was_done = obj->is_step_done(posIroning);
                 obj->ironing();
+                if (!ironing_was_done)
+                    this->notify_slicing_pipeline_step(obj, SlicingPipelineStep::posContouring);
             }
             else {
                 if (obj->set_started(posIroning))
@@ -2615,7 +2636,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
         for (size_t i = 0; i < m_objects.size(); ++i)
             if (!support_was_done[i] && m_objects[i]->is_step_done(posSupportMaterial))
-                this->notify_slicing_pipeline_step(m_objects[i], posSupportMaterial, false);
+                this->notify_slicing_pipeline_step(m_objects[i], SlicingPipelineStep::posSupportMaterial);
 
         for (PrintObject* obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
@@ -2648,11 +2669,14 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             else {
                 obj->make_perimeters();
                 obj->infill();
+                const bool ironing_was_done = obj->is_step_done(posIroning);
                 obj->ironing();
+                if (!ironing_was_done)
+                    this->notify_slicing_pipeline_step(obj, SlicingPipelineStep::posContouring);
                 const bool support_was_done = obj->is_step_done(posSupportMaterial);
                 obj->generate_support_material();
                 if (!support_was_done && obj->is_step_done(posSupportMaterial))
-                    this->notify_slicing_pipeline_step(obj, posSupportMaterial, false);
+                    this->notify_slicing_pipeline_step(obj, SlicingPipelineStep::posSupportMaterial);
                 obj->detect_overhangs_for_lift();
                 obj->estimate_curled_extrusions();
             }
@@ -2679,7 +2703,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 throw Slic3r::SlicingError("The print is empty. The model is not printable with current print settings.");
         }
         this->set_done(psWipeTower);
-        this->notify_slicing_pipeline_step(nullptr, psWipeTower, true);
+        this->notify_slicing_pipeline_step(nullptr, SlicingPipelineStep::psWipeTower);
     }
     if (this->has_wipe_tower()) {
         m_fake_wipe_tower.set_pos({ m_config.wipe_tower_x.get_at(m_plate_index), m_config.wipe_tower_y.get_at(m_plate_index) });
@@ -2765,7 +2789,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
         this->finalize_first_layer_convex_hull();
         this->set_done(psSkirtBrim);
-        this->notify_slicing_pipeline_step(nullptr, psSkirtBrim, true);
+        this->notify_slicing_pipeline_step(nullptr, SlicingPipelineStep::psSkirtBrim);
 
         if (time_cost_with_cache) {
             end_time = (long long)Slic3r::Utils::get_current_time_utc();
