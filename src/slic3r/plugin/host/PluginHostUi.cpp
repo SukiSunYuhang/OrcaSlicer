@@ -19,6 +19,7 @@
 #include <boost/log/trivial.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
@@ -32,12 +33,17 @@
 #include <vector>
 
 #include <wx/dialog.h>
+#include <wx/panel.h>
 #include <wx/thread.h>
 #include <wx/filename.h>
 #include <wx/filesys.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/webview.h>
+
+#ifdef __WXGTK__
+#include <gtk/gtk.h>
+#endif
 
 namespace py = pybind11;
 using json   = nlohmann::json;
@@ -60,12 +66,15 @@ constexpr char WINDOW_BRIDGE_JS[] = R"JS(
     if (attempts < 100)
       window.setTimeout(function () { deliver(payload, attempts + 1); }, 25);
   }
+  function send(kind, data) {
+    deliver(JSON.stringify({
+      channel: "orca", kind: kind, data: (data === undefined ? null : data)
+    }), 0);
+  }
   window.orca = {
-    postMessage: function (data) {
-      deliver(JSON.stringify({
-        channel: "orca", kind: "message", data: (data === undefined ? null : data)
-      }), 0);
-    },
+    postMessage: function (data) { send("message", data); },
+    submit: function (data) { send("submit", data); },
+    close: function () { send("close"); },
     onMessage: function (callback) {
       if (typeof callback === "function") handlers.push(callback);
     }
@@ -80,6 +89,9 @@ constexpr char WINDOW_BRIDGE_JS[] = R"JS(
 </script>
 )JS";
 
+constexpr long WINDOW_MODELESS = 0;
+constexpr long WINDOW_MODAL    = 1L << 0;
+
 struct UiWindowHandle
 {
     int id = 0;
@@ -88,9 +100,10 @@ struct UiWindowHandle
 class HostHtmlWindow : public wxDialog
 {
 public:
-    HostHtmlWindow(wxWindow* parent, const wxString& title, const wxSize& size)
+    HostHtmlWindow(wxWindow* parent, const wxString& title, const wxSize& size, bool modal)
         : wxDialog(parent, wxID_ANY, title, wxDefaultPosition, size,
-                   wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX)
+                   wxSYSTEM_MENU | wxCAPTION | wxCLOSE_BOX | wxMAXIMIZE_BOX | wxRESIZE_BORDER)
+        , m_modal(modal)
     {
         m_web = WebView::CreateWebView(this, "about:blank");
         if (m_web == nullptr)
@@ -128,17 +141,29 @@ public:
         Layout();
     }
 
-    void set_handlers(py::object on_message, py::object on_close, std::string plugin_key, std::string capability)
+    void set_handlers(py::object on_message, py::object on_close, py::object on_submit, std::string plugin_key,
+                      std::string capability)
     {
         m_on_message = std::move(on_message);
         m_on_close   = std::move(on_close);
+        m_on_submit  = std::move(on_submit);
         m_plugin_key = std::move(plugin_key);
         m_capability = std::move(capability);
     }
 
+    // A modeless window can be maximized on X11. Modal ones stay dialogs so the window
+    // manager keeps routing focus from the parent to them.
+    void use_normal_window_type()
+    {
+#ifdef __WXGTK__
+        gtk_window_set_type_hint(GTK_WINDOW(m_widget), GDK_WINDOW_TYPE_HINT_NORMAL);
+        gtk_window_set_skip_taskbar_hint(GTK_WINDOW(m_widget), TRUE);
+#endif
+    }
+
     void post_json(const std::string& payload)
     {
-        if (m_web == nullptr)
+        if (m_web == nullptr || !m_open)
             return;
         const wxString script = "if (window.__orcaDispatch) window.__orcaDispatch({data:" + wxString::FromUTF8(payload.c_str()) + "});";
         WebView::RunScript(m_web, script);
@@ -157,11 +182,13 @@ private:
         if (!PythonInterpreter::instance().is_initialized()) {
             m_on_message.release();
             m_on_close.release();
+            m_on_submit.release();
             return;
         }
         py::gil_scoped_acquire gil;
         m_on_message = py::object();
         m_on_close   = py::object();
+        m_on_submit  = py::object();
     }
 
     // Caller holds the GIL. The audit scope is destroyed before that GIL is released.
@@ -203,29 +230,261 @@ private:
         } catch (const std::exception&) {
             return;
         }
-        if (!message.is_object() || message.value("channel", "") != "orca" || message.value("kind", "") != "message")
+        if (!message.is_object() || message.value("channel", "") != "orca")
             return;
+        const std::string kind = message.value("kind", "");
+        if (kind == "message") {
+            if (!PythonInterpreter::instance().is_initialized())
+                return;
+            py::gil_scoped_acquire gil;
+            py::object data = message.contains("data") ? json_to_py(message["data"]) : py::none();
+            call_handler(m_on_message, true, data);
+            return;
+        }
+        if (kind == "submit") {
+            py::object data = py::none();
+            if (PythonInterpreter::instance().is_initialized()) {
+                py::gil_scoped_acquire gil;
+                data = message.contains("data") ? json_to_py(message["data"]) : py::none();
+            }
+            finish(true, data);
+            return;
+        }
+        if (kind == "close")
+            finish(false, py::none());
+    }
+
+    // Submit fires on_submit once and does not also fire on_close. The GIL is released
+    // before EndModal or Close, so the nested loop can run Python again.
+    void finish(bool submitted, const py::object& data)
+    {
+        if (!m_open)
+            return;
+        m_open = false;
+        if (PythonInterpreter::instance().is_initialized()) {
+            py::gil_scoped_acquire gil;
+            if (submitted)
+                call_handler(m_on_submit, true, data);
+            else
+                fire_close();
+            m_close_fired = true;
+            m_on_message  = py::object();
+            m_on_close    = py::object();
+            m_on_submit   = py::object();
+        } else {
+            m_on_message.release();
+            m_on_close.release();
+            m_on_submit.release();
+            m_close_fired = true;
+        }
+        if (m_modal)
+            EndModal(submitted ? wxID_OK : wxID_CANCEL);
+        else
+            Close();
+    }
+
+    void fire_close()
+    {
+        if (m_close_fired)
+            return;
+        m_close_fired = true;
+        call_handler(m_on_close, false, py::none());
+    }
+
+    void on_close_window(wxCloseEvent&)
+    {
+        if (!m_open) {
+            if (!m_modal)
+                Destroy();
+            return;
+        }
+        m_open = false;
+        if (PythonInterpreter::instance().is_initialized()) {
+            py::gil_scoped_acquire gil;
+            fire_close();
+            m_on_message = py::object();
+            m_on_close   = py::object();
+            m_on_submit  = py::object();
+        } else {
+            m_close_fired = true;
+            m_on_message.release();
+            m_on_close.release();
+            m_on_submit.release();
+        }
+        if (m_modal) {
+            EndModal(wxID_CANCEL);
+            return;
+        }
+        Destroy();
+    }
+
+    wxWebView*  m_web = nullptr;
+    wxString    m_pending_html;
+    py::object  m_on_message;
+    py::object  m_on_close;
+    py::object  m_on_submit;
+    std::string m_plugin_key;
+    std::string m_capability;
+    bool        m_open        = true;
+    bool        m_modal       = false;
+    bool        m_close_fired = false;
+};
+
+const char* const DOCK_POSITIONS[] = {"left", "right", "bottom", "float"};
+
+std::string dock_pane_name(const std::string& plugin_key, const std::string& title)
+{
+    std::string name = "plugin:" + plugin_key + ":" + title;
+    std::replace_if(name.begin(), name.end(), [](char c) { return c == '|' || c == ';' || c == '=' || c == '\\'; }, '_');
+    return name;
+}
+
+class HostDockPanel : public wxPanel
+{
+public:
+    HostDockPanel(wxWindow* parent, const wxString& title)
+        : wxPanel(parent, wxID_ANY)
+    {
+        m_web = WebView::CreateWebView(this, "about:blank");
+        if (m_web == nullptr)
+            throw std::runtime_error("WebView could not be created");
+
+        auto* sizer = new wxBoxSizer(wxVERTICAL);
+        sizer->Add(m_web, 1, wxEXPAND);
+        SetSizer(sizer);
+        SetName(title);
+
+        Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &HostDockPanel::on_script_message, this, m_web->GetId());
+        m_web->Bind(wxEVT_WEBVIEW_NEWWINDOW, [](wxWebViewEvent& event) { event.Veto(); });
+    }
+
+    ~HostDockPanel() override { release_callbacks(); }
+
+    void load_html(const wxString& html)
+    {
+        wxString page = html;
+        if (page.Find("__orcaDispatch") == wxNOT_FOUND) {
+            const int head = page.Find("</head>");
+            if (head != wxNOT_FOUND)
+                page.insert(head, WINDOW_BRIDGE_JS);
+            else
+                page.Prepend(WINDOW_BRIDGE_JS);
+        }
+        m_pending_html = std::move(page);
+        m_web->Bind(wxEVT_WEBVIEW_LOADED, &HostDockPanel::on_bootstrap_finished, this);
+        m_web->Bind(wxEVT_WEBVIEW_ERROR, &HostDockPanel::on_bootstrap_finished, this);
+        m_web->Show();
+        Layout();
+    }
+
+    void set_handlers(py::object on_message, py::object on_close, std::string plugin_key, std::string capability)
+    {
+        m_on_message = std::move(on_message);
+        m_on_close   = std::move(on_close);
+        m_plugin_key = std::move(plugin_key);
+        m_capability = std::move(capability);
+    }
+
+    void post_json(const std::string& payload)
+    {
+        if (m_web == nullptr)
+            return;
+        const wxString script = "if (window.__orcaDispatch) window.__orcaDispatch({data:" + wxString::FromUTF8(payload.c_str()) + "});";
+        WebView::RunScript(m_web, script);
+    }
+
+    void notify_closed()
+    {
+        if (m_closing)
+            return;
+        m_closing = true;
         if (!PythonInterpreter::instance().is_initialized())
+            return;
+        py::gil_scoped_acquire gil;
+        call_handler(m_on_close, false, py::none());
+    }
+
+    void request_close()
+    {
+        if (m_closing)
+            return;
+        notify_closed();
+        if (GUI::Plater* plater = GUI::wxGetApp().plater())
+            plater->remove_dock_pane(this);
+        else
+            Destroy();
+    }
+
+    void set_shown(bool show)
+    {
+        if (GUI::Plater* plater = GUI::wxGetApp().plater())
+            plater->show_dock_pane(this, show);
+    }
+
+private:
+    void release_callbacks()
+    {
+        if (!PythonInterpreter::instance().is_initialized()) {
+            m_on_message.release();
+            m_on_close.release();
+            return;
+        }
+        py::gil_scoped_acquire gil;
+        m_on_message = py::object();
+        m_on_close   = py::object();
+    }
+
+    void call_handler(const py::object& callback, bool pass_argument, const py::object& argument)
+    {
+        if (!callback || callback.is_none())
+            return;
+        ScopedPluginAuditContext scope(m_plugin_key, m_capability);
+        try {
+            if (pass_argument)
+                callback(argument);
+            else
+                callback();
+        } catch (py::error_already_set& err) {
+            BOOST_LOG_TRIVIAL(error) << "orca.host.ui callback raised: " << err.what();
+        } catch (const std::exception& ex) {
+            BOOST_LOG_TRIVIAL(error) << "orca.host.ui callback raised: " << ex.what();
+        }
+    }
+
+    void on_bootstrap_finished(wxWebViewEvent& evt)
+    {
+        evt.Skip();
+        if (m_pending_html.empty() || m_web == nullptr || m_web->GetNativeBackend() == nullptr)
+            return;
+        const wxString page = m_pending_html;
+        m_pending_html.clear();
+        CallAfter([this, page] {
+            if (m_web != nullptr && m_web->GetNativeBackend() != nullptr)
+                m_web->SetPage(page, wxString());
+        });
+    }
+
+    void on_script_message(wxWebViewEvent& evt)
+    {
+        json message;
+        try {
+            message = json::parse(std::string(evt.GetString().utf8_str()));
+        } catch (const std::exception&) {
+            return;
+        }
+        if (!message.is_object() || message.value("channel", "") != "orca")
+            return;
+        const std::string kind = message.value("kind", "");
+        if (kind == "close") {
+            request_close();
+            return;
+        }
+        if (kind != "message" || !PythonInterpreter::instance().is_initialized())
             return;
 
         py::gil_scoped_acquire gil;
         py::object data = message.contains("data") ? json_to_py(message["data"]) : py::none();
         call_handler(m_on_message, true, data);
-    }
-
-    void on_close_window(wxCloseEvent& evt)
-    {
-        m_open = false;
-        if (PythonInterpreter::instance().is_initialized()) {
-            py::gil_scoped_acquire gil;
-            call_handler(m_on_close, false, py::none());
-            m_on_message = py::object();
-            m_on_close   = py::object();
-        } else {
-            m_on_message.release();
-            m_on_close.release();
-        }
-        evt.Skip();
     }
 
     wxWebView*  m_web = nullptr;
@@ -234,11 +493,12 @@ private:
     py::object  m_on_close;
     std::string m_plugin_key;
     std::string m_capability;
-    bool        m_open = true;
+    bool        m_closing = false;
 };
 
 std::mutex                        g_windows_mutex;
 std::map<int, HostHtmlWindow*>    g_windows;
+std::map<int, HostDockPanel*>     g_dock_panels;
 std::atomic<int>                  g_next_id{1};
 
 HostHtmlWindow* find_window(int id)
@@ -300,11 +560,75 @@ struct WindowRequest
     int         width  = 0;
     int         height = 0;
     int         id     = 0;
+    bool        modal  = false;
     py::object  on_message;
     py::object  on_close;
+    py::object  on_submit;
 };
 
-UiWindowHandle open_window(std::string html, std::string title, int width, int height, py::object on_message, py::object on_close)
+void release_window_request(const std::shared_ptr<WindowRequest>& request)
+{
+    if (!PythonInterpreter::instance().is_initialized()) {
+        request->on_message.release();
+        request->on_close.release();
+        request->on_submit.release();
+        return;
+    }
+    py::gil_scoped_acquire gil;
+    request->on_message = py::object();
+    request->on_close   = py::object();
+    request->on_submit  = py::object();
+}
+
+bool window_slot_exists(int id)
+{
+    std::lock_guard<std::mutex> lock(g_windows_mutex);
+    return g_windows.find(id) != g_windows.end();
+}
+
+// Runs on the UI thread. A modal window's ShowModal stays on this stack until the
+// page submits, the page calls close, or the user dismisses it. The caller must
+// not be waiting on this function for a modal window, or the plugin thread that
+// opened it cannot run again until the dialog is gone.
+void present_window(const std::shared_ptr<WindowRequest>& request)
+{
+    if (GUI::wxGetApp().is_closing() || (request->modal && !window_slot_exists(request->id))) {
+        if (request->modal)
+            forget_window(request->id);
+        release_window_request(request);
+        return;
+    }
+
+    HostHtmlWindow* window = nullptr;
+    {
+        py::gil_scoped_acquire gil;
+        wxWindow* parent = GUI::wxGetApp().mainframe;
+        window = new HostHtmlWindow(parent, wxString::FromUTF8(request->title.c_str()),
+                                    parent != nullptr ? parent->FromDIP(wxSize(request->width, request->height))
+                                                      : wxSize(request->width, request->height),
+                                    request->modal);
+        window->set_handlers(std::move(request->on_message), std::move(request->on_close), std::move(request->on_submit),
+                             request->plugin_key, request->capability);
+        window->load_html(wxString::FromUTF8(request->html.c_str()), request->base_url);
+        window->CentreOnParent();
+        const int id = request->id;
+        window->Bind(wxEVT_DESTROY, [id](wxWindowDestroyEvent&) { forget_window(id); });
+        std::lock_guard<std::mutex> lock(g_windows_mutex);
+        g_windows[id] = window;
+    }
+
+    if (request->modal) {
+        window->ShowModal();
+        if (find_window(request->id) != nullptr)
+            window->Destroy();
+        return;
+    }
+    window->use_normal_window_type();
+    window->Show();
+}
+
+UiWindowHandle open_window(std::string html, std::string title, int width, int height, py::object on_message,
+                           py::object on_close, py::object on_submit, bool modal)
 {
     // Copy the Python objects here, while the calling thread still holds the GIL.
     // The UI thread takes the GIL again before it touches them.
@@ -317,25 +641,45 @@ UiWindowHandle open_window(std::string html, std::string title, int width, int h
     request->width        = width;
     request->height       = height;
     request->id           = g_next_id.fetch_add(1);
+    request->modal        = modal;
     request->on_message   = std::move(on_message);
     request->on_close     = std::move(on_close);
+    request->on_submit    = std::move(on_submit);
+
+    if (modal) {
+        if (wxTheApp == nullptr)
+            throw std::runtime_error("The application is not running");
+        {
+            std::lock_guard<std::mutex> lock(g_windows_mutex);
+            g_windows.emplace(request->id, nullptr);
+        }
+        // Return the handle before ShowModal. The dialog runs on the next UI turn,
+        // including when this call came from a page's script message.
+        wxTheApp->CallAfter([request] {
+            try {
+                present_window(request);
+            } catch (const std::exception& ex) {
+                BOOST_LOG_TRIVIAL(error) << "orca.host.ui.create_window failed: " << ex.what();
+                if (find_window(request->id) != nullptr)
+                    find_window(request->id)->Destroy();
+                else
+                    forget_window(request->id);
+                release_window_request(request);
+            }
+        });
+        return UiWindowHandle{request->id};
+    }
 
     {
         py::gil_scoped_release release;
         run_on_ui([request] {
-            py::gil_scoped_acquire gil;
-            wxWindow* parent = GUI::wxGetApp().mainframe;
-            auto*     window = new HostHtmlWindow(parent, wxString::FromUTF8(request->title.c_str()),
-                                                  parent != nullptr ? parent->FromDIP(wxSize(request->width, request->height))
-                                                                    : wxSize(request->width, request->height));
-            window->set_handlers(std::move(request->on_message), std::move(request->on_close), request->plugin_key, request->capability);
-            window->load_html(wxString::FromUTF8(request->html.c_str()), request->base_url);
-            window->CentreOnParent();
-            window->Show();
-            const int id = request->id;
-            window->Bind(wxEVT_DESTROY, [id](wxWindowDestroyEvent&) { forget_window(id); });
-            std::lock_guard<std::mutex> lock(g_windows_mutex);
-            g_windows.emplace(id, window);
+            try {
+                present_window(request);
+            } catch (const std::exception& ex) {
+                forget_window(request->id);
+                release_window_request(request);
+                throw std::runtime_error(ex.what());
+            }
         });
     }
     return UiWindowHandle{request->id};
@@ -351,10 +695,18 @@ void post_to_window(int id, py::object data)
     const std::string text = payload.dump();
     py::gil_scoped_release release;
     run_on_ui([id, text] {
-        HostHtmlWindow* window = find_window(id);
-        if (window == nullptr)
+        if (HostHtmlWindow* window = find_window(id)) {
+            window->post_json(text);
+            return;
+        }
+        // Reserved by a modal create_window whose dialog has not been created yet.
+        if (!window_slot_exists(id))
             throw std::runtime_error("UiWindow is not open");
-        window->post_json(text);
+        if (wxTheApp != nullptr)
+            wxTheApp->CallAfter([id, text] {
+                if (HostHtmlWindow* created = find_window(id))
+                    created->post_json(text);
+            });
     });
 }
 
@@ -362,8 +714,16 @@ void close_window(int id)
 {
     py::gil_scoped_release release;
     run_on_ui([id] {
-        if (HostHtmlWindow* window = find_window(id))
+        if (HostHtmlWindow* window = find_window(id)) {
             window->request_close();
+            return;
+        }
+        if (!window_slot_exists(id) || wxTheApp == nullptr)
+            return;
+        wxTheApp->CallAfter([id] {
+            if (HostHtmlWindow* created = find_window(id))
+                created->request_close();
+        });
     });
 }
 
@@ -371,7 +731,110 @@ bool window_is_open(int id)
 {
     bool open = false;
     py::gil_scoped_release release;
-    run_on_ui([id, &open] { open = find_window(id) != nullptr; });
+    run_on_ui([id, &open] { open = window_slot_exists(id); });
+    return open;
+}
+
+HostDockPanel* find_dock_panel(int id)
+{
+    std::lock_guard<std::mutex> lock(g_windows_mutex);
+    const auto it = g_dock_panels.find(id);
+    return it == g_dock_panels.end() ? nullptr : it->second;
+}
+
+void forget_dock_panel(int id)
+{
+    std::lock_guard<std::mutex> lock(g_windows_mutex);
+    g_dock_panels.erase(id);
+}
+
+struct UiDockPanelHandle
+{
+    int id = 0;
+};
+
+UiDockPanelHandle open_dock_panel(std::string html, std::string title, int width, int height, py::object on_message,
+                                  py::object on_close, std::string dock)
+{
+    if (std::find(std::begin(DOCK_POSITIONS), std::end(DOCK_POSITIONS), dock) == std::end(DOCK_POSITIONS))
+        throw std::invalid_argument("orca.host.ui.create_dock_panel dock must be \"left\", \"right\", \"bottom\" or \"float\"");
+
+    auto request          = std::make_shared<WindowRequest>();
+    request->html         = std::move(html);
+    request->title        = std::move(title);
+    request->plugin_key   = PluginAuditManager::instance().current_plugin();
+    request->capability   = PluginAuditManager::instance().current_capability();
+    request->base_url     = plugin_base_url();
+    request->width        = width > 0 ? width : 320;
+    request->height       = height > 0 ? height : 480;
+    request->id           = g_next_id.fetch_add(1);
+    request->on_message   = std::move(on_message);
+    request->on_close     = std::move(on_close);
+    const std::string pane_name = dock_pane_name(request->plugin_key, request->title);
+    const std::string dock_side = std::move(dock);
+
+    {
+        py::gil_scoped_release release;
+        run_on_ui([request, pane_name, dock_side] {
+            py::gil_scoped_acquire gil;
+            GUI::Plater* plater = GUI::wxGetApp().plater();
+            if (plater == nullptr)
+                throw std::runtime_error("The plate is not available");
+
+            auto* panel = new HostDockPanel(plater, wxString::FromUTF8(request->title.c_str()));
+            panel->set_handlers(std::move(request->on_message), std::move(request->on_close), request->plugin_key, request->capability);
+            panel->load_html(wxString::FromUTF8(request->html.c_str()));
+            const int id = request->id;
+            panel->Bind(wxEVT_DESTROY, [id](wxWindowDestroyEvent&) { forget_dock_panel(id); });
+            plater->add_dock_pane(panel, pane_name, wxString::FromUTF8(request->title.c_str()), dock_side,
+                                  wxSize(request->width, request->height), [panel]() { panel->notify_closed(); });
+            std::lock_guard<std::mutex> lock(g_windows_mutex);
+            g_dock_panels.emplace(id, panel);
+        });
+    }
+    return UiDockPanelHandle{request->id};
+}
+
+void post_to_dock_panel(int id, py::object data)
+{
+    json payload;
+    {
+        py::gil_scoped_acquire gil;
+        payload = py_to_json(data);
+    }
+    const std::string text = payload.dump();
+    py::gil_scoped_release release;
+    run_on_ui([id, text] {
+        HostDockPanel* panel = find_dock_panel(id);
+        if (panel == nullptr)
+            throw std::runtime_error("UiDockPanel is not open");
+        panel->post_json(text);
+    });
+}
+
+void close_dock_panel(int id)
+{
+    py::gil_scoped_release release;
+    run_on_ui([id] {
+        if (HostDockPanel* panel = find_dock_panel(id))
+            panel->request_close();
+    });
+}
+
+void show_dock_panel(int id, bool show)
+{
+    py::gil_scoped_release release;
+    run_on_ui([id, show] {
+        if (HostDockPanel* panel = find_dock_panel(id))
+            panel->set_shown(show);
+    });
+}
+
+bool dock_panel_is_open(int id)
+{
+    bool open = false;
+    py::gil_scoped_release release;
+    run_on_ui([id, &open] { open = find_dock_panel(id) != nullptr; });
     return open;
 }
 
@@ -489,15 +952,44 @@ void register_host_ui(py::module_& host)
         .def("close", [](const UiWindowHandle& handle) { close_window(handle.id); })
         .def("is_open", [](const UiWindowHandle& handle) { return window_is_open(handle.id); });
 
+    ui.attr("WINDOW_MODELESS") = py::int_(WINDOW_MODELESS);
+    ui.attr("WINDOW_MODAL")    = py::int_(WINDOW_MODAL);
+
     ui.def(
         "create_window",
-        [](std::string html, std::string title, int width, int height, py::object on_message, py::object on_close) {
-            return open_window(std::move(html), std::move(title), width, height, std::move(on_message), std::move(on_close));
+        [](std::string html, std::string title, int width, int height, py::object on_message, py::object on_close, long style,
+           py::object on_submit) {
+            if ((style & ~WINDOW_MODAL) != 0)
+                throw std::invalid_argument("unsupported orca.host.ui.create_window style flags");
+            return open_window(std::move(html), std::move(title), width, height, std::move(on_message), std::move(on_close),
+                               std::move(on_submit), (style & WINDOW_MODAL) != 0);
         },
         py::arg("html"), py::arg("title") = "OrcaSlicer", py::arg("width") = 820, py::arg("height") = 600,
-        py::arg("on_message") = py::none(), py::arg("on_close") = py::none(),
-        "Open an HTML window and return a UiWindow. The page calls on_message with its payload. "
-        "The window stays open after this call returns.");
+        py::arg("on_message") = py::none(), py::arg("on_close") = py::none(), py::arg("style") = WINDOW_MODELESS,
+        py::arg("on_submit") = py::none(),
+        "Open an HTML window and return a UiWindow. style is WINDOW_MODELESS or WINDOW_MODAL. "
+        "The page calls on_message with its payload. window.orca.submit(data) calls on_submit once and closes the window. "
+        "A modal window blocks the rest of the application until it closes. This call returns the handle at once.");
+
+    py::class_<UiDockPanelHandle>(ui, "UiDockPanel")
+        .def_property_readonly("id", [](const UiDockPanelHandle& handle) { return handle.id; })
+        .def("post", [](const UiDockPanelHandle& handle, py::object data) { post_to_dock_panel(handle.id, std::move(data)); },
+             py::arg("data"), "Deliver data to window.orca.onMessage.")
+        .def("show", [](const UiDockPanelHandle& handle) { show_dock_panel(handle.id, true); })
+        .def("hide", [](const UiDockPanelHandle& handle) { show_dock_panel(handle.id, false); })
+        .def("close", [](const UiDockPanelHandle& handle) { close_dock_panel(handle.id); })
+        .def("is_open", [](const UiDockPanelHandle& handle) { return dock_panel_is_open(handle.id); });
+
+    ui.def(
+        "create_dock_panel",
+        [](std::string html, std::string title, int width, int height, py::object on_message, py::object on_close, std::string dock) {
+            return open_dock_panel(std::move(html), std::move(title), width, height, std::move(on_message), std::move(on_close),
+                                   std::move(dock));
+        },
+        py::arg("html"), py::arg("title") = "OrcaSlicer", py::arg("width") = 320, py::arg("height") = 480,
+        py::arg("on_message") = py::none(), py::arg("on_close") = py::none(), py::arg("dock") = "right",
+        "Open an HTML panel docked beside the 3D view and return a UiDockPanel. "
+        "dock is \"left\", \"right\", \"bottom\" or \"float\".");
 
     ui.def("plate_objects", []() {
         const PlateSnapshot plate = read_plate();
