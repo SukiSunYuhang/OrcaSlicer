@@ -356,6 +356,8 @@ set(lisbslic3r_sources
     PrintBase.hpp
     PrintConfig.cpp
     PrintConfig.hpp
+    SlicingPipeline.cpp
+    SlicingPipeline.hpp
     Print.cpp
     Print.hpp
     PrintObject.cpp
