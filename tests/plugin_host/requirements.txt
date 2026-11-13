@@ -1,0 +1,2 @@
+# Host binding scripts use NumPy arrays; the pipeline observer has no dependencies.
+numpy==2.5.4

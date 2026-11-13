@@ -7,9 +7,12 @@
 在本 checkout 根目录执行：
 
 ```sh
+cmake -S . -B build -DBUILD_TESTS=OFF -DCMAKE_PREFIX_PATH="$PWD/build/deps-prefix"
 ORCA_DEPS_PREFIX="$PWD/build/deps-prefix" CMAKE_PREFIX_PATH="$PWD/build/deps-prefix" orca-build
 python3 tests/plugin_host/test_pipeline_page.py
 node --test tests/plugin_host/test_pipeline_gcode.cjs tests/plugin_host/test_pipeline_viewer.cjs
+uv pip install --python "$PWD/build/deps-prefix/libpython/bin/python3" \
+  --target "$PWD/build/plugin-test-packages" -r tests/plugin_host/requirements.txt
 python3 docs/qa/retest-slicing-hooks.py
 ```
 
@@ -23,6 +26,10 @@ cmake --build build --config Release --target plugin_host_tests slicing_pipeline
 ```
 
 不要同时运行两个修改同一构建目录的编译。
+
+Host 绑定测试在远端 NumPy 接口更新后需要 NumPy；依赖只装到 `build/plugin-test-packages`，复测脚本为测试进程设置路径，不修改全局 Python。观察台插件本身仍无额外依赖。
+
+本机打开 `BUILD_TESTS=ON` 后构建全部目标，会在既有 `filament_dropdown_mapping_tests` / `filament_sort_tests` 遇到 `OpenGL.framework` 链接错误。本轮只单独构建上述两个插件测试目标，编译主程序前恢复 `BUILD_TESTS=OFF`；不声称所有仓库目标均构建通过。
 
 ## 2. 启动正确的程序
 

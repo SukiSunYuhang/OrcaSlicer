@@ -24,6 +24,10 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["CMAKE_PREFIX_PATH"] = str(root / "build/deps-prefix")
+    host_packages = root / "build/plugin-test-packages"
+    if not (host_packages / "numpy/__init__.py").is_file():
+        raise RuntimeError("Missing host-test NumPy. Install tests/plugin_host/requirements.txt into build/plugin-test-packages first.")
+    env["PYTHONPATH"] = str(host_packages)
     records = []
     binaries = {}
     for target, expected in [("plugin_host_tests", 2), ("slicing_pipeline_tests", 17)]:
@@ -60,7 +64,8 @@ def main():
         shutil.copy2(stage_source / name, output / name)
     summary = {"recorded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip(),
-               "config": args.config, "binaries": binaries, "passed": sum(row["passed"] for row in records),
+               "config": args.config, "binaries": binaries, "host_test_packages": str(host_packages),
+               "passed": sum(row["passed"] for row in records),
                "total": len(records), "real_stages": len(stages), "stage_check_passed": stage_ok,
                "cases": records, "gui_acceptance": False}
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
