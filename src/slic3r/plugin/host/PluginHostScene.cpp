@@ -4,6 +4,7 @@
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/libslic3r.h"
+#include "slic3r/plugin/PluginBindingUtils.hpp"
 #include "slic3r/GUI/DeviceManager.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -88,19 +89,6 @@ PresetBundle* current_preset_bundle()
 py::tuple vec3_to_tuple(const Vec3d& value)
 {
     return py::make_tuple(value.x(), value.y(), value.z());
-}
-
-py::list mat4_to_list(const Transform3d& trafo)
-{
-    const auto& matrix = trafo.matrix();
-    py::list rows;
-    for (int row = 0; row < 4; ++row) {
-        py::list line;
-        for (int column = 0; column < 4; ++column)
-            line.append(matrix(row, column));
-        rows.append(std::move(line));
-    }
-    return rows;
 }
 
 template <class Config>
@@ -343,8 +331,8 @@ void register_model(py::module_& host)
         .def("rotation", [](const ModelVolume& volume) { return vec3_to_tuple(volume.get_rotation()); })
         .def("scaling_factor", [](const ModelVolume& volume) { return vec3_to_tuple(volume.get_scaling_factor()); })
         .def("mirror", [](const ModelVolume& volume) { return vec3_to_tuple(volume.get_mirror()); })
-        .def("matrix", [](const ModelVolume& volume) { return mat4_to_list(volume.get_matrix()); },
-             "Volume matrix as four rows of four numbers.")
+        .def("matrix", [](const ModelVolume& volume) { return mat4_to_numpy(volume.get_matrix()); },
+             "Volume-to-object 4x4 float64 matrix. Requires numpy.")
         .def("facets_count", [](const ModelVolume& volume) { return volume.mesh().facets_count(); })
         .def("volume", [](const ModelVolume& volume) { return volume.mesh().stats().volume; })
         .def("bounding_box", [](const ModelVolume& volume) {
@@ -373,8 +361,8 @@ void register_model(py::module_& host)
         .def("rotation", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_rotation()); })
         .def("scaling_factor", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_scaling_factor()); })
         .def("mirror", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_mirror()); })
-        .def("matrix", [](const ModelInstance& instance) { return mat4_to_list(instance.get_matrix()); },
-             "Instance matrix as four rows of four numbers.")
+        .def("matrix", [](const ModelInstance& instance) { return mat4_to_numpy(instance.get_matrix()); },
+             "Object-to-world 4x4 float64 matrix. Requires numpy.")
         .def("is_left_handed", &ModelInstance::is_left_handed)
         .def("is_assemble_initialized", [](ModelInstance& instance) { return instance.is_assemble_initialized(); })
         .def("assemble_offset", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_assemble_offset()); })
@@ -382,8 +370,8 @@ void register_model(py::module_& host)
             return vec3_to_tuple(instance.get_assemble_transformation().get_rotation());
         })
         .def("assemble_matrix", [](const ModelInstance& instance) {
-            return mat4_to_list(instance.get_assemble_transformation().get_matrix());
-        })
+            return mat4_to_numpy(instance.get_assemble_transformation().get_matrix());
+        }, "Assemble-view 4x4 float64 matrix. Requires numpy.")
         .def("offset_to_assembly", [](const ModelInstance& instance) { return vec3_to_tuple(instance.get_offset_to_assembly()); })
         .def("bounding_box", [](const ModelInstance& instance) {
             const ModelObject* object = instance.get_object();

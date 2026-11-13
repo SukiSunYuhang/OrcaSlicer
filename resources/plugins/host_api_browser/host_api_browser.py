@@ -1,5 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
+# dependencies = ["numpy"]
 # [tool.orcaslicer.plugin]
 # name = "Host API Browser"
 # description = "Browse the registered orca.host tree and run calls that already have arguments."
@@ -14,6 +15,7 @@ import io
 import traceback
 from pathlib import Path
 
+import numpy as np
 import orca
 
 
@@ -499,13 +501,17 @@ def _as_point(value, name):
     return orca.host.Point(int(value[0]), int(value[1]))
 
 
+def _ring_array(value):
+    return np.asarray([[int(point[0]), int(point[1])] for point in value], dtype=np.int64)
+
+
 def _as_polygon(value, name):
     if isinstance(value, orca.host.Polygon):
         return value
     if not _is_ring(value):
         raise ValueError(name + " 要按顺序写至少 3 个点，例如 [(0, 0), (1000000, 0), (0, 1000000)]。")
     polygon = orca.host.Polygon()
-    polygon.set_points([_as_point(point, name) for point in value])
+    polygon.set_points(_ring_array(value))
     return polygon
 
 
@@ -525,7 +531,7 @@ def _materialize(value, shape, name):
     if shape == "points":
         if not isinstance(value, (list, tuple)) or len(value) < 3 or not all(_is_point(item) for item in value):
             raise ValueError(name + " 要按顺序写至少 3 个点，例如 [(0, 0), (1000000, 0), (0, 1000000)]。")
-        return [_as_point(point, name) for point in value]
+        return _ring_array(value)
     if shape == "polygons":
         if value is None:
             return None
