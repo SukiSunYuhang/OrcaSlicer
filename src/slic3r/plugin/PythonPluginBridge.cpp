@@ -530,7 +530,8 @@ void bind_python_api(pybind11::module_& m)
     PagesPluginCapability::RegisterBindings(m);
     ScriptPluginCapability::RegisterBindings(m);
     SlicingPipelinePluginCapability::RegisterBindings(m);
-    register_host_data(m.def_submodule("host", "Host application API"));
+    auto host = m.def_submodule("host", "Host application API");
+    register_host_data(host);
     BOOST_LOG_TRIVIAL(debug) << "Registered ScriptPluginCapability Python bindings";
 
     m.def(
