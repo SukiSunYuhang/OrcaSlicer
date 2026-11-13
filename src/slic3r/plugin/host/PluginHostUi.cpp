@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <functional>
 #include <future>
@@ -841,6 +842,38 @@ bool dock_panel_is_open(int id)
 // 0 means nothing is locked. The id is ModelObject::id(), stable for that graphic.
 size_t g_locked_object_id = 0;
 
+double round_mm(double value)
+{
+    return std::round(value * 100.0) / 100.0;
+}
+
+// Measurements of the placed mesh, in millimeters. Enough to tell shapes apart the way a mesh file would:
+// the box size, the volume, and a spread of vertices. No shape name is assigned here.
+py::dict shape_summary(const ModelObject& object)
+{
+    TriangleMesh mesh = object.raw_mesh();
+    if (!object.instances.empty() && object.instances.front() != nullptr)
+        mesh.transform(object.instances.front()->get_transformation().get_matrix_no_offset());
+
+    const BoundingBoxf3 box = mesh.bounding_box();
+    const Vec3d size = box.size();
+    py::dict shape;
+    shape["size_mm"] = py::make_tuple(round_mm(size.x()), round_mm(size.y()), round_mm(size.z()));
+    shape["volume_mm3"] = round_mm(std::abs(static_cast<double>(mesh.volume())));
+    shape["facets"] = mesh.facets_count();
+    shape["vertices"] = mesh.its.vertices.size();
+
+    py::list samples;
+    const size_t count = mesh.its.vertices.size();
+    const size_t step = std::max<size_t>(1, count / 48);
+    for (size_t index = 0; index < count && samples.size() < 48; index += step) {
+        const Vec3d point = mesh.its.vertices[index].cast<double>() - box.min;
+        samples.append(py::make_tuple(round_mm(point.x()), round_mm(point.y()), round_mm(point.z())));
+    }
+    shape["samples_mm"] = std::move(samples);
+    return shape;
+}
+
 struct PlateObjectInfo
 {
     size_t id = 0;
@@ -992,18 +1025,43 @@ void register_host_ui(py::module_& host)
         "dock is \"left\", \"right\", \"bottom\" or \"float\".");
 
     ui.def("plate_objects", []() {
-        const PlateSnapshot plate = read_plate();
         py::list objects;
-        for (const PlateObjectInfo& object : plate.objects) {
-            py::dict item;
-            item["id"] = object.id;
-            item["name"] = object.name;
-            item["layers"] = object.layers;
-            item["ready"] = object.ready;
-            objects.append(std::move(item));
+        std::string error;
+        {
+            py::gil_scoped_release release;
+            run_on_ui([&] {
+                try {
+                    py::gil_scoped_acquire gil;
+                    const PlateSnapshot plate = read_plate();
+                    std::map<size_t, ModelObject*> by_id;
+                    if (GUI::Plater* plater = GUI::wxGetApp().plater()) {
+                        for (ModelObject* model_object : plater->model().objects)
+                            if (model_object != nullptr && model_object->id().valid())
+                                by_id.emplace(model_object->id().id, model_object);
+                    }
+                    for (const PlateObjectInfo& object : plate.objects) {
+                        py::dict item;
+                        item["id"] = object.id;
+                        item["name"] = object.name;
+                        item["layers"] = object.layers;
+                        item["ready"] = object.ready;
+                        const auto model_object = by_id.find(object.id);
+                        if (model_object != by_id.end())
+                            item["shape"] = shape_summary(*model_object->second);
+                        objects.append(std::move(item));
+                    }
+                } catch (const std::exception& ex) {
+                    error = ex.what();
+                }
+            });
         }
+        if (!error.empty())
+            throw std::runtime_error(error);
         return objects;
-    }, "Graphics on the current plate. id is the graphic's ObjectID. Call on the UI thread.");
+    }, "Objects on the current plate. Each item has id, name, layers, ready, and shape. "
+       "shape.size_mm is the bounding box in millimeters, shape.volume_mm3 is the mesh volume, "
+       "shape.facets and shape.vertices count the mesh, and shape.samples_mm lists up to 48 vertices "
+       "measured from the box minimum. id is the graphic's ObjectID. The values describe the mesh and do not name its shape.");
     ui.def("lock_object", [](size_t object_id) {
         const PlateSnapshot plate = read_plate();
         if (object_id == 0) {
