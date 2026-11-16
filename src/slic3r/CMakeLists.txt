@@ -794,8 +794,10 @@ encoding_check(libslic3r_gui)
 find_package(libnoise REQUIRED)
 
 # Bundled CPython lives in the deps prefix. pybind11 is headers only.
+# Search only that prefix. A system interpreter of another version must not be selected.
 set(_bundled_python_version "3.12.13")
 set(_bundled_python_abi "312")
+string(REGEX REPLACE "^([0-9]+\\.[0-9]+)\\..*$" "\\1" _bundled_python_version_short "${_bundled_python_version}")
 set(_bundled_python_root "${CMAKE_PREFIX_PATH}/libpython")
 set(Python3_ROOT_DIR "${_bundled_python_root}" CACHE PATH "Root directory for bundled Python" FORCE)
 set(Python3_USE_STATIC_LIBS OFF)
@@ -808,6 +810,47 @@ if(WIN32)
     set(Python3_LIBRARY "${_bundled_python_root}/libs/python${_bundled_python_abi}.lib" CACHE FILEPATH "Bundled Python embed import library" FORCE)
 elseif(APPLE)
     set(Python3_FIND_FRAMEWORK NEVER)
+    find_program(_bundled_python_executable
+        NAMES python${_bundled_python_version_short} python3
+        PATHS "${_bundled_python_root}/bin"
+        NO_DEFAULT_PATH)
+    find_path(_bundled_python_include_dir
+        NAMES Python.h
+        PATHS
+            "${_bundled_python_root}/include/python${_bundled_python_version_short}"
+            "${_bundled_python_root}/include"
+        NO_DEFAULT_PATH)
+    find_library(_bundled_python_library
+        NAMES python${_bundled_python_version_short} libpython${_bundled_python_version_short}
+        PATHS "${_bundled_python_root}/lib"
+        NO_DEFAULT_PATH)
+elseif(UNIX)
+    find_program(_bundled_python_executable
+        NAMES python${_bundled_python_version_short} python3
+        PATHS "${_bundled_python_root}/bin"
+        NO_DEFAULT_PATH)
+    find_path(_bundled_python_include_dir
+        NAMES Python.h
+        PATHS "${_bundled_python_root}/include/python${_bundled_python_version_short}"
+        NO_DEFAULT_PATH)
+    find_library(_bundled_python_library
+        NAMES python${_bundled_python_version_short} libpython${_bundled_python_version_short}
+        PATHS "${_bundled_python_root}/lib"
+        NO_DEFAULT_PATH)
+endif()
+if(NOT WIN32)
+    if(NOT _bundled_python_executable)
+        message(FATAL_ERROR "Bundled Python executable not found under ${_bundled_python_root}/bin. Rebuild dependencies so libpython is installed into CMAKE_PREFIX_PATH.")
+    endif()
+    if(NOT _bundled_python_include_dir)
+        message(FATAL_ERROR "Bundled Python headers not found under ${_bundled_python_root}/include. Rebuild dependencies so libpython is installed into CMAKE_PREFIX_PATH.")
+    endif()
+    if(NOT _bundled_python_library)
+        message(FATAL_ERROR "Bundled Python library not found under ${_bundled_python_root}/lib. Rebuild dependencies so libpython is installed into CMAKE_PREFIX_PATH.")
+    endif()
+    set(Python3_EXECUTABLE "${_bundled_python_executable}" CACHE FILEPATH "Bundled Python executable" FORCE)
+    set(Python3_INCLUDE_DIR "${_bundled_python_include_dir}" CACHE PATH "Bundled Python include directory" FORCE)
+    set(Python3_LIBRARY "${_bundled_python_library}" CACHE FILEPATH "Bundled Python embed library" FORCE)
 endif()
 find_package(Python3 ${_bundled_python_version} EXACT REQUIRED COMPONENTS Interpreter Development.Embed)
 

@@ -384,6 +384,16 @@ if (MINGW)
     set_target_properties(Snapmaker_Orca PROPERTIES PREFIX "")
 endif (MINGW)
 
+# libpython is stamped @rpath / SONAME by deps/python3. The executable has to
+# find the copy staged next to it. Xcode does not honor BUILD_RPATH.
+if (APPLE)
+    target_link_options(Snapmaker_Orca PRIVATE "LINKER:-rpath,@executable_path/python/lib")
+elseif (UNIX AND NOT WIN32)
+    set_target_properties(Snapmaker_Orca PROPERTIES
+        BUILD_RPATH "$ORIGIN/python/lib"
+        INSTALL_RPATH "$ORIGIN/../libpython/lib")
+endif ()
+
 if (NOT WIN32 AND NOT APPLE)
     # Binary name on unix like systems (Linux, Unix)
     set_target_properties(Snapmaker_Orca PROPERTIES OUTPUT_NAME "snapmaker-orca")
@@ -646,8 +656,15 @@ else ()
     endif()
 endif ()
 
-# macOS and Linux dev builds never run install(), so stage uv beside the binary.
-# Windows uses the configure-time download, and the installer copies it into resources/tools/uv.
+# macOS and Linux dev builds never run install(), so stage the deps libpython
+# beside the binary. Windows copies it in the block above.
+if(NOT WIN32)
+    add_custom_command(TARGET Snapmaker_Orca POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_PREFIX_PATH}/libpython" "$<TARGET_FILE_DIR:Snapmaker_Orca>/python"
+        COMMENT "Copying Python runtime next to the executable"
+        VERBATIM)
+endif()
 if(NOT WIN32 AND ORCA_BUNDLED_UV_EXECUTABLE AND EXISTS "${ORCA_BUNDLED_UV_EXECUTABLE}")
     add_custom_command(TARGET Snapmaker_Orca POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Snapmaker_Orca>/tools/uv"
