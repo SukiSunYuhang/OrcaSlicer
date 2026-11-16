@@ -270,6 +270,12 @@ modules:
         dest: external-packages/libnoise
         sha256: 96ffd6cc47898dd8147aab53d7d1b1911b507d9dbaecd5613ca2649468afd8b6
 
+      # CPython. Folder name matches deps DOWNLOAD_DIR.
+      - type: file
+        path: ../../gitlab_vendor/gitlab_deps/DL_CACHE/python3/Python-3.12.13.tar.xz
+        dest: external-packages/python3
+        sha256: c08bc65a81971c1dd5783182826503369466c7e67374d1646519adf05207b684
+
   - name: Snapmaker_Orca 
     buildsystem: simple
     build-commands:
