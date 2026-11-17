@@ -133,7 +133,16 @@ elseif(APPLE)
         message(FATAL_ERROR "Unsupported macOS Python target architecture: ${_python_target_arch}")
     endif()
 
-    set(_python_arch_flags "-arch ${_python_arch_flag} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    # Xcode 26's ld does not search the SDK unless the link names it. Python's
+    # configure invokes cc directly, so CMake's implicit -isysroot never
+    # arrives. An empty -isysroot breaks the link; add one only when set.
+    set(_python_sysroot_flags "")
+    set(_python_sdkroot_env "")
+    if(CMAKE_OSX_SYSROOT)
+        set(_python_sysroot_flags " -isysroot ${CMAKE_OSX_SYSROOT}")
+        set(_python_sdkroot_env "SDKROOT=${CMAKE_OSX_SYSROOT}")
+    endif()
+    set(_python_arch_flags "-arch ${_python_arch_flag} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}${_python_sysroot_flags}")
     # No -rpath: all other deps are static, so libpython has no shared
     # dependencies to find there. headerpad reserves load-command space for
     # the post-install -add_rpath below.
@@ -141,7 +150,7 @@ elseif(APPLE)
 
     if(IS_CROSS_COMPILE)
         set(_python_build_tgt --build=${_python_build_arch}-apple-darwin --host=${_python_host_arch}-apple-darwin)
-        set(_python_build_arch_flags "-arch ${_python_build_arch_flag} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        set(_python_build_arch_flags "-arch ${_python_build_arch_flag} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}${_python_sysroot_flags}")
         set(_python_build_ldflags "${_python_build_arch_flags} -Wl,-rpath,${DESTDIR}/lib")
         set(_python_build_python_dir "<SOURCE_DIR>/build-python-host")
         set(_python_build_python "${_python_build_python_dir}/python")
@@ -157,6 +166,7 @@ elseif(APPLE)
                CXXFLAGS='${_python_build_arch_flags}' \
                LDFLAGS='${_python_build_ldflags}' \
                MACOSX_DEPLOYMENT_TARGET='${CMAKE_OSX_DEPLOYMENT_TARGET}' \
+               ${_python_sdkroot_env} \
                ../configure \
                  --prefix='${_python_build_python_dir}/install' \
                  --enable-shared \
@@ -172,6 +182,7 @@ elseif(APPLE)
                CXXFLAGS='${_python_arch_flags}' \
                LDFLAGS='${_python_ldflags}' \
                MACOSX_DEPLOYMENT_TARGET='${CMAKE_OSX_DEPLOYMENT_TARGET}' \
+               ${_python_sdkroot_env} \
                ./configure \
                  --prefix='${DESTDIR}/libpython' \
                  --enable-shared \
@@ -193,6 +204,7 @@ elseif(APPLE)
             "CXXFLAGS=${_python_arch_flags}"
             "LDFLAGS=${_python_ldflags}"
             "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            ${_python_sdkroot_env}
             ./configure
             --prefix=${DESTDIR}/libpython
             --enable-shared
@@ -248,7 +260,13 @@ else()
         --disable-test-modules
         # Tcl/Tk 9.0 is incompatible with CPython 3.12's _tkinter; not needed here.
         py_cv_module__tkinter=n/a
-        LDFLAGS=-Wl,-rpath,${_python_prefix}/lib
+        # OpenSSL is built static and installs under lib or lib64. --with-openssl
+        # only adds -L$prefix/lib, so without these the linker binds the system
+        # libssl and _ssl/_hashlib fail to import. The rpath token stays last and
+        # verbatim: relocate_linux.cmake matches it byte-for-byte.
+        "PKG_CONFIG_PATH=${DESTDIR}/lib/pkgconfig:${DESTDIR}/lib64/pkgconfig"
+        "CPPFLAGS=-I${DESTDIR}/include"
+        "LDFLAGS=-L${DESTDIR}/lib -L${DESTDIR}/lib64 -Wl,-rpath,${_python_prefix}/lib"
     )
     set(_build_cmd make -j${NPROC})
     set(_install_cmd make install
