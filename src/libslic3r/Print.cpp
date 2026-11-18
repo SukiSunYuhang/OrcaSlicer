@@ -2466,6 +2466,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         ctx.id = std::to_string(this->model().id().id);
         ctx.name = this->get_model_name();
         ctx.job_id = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+        ctx.index = this->get_plate_index();
         ctx.code = LifecycleEvtCode::Ok;
         ctx.cancellation_check = [this]() { return this->canceled(); };
         fire_lifecycle_event(LifecycleEvent::SliceStarted, ctx);

@@ -244,7 +244,8 @@ void BackgroundSlicingProcess::process_fff()
 			// The plugin observes an independent copy, never the mapped native preview.
 			std::string preview_path = m_temp_output_path;
 			std::string output_name = m_temp_output_path;
-			if (run_post_process_scripts(preview_path, true, "Preview", output_name, m_fff_print->full_print_config(), false))
+			if (run_post_process_scripts(preview_path, true, "Preview", output_name, m_fff_print->full_print_config(),
+                                         false, true, m_fff_print))
 				boost::filesystem::remove(preview_path);
 		}
 
