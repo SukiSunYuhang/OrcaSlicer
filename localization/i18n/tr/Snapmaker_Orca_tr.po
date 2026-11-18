@@ -21105,3 +21105,153 @@ msgstr ""
 #~ "Lütfen geçerli değerleri girin:\n"
 #~ "başlangıç > 10 adım >= 0\n"
 #~ "bitiş > başlangıç + adım)"
+
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\".\n"
+"\n"
+"This operation does not expose a target the audit hook can display."
+msgstr ""
+"\"%s\" eklentisi \"%s\" Python denetim olayı için izin istiyor.\n"
+"\n"
+"Bu işlem, denetim kancasının görüntüleyebileceği bir hedef sunmuyor."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read the following files:\n"
+"%s"
+msgstr[0] ""
+"\"%s\" eklentisi aşağıdaki dosyayı okumak istiyor:\n"
+"%s"
+msgstr[1] ""
+"\"%s\" eklentisi aşağıdaki dosyaları okumak istiyor:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read/write the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read/write the following files:\n"
+"%s"
+msgstr[0] ""
+"\"%s\" eklentisi aşağıdaki dosyayı okumak/yazmak istiyor:\n"
+"%s"
+msgstr[1] ""
+"\"%s\" eklentisi aşağıdaki dosyaları okumak/yazmak istiyor:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to create the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to create the following files:\n"
+"%s"
+msgstr[0] ""
+"\"%s\" eklentisi aşağıdaki dosyayı oluşturmak istiyor:\n"
+"%s"
+msgstr[1] ""
+"\"%s\" eklentisi aşağıdaki dosyaları oluşturmak istiyor:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to delete the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to delete the following files:\n"
+"%s"
+msgstr[0] ""
+"\"%s\" eklentisi aşağıdaki dosyayı silmek istiyor:\n"
+"%s"
+msgstr[1] ""
+"\"%s\" eklentisi aşağıdaki dosyaları silmek istiyor:\n"
+"%s"
+
+# AI Translated
+# Needs human review: Network permission wording was missing upstream for this language.
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers HTTP or HTTPS access and raw network connections to the "
+"listed hosts. It does not restrict ports. A URL with a path, query or port "
+"is covered only for that exact URL."
+msgstr ""
+"\"%s\" eklentisi şuraya ağ erişimi istiyor:\n"
+"%s\n"
+"\n"
+"Onay, listelenen ana bilgisayarlara HTTP veya HTTPS erişimini ve doğrudan ağ bağlantılarını kapsar. Bağlantı noktalarını kısıtlamaz. Yol, sorgu veya bağlantı noktası içeren bir URL yalnızca tam olarak o URL için geçerlidir."
+
+# AI Translated
+# Needs human review: Network permission wording was missing upstream for this language.
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers raw network connections to the listed hosts. It does not "
+"restrict ports."
+msgstr ""
+"\"%s\" eklentisi şuraya ağ erişimi istiyor:\n"
+"%s\n"
+"\n"
+"Onay, listelenen ana bilgisayarlara doğrudan ağ bağlantılarını kapsar. Bağlantı noktalarını kısıtlamaz."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to run the following command:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to run the following commands:\n"
+"%s"
+msgstr[0] ""
+"\"%s\" eklentisi aşağıdaki komutu çalıştırmak istiyor:\n"
+"%s"
+msgstr[1] ""
+"\"%s\" eklentisi aşağıdaki komutları çalıştırmak istiyor:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Plugin \"%s\" is requesting permission to create a thread."
+msgstr "\"%s\" eklentisi bir iş parçacığı oluşturmak için izin istiyor."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to replace the running application with:\n"
+"%s"
+msgstr ""
+"\"%s\" eklentisi çalışan uygulamayı şununla değiştirmek istiyor:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\"."
+msgstr "\"%s\" eklentisi \"%s\" Python denetim olayı için izin istiyor."
+
+# AI Translated
+msgid "Plugin permission request"
+msgstr "Eklenti izin isteği"
+
+# AI Translated
+msgid "Plugin permissions"
+msgstr "Eklenti izinleri"
+
+# AI Translated
+msgid "Plugin permission request denied"
+msgstr "Eklenti izin isteği reddedildi"

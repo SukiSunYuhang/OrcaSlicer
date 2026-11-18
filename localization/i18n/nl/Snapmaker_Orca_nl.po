@@ -18692,3 +18692,153 @@ msgstr ""
 
 #~ msgid "Orient the model"
 #~ msgstr "Oriënteer het model"
+
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\".\n"
+"\n"
+"This operation does not expose a target the audit hook can display."
+msgstr ""
+"Plug-in \"%s\" vraagt toestemming voor de Python-auditgebeurtenis \"%s\".\n"
+"\n"
+"Deze bewerking stelt geen doel beschikbaar dat de audithook kan weergeven."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read the following files:\n"
+"%s"
+msgstr[0] ""
+"Plug-in \"%s\" vraagt om het volgende bestand te lezen:\n"
+"%s"
+msgstr[1] ""
+"Plug-in \"%s\" vraagt om de volgende bestanden te lezen:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read/write the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read/write the following files:\n"
+"%s"
+msgstr[0] ""
+"Plug-in \"%s\" vraagt om het volgende bestand te lezen/schrijven:\n"
+"%s"
+msgstr[1] ""
+"Plug-in \"%s\" vraagt om de volgende bestanden te lezen/schrijven:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to create the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to create the following files:\n"
+"%s"
+msgstr[0] ""
+"Plug-in \"%s\" vraagt om het volgende bestand aan te maken:\n"
+"%s"
+msgstr[1] ""
+"Plug-in \"%s\" vraagt om de volgende bestanden aan te maken:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to delete the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to delete the following files:\n"
+"%s"
+msgstr[0] ""
+"Plug-in \"%s\" vraagt om het volgende bestand te verwijderen:\n"
+"%s"
+msgstr[1] ""
+"Plug-in \"%s\" vraagt om de volgende bestanden te verwijderen:\n"
+"%s"
+
+# AI Translated
+# Needs human review: Network permission wording was missing upstream for this language.
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers HTTP or HTTPS access and raw network connections to the "
+"listed hosts. It does not restrict ports. A URL with a path, query or port "
+"is covered only for that exact URL."
+msgstr ""
+"Plug-in \"%s\" vraagt netwerktoegang tot:\n"
+"%s\n"
+"\n"
+"De goedkeuring dekt HTTP- of HTTPS-toegang en directe netwerkverbindingen met de genoemde hosts. Poorten worden niet beperkt. Een URL met een pad, query of poort geldt alleen voor precies die URL."
+
+# AI Translated
+# Needs human review: Network permission wording was missing upstream for this language.
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers raw network connections to the listed hosts. It does not "
+"restrict ports."
+msgstr ""
+"Plug-in \"%s\" vraagt netwerktoegang tot:\n"
+"%s\n"
+"\n"
+"De goedkeuring dekt directe netwerkverbindingen met de genoemde hosts. Poorten worden niet beperkt."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to run the following command:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to run the following commands:\n"
+"%s"
+msgstr[0] ""
+"Plug-in \"%s\" vraagt om de volgende opdracht uit te voeren:\n"
+"%s"
+msgstr[1] ""
+"Plug-in \"%s\" vraagt om de volgende opdrachten uit te voeren:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Plugin \"%s\" is requesting permission to create a thread."
+msgstr "Plug-in \"%s\" vraagt toestemming om een thread aan te maken."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to replace the running application with:\n"
+"%s"
+msgstr ""
+"Plug-in \"%s\" vraagt om de actieve applicatie te vervangen door:\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\"."
+msgstr "Plug-in \"%s\" vraagt toestemming voor de Python-auditgebeurtenis \"%s\"."
+
+# AI Translated
+msgid "Plugin permission request"
+msgstr "Toestemmingsverzoek van plug-in"
+
+# AI Translated
+msgid "Plugin permissions"
+msgstr "Plug-intoestemmingen"
+
+# AI Translated
+msgid "Plugin permission request denied"
+msgstr "Toestemmingsverzoek van plug-in geweigerd"

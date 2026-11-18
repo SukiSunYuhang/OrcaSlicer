@@ -21598,3 +21598,151 @@ msgstr ""
 #~ "Veuillez saisir des valeurs valides :\n"
 #~ "Début > 10 intervalles >= 0\n"
 #~ "Fin > Début + Intervalle"
+
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\".\n"
+"\n"
+"This operation does not expose a target the audit hook can display."
+msgstr ""
+"Le plugin « %s » demande l’autorisation pour l’événement d’audit Python « %s ».\n"
+"\n"
+"Cette opération n’expose aucune cible que le hook d’audit puisse afficher."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read the following files:\n"
+"%s"
+msgstr[0] ""
+"Le plugin « %s » demande à lire le fichier suivant :\n"
+"%s"
+msgstr[1] ""
+"Le plugin « %s » demande à lire les fichiers suivants :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to read/write the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to read/write the following files:\n"
+"%s"
+msgstr[0] ""
+"Le plugin « %s » demande à lire/écrire le fichier suivant :\n"
+"%s"
+msgstr[1] ""
+"Le plugin « %s » demande à lire/écrire les fichiers suivants :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to create the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to create the following files:\n"
+"%s"
+msgstr[0] ""
+"Le plugin « %s » demande à créer le fichier suivant :\n"
+"%s"
+msgstr[1] ""
+"Le plugin « %s » demande à créer les fichiers suivants :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to delete the following file:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to delete the following files:\n"
+"%s"
+msgstr[0] ""
+"Le plugin « %s » demande à supprimer le fichier suivant :\n"
+"%s"
+msgstr[1] ""
+"Le plugin « %s » demande à supprimer les fichiers suivants :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers HTTP or HTTPS access and raw network connections to the "
+"listed hosts. It does not restrict ports. A URL with a path, query or port "
+"is covered only for that exact URL."
+msgstr ""
+"Le plugin « %s » demande un accès réseau à :\n"
+"%s\n"
+"\n"
+"L’approbation couvre l’accès HTTP ou HTTPS et les connexions réseau brutes vers les hôtes listés. Elle ne restreint pas les ports. Une URL comportant un chemin, une requête ou un port n’est couverte que pour cette URL exacte."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting network access to:\n"
+"%s\n"
+"\n"
+"Approval covers raw network connections to the listed hosts. It does not "
+"restrict ports."
+msgstr ""
+"Le plugin « %s » demande un accès réseau à :\n"
+"%s\n"
+"\n"
+"L’approbation couvre les connexions réseau brutes vers les hôtes listés. Elle ne restreint pas les ports."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to run the following command:\n"
+"%s"
+msgid_plural ""
+"Plugin \"%s\" is requesting to run the following commands:\n"
+"%s"
+msgstr[0] ""
+"Le plugin « %s » demande à exécuter la commande suivante :\n"
+"%s"
+msgstr[1] ""
+"Le plugin « %s » demande à exécuter les commandes suivantes :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Plugin \"%s\" is requesting permission to create a thread."
+msgstr "Le plugin « %s » demande l'autorisation de créer un thread."
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting to replace the running application with:\n"
+"%s"
+msgstr ""
+"Le plugin « %s » demande à remplacer l'application en cours d'exécution par :\n"
+"%s"
+
+# AI Translated
+#, c-format, boost-format
+msgid ""
+"Plugin \"%s\" is requesting permission for the Python audit event \"%s\"."
+msgstr "Le plugin « %s » demande l’autorisation pour l’événement d’audit Python « %s »."
+
+# AI Translated
+msgid "Plugin permission request"
+msgstr "Demande d’autorisation d’un plugin"
+
+# AI Translated
+msgid "Plugin permissions"
+msgstr "Autorisations du plugin"
+
+# AI Translated
+msgid "Plugin permission request denied"
+msgstr "Demande d’autorisation du plugin refusée"
