@@ -39,6 +39,7 @@ struct SlicingPipelineHookContext
     std::string               gcode_path;
     std::string               host;
     std::string               output_name;
+    const Print*              cancellation_source{nullptr};
 
     bool is_print_step() const;
     bool cancelled() const;

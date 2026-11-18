@@ -51,3 +51,183 @@ test('fit contains a tall model in wide and narrow viewports and top view stays 
  const fullDistance=s.viewer.distance;s.viewer.fit({top:true,z:75,bounds:{min:[-2,-3,75],max:[2,3,75]}});
  assert.ok(s.viewer.distance<fullDistance,'fit current layer must frame its own bounds');
 });
+
+function setupStageInspector() {
+  const listeners = new Map(), trace = [];
+  const canvasContext = {
+    setTransform() {}, fillRect() {}, fill() {}, lineTo() {}, stroke() {}, closePath() {},
+    beginPath() {}, moveTo(x, y) { trace.push([x, y]); },
+  };
+  class Element {
+    constructor() {
+      this.dataset = {};
+      this.style = {};
+      this.children = [];
+      this.value = '';
+      this.clientWidth = 600;
+    }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; }
+    setAttribute() {}
+    addEventListener(event, listener) { listeners.set(event, listener); }
+    setPointerCapture() {}
+    getBoundingClientRect() { return {width: 600, height: 400}; }
+    createTHead() { return {insertRow: () => new Element()}; }
+    createTBody() { return this.createTHead(); }
+    getContext() { return canvasContext; }
+  }
+  const nodes = new Map(), posts = [];
+  const field = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element());
+    return nodes.get(id);
+  };
+  field('initialLayer').value = '1';
+  field('stageReference').checked = true;
+  const window = {addEventListener() {}};
+  const script = source.match(/<script id="stage-inspector">([\s\S]*?)<\/script>/)[1];
+  vm.runInNewContext(script, {
+    window, TextDecoder, atob, setTimeout, clearTimeout,
+    Option: class { constructor(text, value) { this.text = text; this.value = value; } },
+    document: {getElementById: field, createElement: () => new Element(), createTextNode: text => text}
+  });
+  const step = 'posPrepareInfill';
+  const state = {
+    run_id: 4, debug_revision: 2, action: null,
+    pause: {checkpoint: 7, page_id: 'test', step},
+    stages: [[step, '准备填充']],
+    records: [{key: step, checkpoint: 7, object_id: 11, objects: [{id: 11, layers: 2, support_layers: 0}]}],
+    captures: [{checkpoint: 7, object_id: 11, layer: 0, revision: 1}, {checkpoint: 7, object_id: 11, layer: 1, revision: 2}]
+  };
+  const inspector = window.createStageInspector(command => posts.push(command), 'test');
+  inspector.update(state, step);
+  function selectLayer(layer) {
+    field('stageLayer').value = String(layer + 1);
+    field('stageLayer').onchange();
+  }
+  function reply(request, ok = true) {
+    const path = {points: [[1, 1], [2, 2]], region: 0};
+    const snapshot = {
+      layer_id: request.layer, height: 0.2, print_z: (request.layer + 1) / 5, slice_z: 0.1,
+      region_count: 1, kind: 'model', reference: [{z: 0.2, rings: [[[0, 0], [2, 0], [2, 2]]]},
+        {z: 6.8, rings: [[[0, 0], [2, 0], [2, 2]]]}], products: ['fill_surfaces'], features: {outer_wall: [path], fill_surfaces: [path]}
+    };
+    inspector.message({...request, ok, error: '快照过期', eof: true, next_offset: 0,
+                       data: Buffer.from(JSON.stringify(snapshot)).toString('base64')});
+  }
+  return {field, posts, inspector, selectLayer, reply, listeners, trace, state, step};
+}
+
+test('a delayed layer reply cannot replace the selected layer after a failed fetch', () => {
+  const s = setupStageInspector();
+  s.reply(s.posts.at(-1), false);
+  s.selectLayer(1);
+  const delayed = s.posts.at(-1);
+  s.selectLayer(0);
+  s.reply(delayed);
+  assert.equal(s.field('stageEdit').hidden, true);
+  assert.equal(s.field('layerData').children.length, 0);
+});
+
+test('stage preview toggles walls and an edit error permits retry with the same snapshot', () => {
+  const s = setupStageInspector();
+  s.reply(s.posts.at(-1));
+  const filter = label => s.field('stageCategories').children.find(item => item.children[2].startsWith(label)).children[0];
+  assert.equal(filter('外墙').checked, false);
+  assert.equal(filter('待填充区域').checked, true);
+  s.field('cumulative').onclick();
+  assert.equal(filter('外墙').checked, true);
+  s.field('applyInset').onclick();
+  assert.equal(s.posts.at(-1).revision, 1);
+  assert.equal(s.field('applyInset').disabled, true);
+  s.inspector.message({cmd: 'edit_layer', ok: false});
+  assert.equal(s.field('applyInset').disabled, false);
+  assert.equal(s.field('resume').disabled, false);
+});
+
+test('slider previews the layer number, then commits the same layer as numeric input', () => {
+  const s = setupStageInspector();
+  assert.equal(Number(s.field('stageLayer').max), 2);
+  s.field('stageLayer').value = '2';
+  s.field('stageLayer').oninput();
+  assert.equal(s.field('stageLayerNumber').value, '2');
+  assert.equal(s.posts.at(-1).layer, 0);
+  s.field('stageLayer').onchange();
+  assert.equal(s.posts.at(-1).layer, 1);
+  s.field('stageLayerNumber').value = '1';
+  s.field('stageLayerNumber').onchange();
+  assert.equal(s.posts.at(-1).layer, 0);
+  assert.equal(s.field('stageLayer').value, '1');
+});
+
+test('3D orbit changes the projection, and the XY preset collapses corresponding outline points', () => {
+  const s = setupStageInspector();
+  s.reply(s.posts.at(-1));
+  const before = s.trace.slice();
+  assert.ok(before.length >= 4);
+  s.trace.length = 0;
+  s.listeners.get('pointerdown')({button: 0, clientX: 200, clientY: 120, pointerId: 1});
+  s.listeners.get('pointermove')({clientX: 240, clientY: 150});
+  assert.notDeepEqual(s.trace, before);
+  s.trace.length = 0;
+  s.field('stageTop').onclick();
+  const a = s.trace[1], b = s.trace[2];
+  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6);
+});
+
+test('G-code waiting, byte progress and ready states follow the current run', () => {
+  const controls = new Map(), posts = [];
+  const field = id => {
+    if (!controls.has(id)) controls.set(id, {
+      style: {}, value: '', append() {}, replaceChildren() {}, setAttribute() {},
+      removeAttribute(name) { delete this[name]; },
+    });
+    return controls.get(id);
+  };
+  let receive;
+  const window = {
+    addEventListener() {},
+    orca: {onMessage(fn) { receive = fn; }, postMessage(request) { posts.push(request); }},
+    createStageInspector: () => ({draw() {}, update() {}}),
+    PipelineViewer: class {
+      clear() { this.data = null; }
+      begin() { this.clear(); }
+      finish(data) { this.data = data; }
+      setRange() {}
+      fit() {}
+    },
+  };
+  const script = [...source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].at(-1)[1];
+  vm.runInNewContext(script, {
+    window, module: {exports: {}}, TextDecoder, atob, setTimeout, setInterval() {},
+    document: {getElementById: field, createElement: () => field(Symbol())},
+    createGcodeParser: () => ({
+      feed() {},
+      finish: () => ({layers: [{z: 0.2}], tools: [0], total_segments: 5}),
+    }),
+    selectGcodeRange: () => ({begin: 0, end: 5, fullEnd: 5}),
+  });
+  const stage = 'psGCodePostProcess';
+  const state = {cmd: 'status', ok: true, run_id: 3, objects: 1, status: 'running', phase: 'export',
+                 stages: [['posInfill', '生成填充'], [stage, 'G-code 后处理']],
+                 records: [{key: 'posInfill'}], gcode_revision: 0, gcode_bytes: 0};
+  receive(state);
+  field('gcodeView').onclick();
+  assert.equal(field('jobProgress').value, 1);
+  assert.equal(field('previewStatus').textContent, '正在生成 G-code');
+  assert.equal(field('previewProgress').hidden, false);
+  assert.equal(field('previewProgress').value, undefined);
+
+  const captured = {...state, status: 'captured', gcode_revision: 1, gcode_bytes: 100,
+                    pause: {step: stage, checkpoint: 2, page_id: posts[0].page_id},
+                    records: [...state.records, {key: stage}]};
+  receive(captured);
+  assert.equal(field('jobProgress').value, 2);
+  assert.equal(field('previewProgress').value, 0);
+  const chunk = {cmd: 'gcode_chunk', ok: true, run_id: 3, revision: 1, data: ''};
+  receive({...chunk, offset: 0, next_offset: 50, eof: false});
+  receive(captured);
+  assert.equal(field('previewProgress').value, 50);
+  assert.match(field('previewStatus').textContent, /50%/);
+  receive({...chunk, offset: 50, next_offset: 100, eof: true});
+  assert.equal(field('placeholder').style.display, 'none');
+});

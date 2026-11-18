@@ -19,6 +19,7 @@
 
 using namespace Slic3r;
 namespace fs = boost::filesystem;
+namespace py = pybind11;
 
 namespace {
 
@@ -177,6 +178,144 @@ TEST_CASE("selected Python hook changes regions before infill paths are built", 
     }
     REQUIRE(saw_prepare);
     CHECK(fill_entities(print) == 0);
+}
+
+TEST_CASE("observer pauses native slicing and edits only the requested layer", "[SlicingPipeline]")
+{
+    auto& probe = runtime();
+    auto& manager = PluginManager::instance();
+    PluginDescriptor descriptor;
+    std::string error;
+    const auto plugin = fs::path(TEST_RESOURCES_DIR) / "plugins/pipeline_watch/pipeline_watch.py";
+    REQUIRE(manager.install_plugin(plugin, descriptor, error));
+    manager.discover_plugins();
+    const std::string capability = u8"流水线观察";
+    manager.load_plugin(descriptor.plugin_key, true, {capability});
+    REQUIRE(manager.wait_for_plugin_load(descriptor.plugin_key, std::chrono::seconds(30), error));
+    auto observer = manager.get_plugin_capability({PluginCapabilityType::SlicingPipeline, capability, descriptor.plugin_key});
+    REQUIRE(observer);
+
+    Print print;
+    Model model;
+    DynamicPrintConfig config = Test::default_print_config();
+    config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings({capability}));
+    config.set_key_value("plugins", new ConfigOptionStrings({descriptor.plugin_key + ";;" + capability}));
+    Test::init_print({make_cube(20, 20, 4)}, print, model, config);
+    {
+        PythonGILState gil;
+        REQUIRE(gil);
+        py::dict globals = py::cast(observer).attr("execute").attr("__globals__");
+        globals["_model_id"] = std::to_string(print.model().id().id);
+        globals["_plate_index"] = print.get_plate_index();
+        py::exec(R"(
+_armed = {"owner": "native-test", "seen": time.monotonic(),
+          "breakpoints": {"posPrepareInfill", "posInfill", "psGCodePostProcess"}, "layer": 0,
+          "identity": (_model_id, _plate_index)}
+_test_replies = []
+class _TestPage(WatchPage):
+    def post_message(self, data):
+        _test_replies.append(data)
+_test_page = _TestPage()
+)", globals);
+    }
+
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            print.process();
+            GCodeProcessorResult result;
+            const fs::path output = probe.trace.parent_path() / "observer.gcode";
+            std::string preview = print.export_gcode(output.string(), &result);
+            std::string name = output.filename().string();
+            if (run_post_process_scripts(preview, true, "Preview", name, print.full_print_config(), false, true, &print))
+                fs::remove(preview);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    const ScopeGuard join([&] { if (worker.joinable()) worker.join(); });
+    auto query = [&](const char* body, const char* flag) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                PythonGILState gil;
+                py::dict globals = py::cast(observer).attr("execute").attr("__globals__");
+                py::exec(body, globals);
+                if (py::cast<bool>(globals[flag]))
+                    return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+
+    REQUIRE(query(R"(
+_edited = False
+pause = _state["pause"]
+if pause and pause["step"] == "posPrepareInfill":
+    token = dict(run_id=_state["run_id"], checkpoint=pause["checkpoint"], page_id="native-test")
+    key = (pause["checkpoint"], pause["object_id"], 0)
+    _test_page.on_message(dict(cmd="stage_chunk", object_id=key[1], layer=0, offset=0, **token))
+    reply = _test_replies[-1]
+    assert reply["ok"], reply
+    snapshot = json.loads(base64.b64decode(reply["data"]))
+    assert snapshot["features"]["fill_surfaces"] and snapshot["features"]["outer_wall"], snapshot.keys()
+    def _width(snapshot):
+        xs = [x for row in snapshot["features"]["fill_surfaces"] if row["region"] == 0 for x, _ in row["points"]]
+        return max(xs) - min(xs)
+    _original_width = _width(snapshot)
+    _original_revision = reply["revision"]
+    _test_page.on_message(dict(cmd="edit_layer", object_id=key[1], layer=0, region=0,
+                               target="fill_surfaces", operation="inset", distance=0.2, revision=_original_revision, **token))
+    assert _test_replies[-1]["ok"], _test_replies[-1]
+    _edited = True
+)", "_edited"));
+
+    REQUIRE(query(R"(
+_cleared = False
+pause = _state["pause"]
+if pause and _state["action"] is None and _state["debug_notice"] == "修改已应用到本次切片":
+    revision, layer_data = _captures[key]
+    assert revision > _original_revision
+    snapshot = json.loads(layer_data)
+    assert 0.39 < _original_width - _width(snapshot) < 0.41
+    assert snapshot["features"]["outer_wall"]
+    _test_page.on_message(dict(cmd="edit_layer", object_id=key[1], layer=0, region=0,
+                               target="fill_surfaces", operation="clear", revision=revision, **token))
+    assert _test_replies[-1]["ok"], _test_replies[-1]
+    _cleared = True
+)", "_cleared"));
+
+    REQUIRE(query(R"(
+_resumed = False
+pause = _state["pause"]
+if pause and _state["action"] is None and _state["debug_notice"] == "修改已应用到本次切片":
+    _test_page.on_message(dict(cmd="resume", run_id=_state["run_id"], checkpoint=pause["checkpoint"], page_id="native-test"))
+    _resumed = _test_replies[-1]["ok"]
+)", "_resumed"));
+
+    REQUIRE(query(R"(
+_finished = False
+pause = _state["pause"]
+if pause and pause["step"] == "posInfill":
+    snapshot = json.loads(_captures[(pause["checkpoint"], pause["object_id"], 0)][1])
+    assert snapshot["features"]["outer_wall"] and not snapshot["features"].get("fills")
+    _test_page.on_message(dict(cmd="resume", run_id=_state["run_id"], checkpoint=pause["checkpoint"], page_id="native-test"))
+    _finished = _test_replies[-1]["ok"]
+)", "_finished"));
+    REQUIRE(query(R"(
+_gcode_ready = False
+pause = _state["pause"]
+if pause and pause["step"] == "psGCodePostProcess":
+    _test_page.on_message(dict(cmd="gcode_chunk", run_id=_state["run_id"], revision=_state["gcode_revision"], offset=0))
+    assert _test_replies[-1]["ok"] and base64.b64decode(_test_replies[-1]["data"])
+    _test_page.on_message(dict(cmd="finish", run_id=_state["run_id"], checkpoint=pause["checkpoint"], page_id="native-test"))
+    _gcode_ready = _test_replies[-1]["ok"]
+)", "_gcode_ready"));
+    worker.join();
+    if (failure)
+        std::rethrow_exception(failure);
+    CHECK(fill_entities(print) > 0);
 }
 
 TEST_CASE("real slicing and export dispatch all thirteen Python hooks", "[SlicingPipeline]")

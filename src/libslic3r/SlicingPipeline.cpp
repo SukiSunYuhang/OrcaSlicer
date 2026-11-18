@@ -65,7 +65,11 @@ bool SlicingPipelineHookContext::is_print_step() const
            step == SlicingPipelineStep::psGCodePostProcess;
 }
 
-bool SlicingPipelineHookContext::cancelled() const { return print && print->canceled(); }
+bool SlicingPipelineHookContext::cancelled() const
+{
+    const Print* source = cancellation_source ? cancellation_source : print;
+    return source && source->canceled();
+}
 
 void set_slicing_pipeline_hook_fn(SlicingPipelineHookFn fn, SlicingPipelineActiveFn active)
 {

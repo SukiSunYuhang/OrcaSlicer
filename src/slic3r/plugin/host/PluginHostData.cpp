@@ -22,6 +22,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -63,22 +64,45 @@ py::object config_value_or_none(const Config& config, const std::string& key)
     return py::cast(config.opt_serialize(key));
 }
 
-void collect_extrusion_paths(const ExtrusionEntity* entity, std::vector<const ExtrusionPath*>& out)
+struct PreviewPath
+{
+    const ExtrusionPath* path;
+    bool outer;
+};
+
+void collect_extrusion_paths(const ExtrusionEntity* entity, std::vector<PreviewPath>& out, int inset = -1)
 {
     if (entity == nullptr)
         return;
+    if (entity->inset_idx >= 0)
+        inset = entity->inset_idx;
     if (const auto* collection = dynamic_cast<const ExtrusionEntityCollection*>(entity)) {
         for (const ExtrusionEntity* child : collection->entities)
-            collect_extrusion_paths(child, out);
+            collect_extrusion_paths(child, out, inset);
     } else if (const auto* loop = dynamic_cast<const ExtrusionLoop*>(entity)) {
         for (const ExtrusionPath& path : loop->paths)
-            out.push_back(&path);
+            collect_extrusion_paths(&path, out, inset);
     } else if (const auto* multi = dynamic_cast<const ExtrusionMultiPath*>(entity)) {
         for (const ExtrusionPath& path : multi->paths)
-            out.push_back(&path);
+            collect_extrusion_paths(&path, out, inset);
     } else if (const auto* path = dynamic_cast<const ExtrusionPath*>(entity)) {
-        out.push_back(path);
+        out.push_back({path, inset == 0 || path->role() == erExternalPerimeter});
     }
+}
+
+py::list copy_path_view(const py::object& owner, const ExtrusionEntityCollection& collection, bool wall_labels = false)
+{
+    std::vector<PreviewPath> paths;
+    collect_extrusion_paths(&collection, paths);
+    py::list out;
+    for (const PreviewPath& path : paths) {
+        auto ref = py::cast(path.path, py::return_value_policy::reference_internal, owner);
+        if (wall_labels)
+            out.append(py::make_tuple(std::move(ref), path.outer));
+        else
+            out.append(std::move(ref));
+    }
+    return out;
 }
 
 // (N, 2) int64 array -> Polygon. A Point sequence is rejected: bulk edits go through the array.
@@ -394,6 +418,16 @@ void register_slicing(py::module_& host)
         }, "Extrusion role, for example Outer wall or Sparse infill.");
 
     py::class_<ExtrusionPath, ExtrusionEntity, std::unique_ptr<ExtrusionPath, py::nodelete>>(host, "ExtrusionPath")
+        .def("points_xy", [](const ExtrusionPath& path, size_t limit) {
+            const Points& points = path.polyline.points;
+            if (points.size() > limit)
+                throw py::value_error("Path exceeds the preview point budget");
+            py::list out;
+            for (const Point& point : points)
+                out.append(py::make_tuple(point.x(), point.y()));
+            return out;
+        }, py::arg("limit") = 100000, "Copy XY vertices in scaled coordinates.")
+        .def_property_readonly("is_ironing", [](const ExtrusionPath& path) { return path.role() == erIroning; })
         .def("points", [](const ExtrusionPath& path) {
             const Points& points = path.polyline.points;
             return with_numpy([&] {
@@ -443,14 +477,11 @@ void register_slicing(py::module_& host)
             return out;
         })
         .def("flatten_paths", [](py::object self) {
-            const ExtrusionEntityCollection& collection = self.cast<const ExtrusionEntityCollection&>();
-            std::vector<const ExtrusionPath*> paths;
-            collect_extrusion_paths(&collection, paths);
-            py::list out;
-            for (const ExtrusionPath* path : paths)
-                out.append(py::cast(const_cast<ExtrusionPath*>(path), py::return_value_policy::reference_internal, self));
-            return out;
-        }, "Every ExtrusionPath under this tree.");
+            return copy_path_view(self, self.cast<const ExtrusionEntityCollection&>());
+        }, "Every ExtrusionPath under this tree.")
+        .def("flatten_wall_paths", [](py::object self) {
+            return copy_path_view(self, self.cast<const ExtrusionEntityCollection&>(), true);
+        }, "Every path paired with its outer-wall flag, including overhang segments.");
 
     py::class_<PrintRegion, std::unique_ptr<PrintRegion, py::nodelete>>(host, "PrintRegion")
         .def("config_keys", [](const PrintRegion& region) { return region.config().keys(); })
@@ -471,6 +502,10 @@ void register_slicing(py::module_& host)
             LayerRegion& region = self.cast<LayerRegion&>();
             return py::cast(&region.perimeters, py::return_value_policy::reference_internal, self);
         })
+        .def_property_readonly("thin_fills", [](py::object self) {
+            LayerRegion& region = self.cast<LayerRegion&>();
+            return py::cast(&region.thin_fills, py::return_value_policy::reference_internal, self);
+        }, "Narrow-gap paths prepared by the wall generator.")
         .def_property_readonly("fills", [](py::object self) {
             LayerRegion& region = self.cast<LayerRegion&>();
             return py::cast(&region.fills, py::return_value_policy::reference_internal, self);
@@ -525,7 +560,22 @@ void register_slicing(py::module_& host)
             layer.lslices_bboxes.reserve(layer.lslices.size());
             for (const ExPolygon& island : layer.lslices)
                 layer.lslices_bboxes.emplace_back(get_extents(island));
-        }, "Rebuild this layer's islands from its region slices.");
+        }, "Rebuild this layer's islands from its region slices.")
+        .def("overhangs_for_lift", [](const Layer& layer) {
+            return layer.loverhangs;
+        }, "Copy regions detected for auto-lift.")
+        .def("curl_lines", [](const Layer& layer, size_t limit) {
+            if (layer.curled_lines.size() > limit)
+                throw py::value_error("Curl estimates exceed the preview line budget");
+            py::list out;
+            for (const CurledLine& line : layer.curled_lines)
+                out.append(py::make_tuple(line.a.x(), line.a.y(), line.b.x(), line.b.y(), line.curled_height));
+            return out;
+        }, py::arg("limit") = 100000)
+        .def("support_paths", [](py::object self) -> py::object {
+            const auto* layer = dynamic_cast<const SupportLayer*>(&self.cast<const Layer&>());
+            return layer == nullptr ? py::none() : py::cast(&layer->support_fills, py::return_value_policy::reference_internal, self);
+        }, "Generated support paths, or None on a model layer.");
 
     py::class_<PrintObject, std::unique_ptr<PrintObject, py::nodelete>>(host, "PrintObject")
         .def("id", [](const PrintObject& object) { return object.id().id; })
@@ -543,6 +593,7 @@ void register_slicing(py::module_& host)
                 out.append(py::cast(static_cast<Layer*>(layer), py::return_value_policy::reference_internal, self));
             return out;
         })
+        .def("object_skirt", &PrintObject::object_skirt, py::return_value_policy::reference_internal)
         .def("model_object", [](py::object self) -> py::object {
             PrintObject& object = self.cast<PrintObject&>();
             if (object.model_object() == nullptr)
@@ -561,6 +612,32 @@ void register_slicing(py::module_& host)
         }, py::arg("key"));
 
     py::class_<Print, std::unique_ptr<Print, py::nodelete>>(host, "Print")
+        .def("skirt_preview", &Print::skirt, py::return_value_policy::reference_internal, "Combined skirt in plate coordinates.")
+        .def("brim_preview", [](py::object self) {
+            py::list out;
+            for (const auto& entry : self.cast<Print&>().get_brimMap())
+                out.append(py::cast(&entry.second, py::return_value_policy::reference_internal, self));
+            return out;
+        }, "Object brim collections in plate coordinates.")
+        .def("wipe_tower_preview", [](const Print& print, double z, size_t limit) {
+            py::list rows;
+            const WipeTowerData& tower = print.wipe_tower_data();
+            for (const auto& layer : tower.tool_changes)
+                for (const WipeTower::ToolChangeResult& change : layer) {
+                    if (std::abs(change.print_z - z) > 1e-4)
+                        continue;
+                    for (size_t i = 1; i < change.extrusions.size(); ++i) {
+                        const auto& end = change.extrusions[i];
+                        if (end.width <= 0)
+                            continue;
+                        if (rows.size() >= limit)
+                            throw py::value_error("Wipe tower exceeds the preview line budget");
+                        const auto& start = change.extrusions[i - 1];
+                        rows.append(py::make_tuple(start.pos.x(), start.pos.y(), end.pos.x(), end.pos.y(), end.width, end.tool));
+                    }
+                }
+            return rows;
+        }, py::arg("z"), py::arg("limit") = 100000, "Copy planned tool-change extrusions in tower coordinates.")
         .def("objects", [](py::object self) {
             Print& print = self.cast<Print&>();
             py::list out;

@@ -30,7 +30,7 @@ def main():
     env["PYTHONPATH"] = str(host_packages)
     records = []
     binaries = {}
-    for target, expected in [("plugin_host_tests", 2), ("slicing_pipeline_tests", 17)]:
+    for target, expected in [("plugin_host_tests", 2), ("slicing_pipeline_tests", 18)]:
         binary = root / "build/tests/plugin_host" / args.config / target
         if not binary.is_file():
             raise RuntimeError(f"Missing {binary}; build the {target} target first.")
@@ -70,7 +70,7 @@ def main():
                "cases": records, "gui_acceptance": False}
     (output / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     print(f"Result: {summary['passed']}/{summary['total']}; real stages: {len(stages)}/13; output: {output}")
-    return 0 if summary["passed"] == summary["total"] == 19 and stage_ok else 1
+    return 0 if summary["passed"] == summary["total"] == 20 and stage_ok else 1
 
 
 if __name__ == "__main__":

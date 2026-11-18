@@ -1,11 +1,13 @@
 """Page state/protocol tests; native graph dispatch is tested by Catch2 separately."""
 import base64
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -23,7 +25,7 @@ class PageTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         host = types.SimpleNamespace(plugin=types.SimpleNamespace(storage=lambda: self.temp.name),
-                                     model=lambda: types.SimpleNamespace(object_count=lambda: 1),
+                                     model=lambda: types.SimpleNamespace(object_count=lambda: 1, id=lambda: 7, current_plate_index=lambda: 0),
                                      ui=types.SimpleNamespace(locked_object=lambda: {"busy": False}))
         sys.modules["orca"] = types.SimpleNamespace(
             slicing=types.SimpleNamespace(SlicingPipelineCapabilityBase=Capability),
@@ -217,6 +219,141 @@ class PageTest(unittest.TestCase):
         context.job_id = "job-2"
         self.page.on_lifecycle_event(types.SimpleNamespace(name="SliceStarted"), context)
         self.assertGreater(self.ask(cmd="status")["run_id"], first)
+
+    def test_paused_stage_accepts_layer_requests_and_edits_before_continuing(self):
+        worker, stop, layers = self.start_paused_slice()
+        try:
+            status = self.wait_for_pause()
+            token = {"run_id": status["run_id"], "checkpoint": status["pause"]["checkpoint"], "page_id": "test-page"}
+            self.assertTrue(worker.is_alive())
+            self.assertFalse(self.ask(cmd="resume", **{**token, "checkpoint": -1})["ok"])
+            self.assertTrue(self.ask(cmd="capture_layer", object_id=10, layer=1, **token)["ok"])
+            self.wait_for(lambda: any(item["layer"] == 1 for item in self.ask(cmd="status")["captures"]))
+            snapshot = self.get_layer_snapshot(token, layer=1)
+            self.assertEqual(snapshot["print_z"], 0.4)
+            self.assertEqual(len(snapshot["features"]["slices"]), 1)
+            self.assertEqual(len(snapshot["features"]["fill_surfaces"]), 1)
+            revision = next(item["revision"] for item in self.ask(cmd="status")["captures"] if item["layer"] == 1)
+            self.assertFalse(self.ask(cmd="edit_layer", object_id=10, layer=1, region=0, revision=revision-1,
+                                      target="fill_surfaces", operation="clear", **token)["ok"])
+            self.assertTrue(self.ask(cmd="edit_layer", object_id=10, layer=1, region=0, revision=revision,
+                                     target="fill_surfaces", operation="inset", distance=-1, **token)["ok"])
+            self.wait_for(lambda: self.ask(cmd="status")["action"] is None)
+            self.assertIn("缩进距离", self.ask(cmd="status")["debug_notice"])
+            self.assertTrue(self.ask(cmd="edit_layer", object_id=10, layer=1, region=0, revision=revision,
+                                     target="fill_surfaces", operation="clear", **token)["ok"])
+            self.wait_for(lambda: not layers[1].regions()[0].fill_surfaces.surfaces and self.ask(cmd="status")["action"] is None)
+            self.assertTrue(worker.is_alive())
+            self.assertTrue(self.ask(cmd="resume", **token)["ok"])
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(self.ask(cmd="edit_layer", object_id=10, layer=1, region=0,
+                                      target="fill_surfaces", operation="clear", **token)["ok"])
+            self.assertEqual(len(layers[0].regions()[0].fill_surfaces.surfaces), 1)
+        finally:
+            stop.set()
+            worker.join(2)
+
+    def test_stage_snapshot_contains_sampled_model_outlines_at_native_z(self):
+        worker, stop, _ = self.start_paused_slice()
+        try:
+            status = self.wait_for_pause()
+            token = {"run_id": status["run_id"], "checkpoint": status["pause"]["checkpoint"]}
+            snapshot = self.get_layer_snapshot(token, layer=0)
+            outline = snapshot["reference"]
+            self.assertEqual([row["z"] for row in outline], [0.1, 0.3])
+            self.assertEqual(outline[1]["rings"], [[[0, 0], [1, 0], [0, 1]]])
+            self.assertEqual(snapshot["features"]["slices"][0]["z"], 0.1)
+        finally:
+            stop.set()
+            worker.join(2)
+
+    def test_export_progress_phase_starts_with_native_event(self):
+        self.plugin._begin()
+        self.assertEqual(self.ask(cmd="status")["phase"], "geometry")
+        event = types.SimpleNamespace(name="GCodeExportStarted")
+        ctx = types.SimpleNamespace(code=types.SimpleNamespace(name="Ok"), msg="")
+        self.plugin.WatchPipeline().on_lifecycle_event(event, ctx)
+        self.assertEqual(self.ask(cmd="status")["phase"], "export")
+
+    def test_native_cancellation_releases_paused_worker(self):
+        worker, stop, _ = self.start_paused_slice()
+        try:
+            self.wait_for_pause()
+            stop.set()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(self.ask(cmd="status")["pause"])
+        finally:
+            stop.set()
+            worker.join(2)
+
+    def test_page_disconnect_releases_pause_and_disarms_remaining_breakpoints(self):
+        self.plugin.PAGE_LEASE_SECONDS = 0.3
+        worker, stop, _ = self.start_paused_slice()
+        try:
+            self.wait_for_pause()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            status = self.ask(cmd="status")
+            self.assertIsNone(status["pause"])
+            self.assertIn("连接", status["debug_notice"])
+        finally:
+            stop.set()
+            worker.join(2)
+
+    def start_paused_slice(self):
+        class Collection:
+            def __init__(self, surfaces):
+                self.surfaces = list(surfaces)
+
+            def size(self):
+                return len(self.surfaces)
+
+            def clear(self):
+                self.surfaces.clear()
+
+        host = sys.modules["orca"].host
+        sys.modules["orca"].slicing.unscale = lambda n: n / 1000
+        host.reslice = lambda: self.plugin._begin(types.SimpleNamespace(id="7", index=0))
+
+        def layer(index):
+            points = [types.SimpleNamespace(x=x, y=y) for x, y in [(0, 0), (1000, 0), (0, 1000)]]
+            surface = types.SimpleNamespace(surface_type="stInternal",
+                                            expolygon=types.SimpleNamespace(contour=types.SimpleNamespace(points=points, size=lambda: len(points)), holes=[]))
+            region = types.SimpleNamespace(slices=Collection([surface]), fill_surfaces=Collection([surface]),
+                                           perimeters=Collection([]), fills=Collection([]), thin_fills=Collection([]))
+            region.perimeters.flatten_wall_paths = region.fills.flatten_paths = region.thin_fills.flatten_paths = lambda: []
+            return types.SimpleNamespace(id=index, print_z=(index + 1) * 0.2, slice_z=index * 0.2 + 0.1,
+                                         height=0.2, regions=lambda: [region], lslices=lambda: [surface.expolygon])
+
+        layers = [layer(0), layer(1)]
+        obj = types.SimpleNamespace(id=lambda: 10, layers=lambda: layers, support_layers=lambda: [])
+        stop = threading.Event()
+        self.assertTrue(self.ask(cmd="slice", page_id="test-page", breakpoints=["posPrepareInfill"], layer=0)["ok"])
+        ctx = types.SimpleNamespace(step=types.SimpleNamespace(name="posPrepareInfill"), object=obj, print=None,
+                                    cancelled=stop.is_set)
+        worker = threading.Thread(target=self.plugin.WatchPipeline().execute, args=(ctx,), daemon=True)
+        worker.start()
+        return worker, stop, layers
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            result = predicate()
+            if result:
+                return result
+            time.sleep(0.01)
+        self.fail("worker did not reach the expected state")
+
+    def wait_for_pause(self):
+        return self.wait_for(lambda: (state if (state := self.ask(cmd="status", page_id="test-page")).get("pause") else None))
+
+    def get_layer_snapshot(self, token, layer):
+        response = self.ask(cmd="stage_chunk", object_id=10, layer=layer, offset=0, **token)
+        self.assertTrue(response["ok"], response)
+        self.assertTrue(response["eof"])
+        return json.loads(base64.b64decode(response["data"]))
 
 
 if __name__ == "__main__":
