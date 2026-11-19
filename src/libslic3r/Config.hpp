@@ -1799,6 +1799,8 @@ public:
         one_string,
         // List of capability names, edited by the plugin picker.
         plugin_picker,
+        // Raw JSON capability overrides, edited by the plugin configuration dialog.
+        plugin_config,
     };
 
 	// Identifier of this option. It is stored here so that it is accessible through the by_serialization_key_ordinal map.

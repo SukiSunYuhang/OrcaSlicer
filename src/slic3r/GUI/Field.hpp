@@ -646,6 +646,36 @@ private:
     std::function<std::string()> m_selector;
 };
 
+// A settings row whose value is a raw JSON document: the button opens PluginsConfigDialog and the
+// document it hands back becomes the field's value. The edit goes through the ordinary field path,
+// so the row gets the same dirty state and revert arrow as any other setting.
+class PluginConfigField : public Field
+{
+    using Field::Field;
+
+public:
+    PluginConfigField(const ConfigOptionDef& opt, const t_config_option_key& id) : Field(opt, id) {}
+    PluginConfigField(wxWindow* parent, const ConfigOptionDef& opt, const t_config_option_key& id) : Field(parent, opt, id) {}
+
+    void BUILD() override;
+    void set_preset_type(int type) { m_preset_type = type; }
+    void set_value(const boost::any& value, bool change_event = false) override;
+    boost::any& get_value() override;
+    void enable() override;
+    void disable() override;
+    wxWindow* getWindow() override { return window; }
+    void msw_rescale() override;
+
+private:
+    void open_dialog();
+    void update_button_label();
+
+    wxWindow*   window{ nullptr };
+    ::Button*   m_button{ nullptr };
+    std::string m_json;
+    int         m_preset_type{ -1 };
+};
+
 } // GUI
 } // Slic3r
 

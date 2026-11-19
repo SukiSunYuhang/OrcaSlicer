@@ -490,8 +490,39 @@ EffectiveCapabilityConfig active_capability_config(const PluginCapabilityId& id)
 
     CapabilityConfigDocument overrides;
 
-    // Preset-stored capability overrides are not on this tree. Effective config is the
-    // capability file written by PluginConfig.
+    const PresetBundle* bundle = active_preset_bundle();
+    const Preset* preset       = nullptr;
+
+    if (bundle != nullptr) {
+        const std::string type_key = plugin_capability_type_to_string(id.type);
+        const std::pair<const std::vector<std::string>*, const Preset*> scopes[] = {
+            {&Preset::print_options(),    &bundle->prints.get_edited_preset()},
+            {&Preset::printer_options(),  &bundle->printers.get_edited_preset()},
+            {&Preset::filament_options(), &bundle->filaments.get_edited_preset()},
+        };
+        for (const auto& [key, def] : print_config_def.options) {
+            if (def.plugin_type != type_key)
+                continue;
+            for (const auto& [options, edited] : scopes) {
+                if (std::find(options->begin(), options->end(), key) != options->end()) {
+                    preset = edited;
+                    break;
+                }
+            }
+            if (preset != nullptr)
+                break;
+        }
+    }
+
+    if (preset != nullptr) {
+        const auto* stored = dynamic_cast<const ConfigOptionString*>(preset->config.option(Preset::plugin_overrides_key(preset->type)));
+        std::string error;
+        if (!parse_plugin_overrides(stored == nullptr ? std::string() : stored->value, overrides, error)) {
+            BOOST_LOG_TRIVIAL(error) << "Preset \"" << preset->name << "\": " << error;
+            overrides = CapabilityConfigDocument();
+        }
+    }
+
     return service.get_effective_config(overrides, id);
 }
 

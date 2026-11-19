@@ -384,6 +384,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Plater.hpp
     GUI/PluginPickerDialog.cpp
     GUI/PluginPickerDialog.hpp
+    GUI/PluginsConfigDialog.cpp
+    GUI/PluginsConfigDialog.hpp
     GUI/PluginsDialog.cpp
     GUI/PluginsDialog.hpp
     GUI/PluginSort.hpp

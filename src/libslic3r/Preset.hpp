@@ -345,6 +345,7 @@ public:
         return 4 / (pow(filament_diameter, 2) * PI); 
     }
 
+    static const char*                      plugin_overrides_key(Type type);
     static const std::vector<std::string>&  print_options();
     static const std::vector<std::string>&  filament_options();
     // Printer options contain the nozzle options.

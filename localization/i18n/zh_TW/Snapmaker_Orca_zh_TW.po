@@ -18807,3 +18807,70 @@ msgstr "這項設定沒有外掛類型。"
 # AI Translated
 msgid "Select Plugin"
 msgstr "選擇外掛"
+
+# AI Translated
+msgid "Plugin Configuration"
+msgstr "外掛配置"
+
+# AI Translated
+msgid "Configuration for the plugin capabilities this preset uses, overriding the global Capabilities configuration. Stored as a raw JSON array and edited through the dialog behind the button, never typed in directly."
+msgstr "此預設使用的外掛功能配置，會覆蓋全域功能配置。以原始 JSON 陣列儲存，透過按鈕開啟的對話框編輯，請勿直接輸入。"
+
+# AI Translated
+msgid "Configure"
+msgstr "設定"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Configure (%d)"
+msgstr "設定 (%d)"
+
+# AI Translated
+msgid "Process plugins"
+msgstr "工藝外掛"
+
+# AI Translated
+msgid "Filament plugins"
+msgstr "耗材外掛"
+
+# AI Translated
+msgid "Printer plugins"
+msgstr "印表機外掛"
+
+# AI Translated
+msgid "This preset does not use any plugin capabilities"
+msgstr "此預設未使用任何外掛功能"
+
+# AI Translated
+msgid "Capabilities used by this preset"
+msgstr "此預設使用的功能"
+
+# AI Translated
+msgid "Discard this preset's override and use the global configuration again"
+msgstr "捨棄此預設的覆寫，改回使用全域配置"
+
+# AI Translated
+msgid "The configuration is not valid JSON. Your changes were not saved."
+msgstr "配置不是有效的 JSON。變更未儲存。"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Restore the default configuration for \"%s\"?\n\nThis discards the preset's override and uses the global configuration."
+msgstr "要恢復「%s」的預設配置嗎？\n\n這會捨棄此預設的覆寫，改用全域配置。"
+
+# AI Translated
+msgid "Configuration updated. Save the preset to persist it."
+msgstr "配置已更新。儲存預設後才會保留。"
+
+# AI Translated
+msgid "Using global configuration. Save the preset to persist it."
+msgstr "正在使用全域配置。儲存預設後才會保留。"
+
+# AI Translated
+msgid "This capability is no longer available."
+msgstr "此功能已不可用。"
+
+# AI Translated
+#, boost-format
+msgid "The plugin's configuration UI failed to load (%1%). Showing the default editor."
+msgstr "外掛的配置介面載入失敗（%1%）。改顯示預設編輯器。"
