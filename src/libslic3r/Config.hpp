@@ -1797,6 +1797,8 @@ public:
         legend,
         // Vector value, but edited as a single string.
         one_string,
+        // List of capability names, edited by the plugin picker.
+        plugin_picker,
     };
 
 	// Identifier of this option. It is stored here so that it is accessible through the by_serialization_key_ordinal map.

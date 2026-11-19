@@ -10,6 +10,7 @@
 
 #include "libslic3r/PrintConfig.hpp"
 
+#include <algorithm>
 #include <regex>
 #include <wx/numformatter.h>
 #include <wx/tooltip.h>
@@ -28,6 +29,7 @@
 #include "Widgets/SpinInput.hpp"
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/TextCtrl.h"
+#include "Widgets/Button.hpp"
 
 #include "../Utils/ColorSpaceConvert.hpp"
 #ifdef __WXOSX__
@@ -2315,5 +2317,207 @@ boost::any& SliderCtrl::get_value()
 	return m_value = int(m_slider->GetValue()/m_scale);
 }
 
+void PluginField::BUILD()
+{
+    auto* panel = new wxPanel(m_parent, wxID_ANY);
+    panel->SetBackgroundColour(*wxWHITE);
+    wxGetApp().UpdateDarkUI(panel);
+    window = panel;
+
+    m_main_sizer = new wxBoxSizer(wxVERTICAL);
+    panel->SetSizer(m_main_sizer);
+
+    if (m_opt.type == coStrings) {
+        const auto* vec = m_opt.get_default_value<ConfigOptionStrings>();
+        if (vec != nullptr && !vec->values.empty())
+            m_values = vec->values;
+    }
+
+    rebuild_ui();
+    m_value = m_values;
+}
+
+void PluginField::set_selector(std::function<std::string()> selector)
+{
+    m_selector = std::move(selector);
+}
+
+static void remove_empty_plugin_values(std::vector<std::string>& values)
+{
+    values.erase(std::remove_if(values.begin(), values.end(), [](const std::string& value) { return value.empty(); }), values.end());
+}
+
+void PluginField::rebuild_ui()
+{
+    remove_empty_plugin_values(m_values);
+
+    if (m_main_sizer)
+        m_main_sizer->Clear(true);
+    m_rows.clear();
+    m_standalone_add_btn = nullptr;
+
+    add_empty_state_row();
+    for (size_t i = 0; i < m_values.size(); ++i)
+        add_plugin_row(display_name_for_value(m_values[i]), i + 1 == m_values.size());
+
+    if (window) {
+        window->SetMinSize(m_main_sizer->CalcMin());
+        window->Layout();
+        window->Refresh();
+    }
+    if (m_parent)
+        m_parent->Layout();
+}
+
+void PluginField::add_empty_state_row()
+{
+    auto* add_btn = new ::Button(window, _L("Add plugin"), "param_add", 0, 16);
+    add_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+    add_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_add_clicked(); });
+    m_main_sizer->Add(add_btn, 0, wxEXPAND | wxBOTTOM, window->FromDIP(SidebarProps::ContentMarginV()));
+    m_standalone_add_btn = add_btn;
+}
+
+void PluginField::add_plugin_row(const wxString& value, bool is_last)
+{
+    auto* row_sizer = new wxBoxSizer(wxHORIZONTAL);
+    auto* display = new ComboBox(window, wxID_ANY, value, wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY | CB_NO_DROP_ICON);
+    display->SetIcon("edit");
+    display->SetToolTip(get_tooltip_text(value));
+
+    auto* remove_btn = new ScalableButton(window, wxID_ANY, "cross", wxEmptyString, wxDefaultSize, wxDefaultPosition,
+                                          wxBU_EXACTFIT | wxNO_BORDER, true, 16);
+    remove_btn->SetToolTip(_L("Remove plugin"));
+
+    const size_t row_index = m_rows.size();
+    display->Bind(wxEVT_LEFT_DOWN, [this, row_index](wxMouseEvent&) { on_select_clicked(row_index); });
+    remove_btn->Bind(wxEVT_BUTTON, [this, row_index](wxCommandEvent&) { on_remove_clicked(row_index); });
+
+    row_sizer->Add(display, 1, wxALIGN_CENTER_VERTICAL);
+    row_sizer->Add(remove_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, window->FromDIP(SidebarProps::ElementSpacing()));
+    m_main_sizer->Add(row_sizer, 0, wxEXPAND | wxBOTTOM, window->FromDIP(is_last ? SidebarProps::ContentMarginV() : 4));
+
+    m_rows.push_back({display, remove_btn, row_sizer});
+}
+
+wxString PluginField::display_name_for_value(const std::string& value) const
+{
+    return value.empty() ? wxString(_L("No plugin selected")) : from_u8(value);
+}
+
+void PluginField::on_select_clicked(size_t index)
+{
+    if (index >= m_rows.size() || !m_selector)
+        return;
+    const std::string selected = m_selector();
+    if (selected.empty() || (index < m_values.size() && m_values[index] == selected))
+        return;
+    if (index >= m_values.size())
+        m_values.resize(index + 1);
+    m_values[index] = selected;
+    set_row_value(index, display_name_for_value(selected));
+    m_value = m_values;
+    on_change_field();
+}
+
+void PluginField::on_add_clicked()
+{
+    if (!m_selector)
+        return;
+    const std::string selected = m_selector();
+    if (selected.empty())
+        return;
+    m_values.push_back(selected);
+    m_value = m_values;
+    if (window)
+        window->CallAfter([this]() {
+            rebuild_ui();
+            on_change_field();
+        });
+}
+
+void PluginField::on_remove_clicked(size_t index)
+{
+    if (index >= m_values.size())
+        return;
+    m_values.erase(m_values.begin() + static_cast<std::ptrdiff_t>(index));
+    m_value = m_values;
+    if (window)
+        window->CallAfter([this]() {
+            rebuild_ui();
+            on_change_field();
+        });
+}
+
+void PluginField::set_row_value(size_t index, const wxString& value)
+{
+    if (index >= m_rows.size() || !m_rows[index].display)
+        return;
+    m_rows[index].display->SetValue(value);
+    m_rows[index].display->SetToolTip(get_tooltip_text(value));
+}
+
+void PluginField::set_value(const boost::any& value, bool change_event)
+{
+    m_disable_change_event = !change_event;
+
+    if (value.empty()) {
+        m_values.clear();
+    } else if (value.type() == typeid(std::vector<std::string>)) {
+        m_values = boost::any_cast<std::vector<std::string>>(value);
+    } else if (value.type() == typeid(wxString)) {
+        m_values.clear();
+        wxString text = boost::any_cast<wxString>(value);
+        if (!text.IsEmpty())
+            m_values.push_back(into_u8(text));
+    } else if (value.type() == typeid(std::string)) {
+        m_values.clear();
+        std::string text = boost::any_cast<std::string>(value);
+        if (!text.empty())
+            m_values.push_back(text);
+    }
+
+    rebuild_ui();
+    m_value = m_values;
+    m_disable_change_event = false;
+    if (change_event)
+        on_change_field();
+}
+
+boost::any& PluginField::get_value()
+{
+    m_value = m_values;
+    return m_value;
+}
+
+void PluginField::enable()
+{
+    for (auto& row : m_rows) {
+        if (row.display)
+            row.display->Enable();
+        if (row.remove_btn)
+            row.remove_btn->Enable();
+    }
+    if (m_standalone_add_btn)
+        m_standalone_add_btn->Enable();
+}
+
+void PluginField::disable()
+{
+    for (auto& row : m_rows) {
+        if (row.display)
+            row.display->Disable();
+        if (row.remove_btn)
+            row.remove_btn->Disable();
+    }
+    if (m_standalone_add_btn)
+        m_standalone_add_btn->Disable();
+}
+
+void PluginField::msw_rescale()
+{
+    Field::msw_rescale();
+    rebuild_ui();
+}
 
 }} // Slic3r

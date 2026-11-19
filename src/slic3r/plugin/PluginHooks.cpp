@@ -88,12 +88,9 @@ PipelineCapabilities resolve_pipeline_capabilities(const DynamicPrintConfig& con
                 break;
             }
         }
-    } else {
-        // A loading package's types are unknown. Auto-discovery uses loaded capabilities only.
-        for (const auto& cap : manager.get_plugin_capabilities("", PluginCapabilityType::SlicingPipeline, true))
-            if (auto pipeline = std::dynamic_pointer_cast<SlicingPipelinePluginCapability>(cap))
-                result.loaded.push_back(std::move(pipeline));
     }
+    // An empty slicing_pipeline_plugin list selects nothing. Enabled capabilities stay idle
+    // until the process preset names them.
     return result;
 }
 

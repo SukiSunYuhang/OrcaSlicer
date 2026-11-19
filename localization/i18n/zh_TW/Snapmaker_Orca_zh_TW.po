@@ -18760,3 +18760,50 @@ msgstr "外掛權限"
 # AI Translated
 msgid "Plugin permission request denied"
 msgstr "外掛權限請求被拒絕"
+
+# AI Translated
+msgid "Slicing Pipeline Plugin"
+msgstr "切片流水線外掛"
+
+# AI Translated
+msgid "Capability names invoked after each slicing step. The resolved references are stored in plugins."
+msgstr "每個切片步驟之後呼叫的能力名稱。解析後的引用保存在 plugins 中。"
+
+# AI Translated
+msgid "Add plugin"
+msgstr "新增外掛"
+
+# AI Translated
+msgid "Remove plugin"
+msgstr "移除外掛"
+
+# AI Translated
+msgid "No plugin selected"
+msgstr "未選擇外掛"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Select %s Plugin"
+msgstr "選擇 %s 外掛"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Choose a %s plugin from the list below."
+msgstr "從下面的清單中選擇一個 %s 外掛。"
+
+# AI Translated
+msgid "No plugins found for this type."
+msgstr "找不到此類型的外掛。"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Plugin file: %s"
+msgstr "外掛檔案：%s"
+
+# AI Translated
+msgid "This setting has no plugin type."
+msgstr "這項設定沒有外掛類型。"
+
+# AI Translated
+msgid "Select Plugin"
+msgstr "選擇外掛"

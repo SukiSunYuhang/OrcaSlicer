@@ -106,6 +106,7 @@ public:
     wxWindow *     stb;
     const wxString  icon;
     const wxString  title;
+    bool            m_labels_hidden{false};
     size_t			label_width = 20 ;// {200};
     wxSizer*		sizer {nullptr};
 	OG_CustomCtrl*  custom_ctrl{ nullptr };
@@ -184,7 +185,7 @@ public:
 
     void            clear_fields_except_of(const std::vector<std::string> left_fields);
 
-    void            hide_labels() { label_width = 0; }
+    void            hide_labels() { label_width = 0; m_labels_hidden = true; }
 
     // Config backing this group (null for non-config groups), used when fields are (re)built.
     virtual const DynamicPrintConfig* get_config() const { return nullptr; }
@@ -233,6 +234,7 @@ protected:
     /// Precondition: opt resolves to a known ConfigOption
     /// Postcondition: fields contains a wx gui object.
 	const t_field&		build_field(const t_config_option_key& id, const ConfigOptionDef& opt);
+	std::string			pick_plugin(const ConfigOptionDef& opt);
 	const t_field&		build_field(const t_config_option_key& id);
 	const t_field&		build_field(const Option& opt);
 

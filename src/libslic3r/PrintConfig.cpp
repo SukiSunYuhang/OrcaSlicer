@@ -6773,6 +6773,8 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Slicing Pipeline Plugin");
     def->tooltip = L("Capability names invoked after each slicing step. The resolved references are stored in plugins.");
     def->plugin_type = "slicing-pipeline";
+    def->gui_type = ConfigOptionDef::GUIType::plugin_picker;
+    def->full_width = true;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionStrings());
 }

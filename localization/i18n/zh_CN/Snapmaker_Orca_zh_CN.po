@@ -16321,3 +16321,50 @@ msgstr "插件权限"
 # AI Translated
 msgid "Plugin permission request denied"
 msgstr "插件权限请求已拒绝"
+
+# AI Translated
+msgid "Slicing Pipeline Plugin"
+msgstr "切片流水线插件"
+
+# AI Translated
+msgid "Capability names invoked after each slicing step. The resolved references are stored in plugins."
+msgstr "每个切片步骤之后调用的能力名称。解析后的引用保存在 plugins 中。"
+
+# AI Translated
+msgid "Add plugin"
+msgstr "添加插件"
+
+# AI Translated
+msgid "Remove plugin"
+msgstr "移除插件"
+
+# AI Translated
+msgid "No plugin selected"
+msgstr "未选择插件"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Select %s Plugin"
+msgstr "选择 %s 插件"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Choose a %s plugin from the list below."
+msgstr "从下面的列表中选择一个 %s 插件。"
+
+# AI Translated
+msgid "No plugins found for this type."
+msgstr "没有找到此类型的插件。"
+
+# AI Translated
+#, c-format, boost-format
+msgid "Plugin file: %s"
+msgstr "插件文件：%s"
+
+# AI Translated
+msgid "This setting has no plugin type."
+msgstr "这项设置没有插件类型。"
+
+# AI Translated
+msgid "Select Plugin"
+msgstr "选择插件"

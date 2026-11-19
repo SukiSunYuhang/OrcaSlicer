@@ -8,6 +8,11 @@
 #include "format.hpp"
 #include "Widgets/StaticLine.hpp"
 #include "Widgets/LabeledStaticBox.hpp"
+#include "PluginPickerDialog.hpp"
+#include "slic3r/plugin/PluginManager.hpp"
+#include "slic3r/plugin/PythonPluginInterface.hpp"
+
+#include <algorithm>
 
 #include <utility>
 #include <wx/bookctrl.h>
@@ -55,6 +60,9 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
         break;
     case ConfigOptionDef::GUIType::one_string:
         m_fields.emplace(id, TextCtrl::Create<TextCtrl>(this->ctrl_parent(), opt, id));
+        break;
+    case ConfigOptionDef::GUIType::plugin_picker:
+        m_fields.emplace(id, PluginField::Create<PluginField>(this->ctrl_parent(), opt, id));
         break;
     default:
         switch (opt.type) {
@@ -123,8 +131,53 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
 			this->back_to_sys_value(opt_id);
 	};
 
+    if (auto plugin_field = dynamic_cast<PluginField*>(field.get())) {
+        plugin_field->set_selector([this, plugin_field]() -> std::string {
+            if (m_disabled)
+                return {};
+            return this->pick_plugin(plugin_field->m_opt);
+        });
+    }
+
 	// assign function objects for callbacks, etc.
     return field;
+}
+
+std::string OptionsGroup::pick_plugin(const ConfigOptionDef& opt)
+{
+    const auto type = plugin_capability_type_from_string(opt.plugin_type);
+    if (type == PluginCapabilityType::Unknown) {
+        MessageDialog(parent(), _L("This setting has no plugin type."), _L("Select Plugin"), wxOK | wxICON_WARNING).ShowModal();
+        return {};
+    }
+
+    std::vector<PluginPickerDialog::CapabilityEntry> entries;
+    try {
+        auto& manager = PluginManager::instance();
+        for (const auto& cap : manager.get_plugin_capabilities("", type, true)) {
+            if (!cap)
+                continue;
+            PluginDescriptor descriptor;
+            if (!manager.try_get_plugin_descriptor_for_capability(cap->get_name(), type, descriptor))
+                continue;
+            PluginPickerDialog::CapabilityEntry entry;
+            entry.capability_name = cap->get_name();
+            entry.label           = from_u8(cap->get_name());
+            if (!descriptor.name.empty() && descriptor.name != cap->get_name())
+                entry.label += " — " + from_u8(descriptor.name);
+            entry.description = from_u8(descriptor.description);
+            entries.push_back(std::move(entry));
+        }
+    } catch (const std::exception& e) {
+        wxLogWarning("Failed to list plugins for picker: %s", e.what());
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.label < b.label; });
+
+    PluginPickerDialog dialog(parent(), from_u8(opt.plugin_type), std::move(entries));
+    if (dialog.ShowModal() != wxID_OK)
+        return {};
+    return dialog.selected_capability().capability_name;
 }
 
 OptionsGroup::OptionsGroup(wxWindow *_parent, const wxString &title, const wxString &icon,
@@ -313,10 +366,23 @@ void OptionsGroup::activate_line(Line& line)
 		// BBS: new layout
 		const auto h_sizer = new wxBoxSizer(wxHORIZONTAL);
 		sizer->Add(h_sizer, 1, wxEXPAND | wxALL, (wxOSX && !staticbox) ? 0 : 5);
-		if (is_window_field(field))
-			h_sizer->Add(field->getWindow(), 1, wxEXPAND | wxLEFT, option.opt.multiline ? 0 : titleWidth * wxGetApp().em_unit());
-		if (is_sizer_field(field))
-			h_sizer->Add(field->getSizer(), 1, wxEXPAND | wxLEFT, titleWidth * wxGetApp().em_unit());
+
+		int left_padding = option.opt.multiline ? 0 : titleWidth * wxGetApp().em_unit();
+		if (m_labels_hidden)
+			left_padding = 0;
+
+		if (is_window_field(field)) {
+			int flags = wxEXPAND;
+			if (left_padding > 0)
+				flags |= wxLEFT;
+			h_sizer->Add(field->getWindow(), 1, flags, left_padding);
+		}
+		if (is_sizer_field(field)) {
+			int flags = wxEXPAND;
+			if (left_padding > 0)
+				flags |= wxLEFT;
+			h_sizer->Add(field->getSizer(), 1, flags, left_padding);
+		}
 		return;
 	}
 
@@ -389,11 +455,14 @@ void OptionsGroup::activate_line(Line& line)
 		const auto& option = option_set.front();
 		const auto& field = build_field(option);
         if (!custom_ctrl) {
+            int flags = option.opt.full_width ? wxEXPAND : wxALIGN_CENTER_VERTICAL;
+            if (m_labels_hidden)
+                flags &= ~wxALIGN_CENTER_VERTICAL;
+            int border = (wxOSX || !staticbox) ? 0 : 2;
             if (is_window_field(field))
-                sizer->Add(field->getWindow(), option.opt.full_width ? 1 : 0,
-                    wxBOTTOM | wxTOP | (option.opt.full_width ? int(wxEXPAND) : int(wxALIGN_CENTER_VERTICAL)), (wxOSX || !staticbox) ? 0 : 2);
+                sizer->Add(field->getWindow(), option.opt.full_width ? 1 : 0, wxBOTTOM | wxTOP | flags, border);
             if (is_sizer_field(field))
-                sizer->Add(field->getSizer(), 1, (option.opt.full_width ? int(wxEXPAND) : int(wxALIGN_CENTER_VERTICAL)), 0);
+                sizer->Add(field->getSizer(), 1, flags, 0);
         }
         return;
 	}
@@ -1105,6 +1174,10 @@ boost::any ConfigOptionsGroup::get_config_value(const DynamicPrintConfig& config
                 ret = defaults->values;
                 break;
             }
+            if (opt->gui_type == ConfigOptionDef::GUIType::plugin_picker) {
+                ret = defaults->values;
+                break;
+            }
             if (opt->gui_flags == "serialized") {
                 for (const auto &el : defaults->values)
                     text_value += from_u8(el) + ";";
@@ -1116,6 +1189,10 @@ boost::any ConfigOptionsGroup::get_config_value(const DynamicPrintConfig& config
             break;
         }
 		if (opt_key == "compatible_printers" || opt_key == "compatible_prints") {
+			ret = config.option<ConfigOptionStrings>(opt_key)->values;
+			break;
+		}
+		if (opt->gui_type == ConfigOptionDef::GUIType::plugin_picker) {
 			ret = config.option<ConfigOptionStrings>(opt_key)->values;
 			break;
 		}
@@ -1407,6 +1484,10 @@ boost::any ConfigOptionsGroup::get_config_value2(const DynamicPrintConfig& confi
                 ret = defaults->values;
                 break;
             }
+            if (opt->gui_type == ConfigOptionDef::GUIType::plugin_picker) {
+                ret = defaults->values;
+                break;
+            }
             if (opt->gui_flags == "serialized")
                 ret = defaults->values;
             else {
@@ -1416,6 +1497,10 @@ boost::any ConfigOptionsGroup::get_config_value2(const DynamicPrintConfig& confi
             break;
         }
         if (opt_key == "compatible_printers" || opt_key == "compatible_prints") {
+            ret = config.option<ConfigOptionStrings>(opt_key)->values;
+            break;
+        }
+        if (opt->gui_type == ConfigOptionDef::GUIType::plugin_picker) {
             ret = config.option<ConfigOptionStrings>(opt_key)->values;
             break;
         }

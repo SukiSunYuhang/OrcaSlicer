@@ -538,7 +538,7 @@ TEST_CASE("the simplify checkpoint observes all three native simplification step
     CHECK(observed);
 }
 
-TEST_CASE("enabled pipeline capabilities run without preset selection", "[SlicingPipeline]")
+TEST_CASE("an empty pipeline list does not run enabled capabilities", "[SlicingPipeline]")
 {
     auto& probe = runtime();
     probe.reset(nlohmann::json::object());
@@ -548,7 +548,8 @@ TEST_CASE("enabled pipeline capabilities run without preset selection", "[Slicin
     Model model;
     Test::init_print({make_cube(8, 8, 4)}, print, model, config);
     print.process();
-    REQUIRE(probe.events().size() == 12);
+    CHECK(fill_entities(print) > 0);
+    CHECK(probe.events().empty());
 }
 
 TEST_CASE("preview capture skips classic scripts and leaves native G-code unchanged", "[SlicingPipeline]")
@@ -620,9 +621,10 @@ TEST_CASE("unrelated package loading does not block pipeline selection or slicin
     auto config          = probe.config();
     bool expect_pipeline = true;
     SECTION("named capability uses only its owning package") {}
-    SECTION("fallback uses already loaded pipeline capabilities")
+    SECTION("empty list selects nothing")
     {
         config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings());
+        expect_pipeline = false;
     }
     SECTION("native slicing ignores unrelated package loads")
     {

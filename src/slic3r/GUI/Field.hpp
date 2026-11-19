@@ -26,6 +26,12 @@
 #include "Widgets/SpinInput.hpp"
 #include "Widgets/TextInput.hpp"
 
+#include <string>
+#include <vector>
+
+class ComboBox;
+class Button;
+
 #ifdef __WXMSW__
 #define wxMSW true
 #else
@@ -596,6 +602,48 @@ public:
 	}
 	wxSizer*		getSizer() override { return m_sizer; }
 	wxWindow*		getWindow() override { return dynamic_cast<wxWindow*>(m_slider); }
+};
+
+class PluginField : public Field
+{
+    using Field::Field;
+
+public:
+    PluginField(const ConfigOptionDef& opt, const t_config_option_key& id) : Field(opt, id) {}
+    PluginField(wxWindow* parent, const ConfigOptionDef& opt, const t_config_option_key& id) : Field(parent, opt, id) {}
+
+    void BUILD() override;
+    void set_selector(std::function<std::string()> selector);
+    void set_value(const boost::any& value, bool change_event = false) override;
+    boost::any& get_value() override;
+    void enable() override;
+    void disable() override;
+    void msw_rescale() override;
+    wxWindow* getWindow() override { return window; }
+
+private:
+    struct PluginRow
+    {
+        ComboBox*       display{nullptr};
+        ScalableButton* remove_btn{nullptr};
+        wxBoxSizer*     sizer{nullptr};
+    };
+
+    void rebuild_ui();
+    void add_empty_state_row();
+    void add_plugin_row(const wxString& value = wxEmptyString, bool is_last = false);
+    wxString display_name_for_value(const std::string& value) const;
+    void on_select_clicked(size_t index);
+    void on_add_clicked();
+    void on_remove_clicked(size_t index);
+    void set_row_value(size_t index, const wxString& value);
+
+    wxWindow*                    window{nullptr};
+    wxBoxSizer*                  m_main_sizer{nullptr};
+    std::vector<PluginRow>       m_rows;
+    std::vector<std::string>     m_values;
+    Button*                      m_standalone_add_btn{nullptr};
+    std::function<std::string()> m_selector;
 };
 
 } // GUI
