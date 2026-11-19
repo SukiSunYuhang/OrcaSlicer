@@ -257,6 +257,8 @@ def _fields_of(obj, example, group, owner):
 
 
 def _ctor_fields(cls):
+    if _from_model(cls):
+        return []
     owner = _signature_owner(cls)
     if owner is None:
         return []
@@ -276,6 +278,8 @@ _PRESET_TYPES = {"Preset", "PresetCollection"}
 _HOST_TYPES = {"Model", "PresetBundle", "Plater"}
 _WINDOW_TYPES = {"UiWindow"}
 _PROGRESS_TYPES = {"ProgressDialog"}
+# pybind still advertises a copy __init__, but calling it raises "No constructor defined".
+_FROM_MODEL = {"BoundingBox", "TriangleMesh"}
 _session = {"demo": None, "progress": None}
 _COLLECTIONS = ("prints", "printers", "filaments", "sla_prints", "sla_materials")
 
@@ -316,6 +320,8 @@ def _pick_fields(subject):
         fields.append(_pick("index", "0", "这一组里的第几条。Path 按展开后的路径计，其余按 entities 计。"))
     if subject in _PRESET_TYPES:
         fields.append(_pick("collection", '"prints"', "prints、printers、filaments、sla_prints、sla_materials 之一。"))
+    if subject == "TriangleMesh":
+        fields.append(_pick("volume", "0", "锁定图形的第几个部件，从 0 开始。网格从它的 mesh() 取。"))
     return fields
 
 
@@ -323,8 +329,32 @@ def _is_enum(obj):
     return inspect.isclass(obj) and hasattr(obj, "__entries")
 
 
+def _live_subject(name):
+    return name in _OBJECT_TYPES or name in _PRINT_GRAPH or name in _PLATE_TYPES or name in _PRESET_TYPES or name in _HOST_TYPES or name in _WINDOW_TYPES or name in _PROGRESS_TYPES
+
+
+def _from_model(cls):
+    return inspect.isclass(cls) and getattr(cls, "__name__", "") in _FROM_MODEL
+
+
+def _unconstructible_class(cls):
+    # No py::init, and no live object this page can bind the call to.
+    # BoundingBox and TriangleMesh are the exception: the page borrows one from the locked model.
+    return inspect.isclass(cls) and not _from_model(cls) and _signature_owner(cls) is None and not _live_subject(getattr(cls, "__name__", ""))
+
+
 def _blurb(name, kind, parent):
     subject = name if kind == "class" else (parent.__name__ if inspect.isclass(parent) else "")
+    if kind == "class" and name == "BoundingBox":
+        return "没有构造函数。对网格、部件、副本、图形或模型调用 bounding_box()，返回的就是它。再读 defined、min、max、size、center、radius。"
+    if kind == "class" and name == "TriangleMesh":
+        return "没有构造函数。部件的 mesh() 会返回它。"
+    if inspect.isclass(parent) and parent.__name__ == "BoundingBox" and kind in ("property", "method"):
+        return "BoundingBox 没有构造函数。这一项读的是当前锁定图形的 bounding_box()。"
+    if inspect.isclass(parent) and parent.__name__ == "TriangleMesh" and kind in ("property", "method"):
+        return "TriangleMesh 没有构造函数。这一项用的是锁定图形某个部件的 mesh()。"
+    if kind in ("property", "method") and _unconstructible_class(parent):
+        return parent.__name__ + " 没有构造函数，不能在这里单独调用 " + name + "。"
     if subject == "UiWindow":
         if kind == "class":
             return "不能新建。先调用 create_window 打开一个窗口，下面的方法都作用在最近打开的那个窗口上。"
@@ -408,11 +438,13 @@ def _walk(obj, name, path, parent_is_class, seen):
     kind = _kind(obj, parent_is_class)
     parent = None if "." not in path else _parent_object(path)
     subject = _subject(kind, obj, parent)
-    needs_model = subject in _OBJECT_TYPES or subject in _PRINT_GRAPH
+    needs_model = subject in _OBJECT_TYPES or subject in _PRINT_GRAPH or subject in _FROM_MODEL
     needs_print = subject in _PRINT_GRAPH
     needs_window = subject in _WINDOW_TYPES and kind != "class"
     bound = needs_model or subject in _PLATE_TYPES or subject in _PRESET_TYPES or subject in _HOST_TYPES
-    unconstructible = kind == "class" and (_signature_owner(obj) is None or _is_enum(obj) or subject in _WINDOW_TYPES)
+    unconstructible = kind == "class" and (_from_model(obj) or _signature_owner(obj) is None or _is_enum(obj) or subject in _WINDOW_TYPES)
+    # A property of a type this page cannot construct, and cannot borrow either.
+    needs_instance = kind in ("property", "method") and inspect.isclass(parent) and _unconstructible_class(parent) and not _from_model(parent)
     node = {
         "id": path,
         "name": name,
@@ -423,7 +455,7 @@ def _walk(obj, name, path, parent_is_class, seen):
         "needs_print": needs_print,
         "needs_layers": subject in _LAYER_TYPES,
         "needs_window": needs_window,
-        "runnable": kind != "module" and not unconstructible and not (kind == "class" and bound),
+        "runnable": kind != "module" and not unconstructible and not needs_instance and not (kind == "class" and bound),
         "children": [],
     }
     if kind in ("module", "class"):
@@ -775,76 +807,255 @@ def _show(value, printed):
     return text
 
 
+def _points_source(value):
+    rows = ", ".join("[" + str(int(point[0])) + ", " + str(int(point[1])) + "]" for point in value)
+    return "np.asarray([" + rows + "], dtype=np.int64)"
+
+
+def _arg_source(field, script):
+    """Python text for one argument, plus the value the call actually receives."""
+    name = str(field.get("name") or "value")
+    shape = field.get("shape") or ""
+    raw = str(field.get("value") or "").strip()
+    value = _parse_literal(raw, name)
+    if shape == "point":
+        return "orca.host.Point(" + str(int(value[0])) + ", " + str(int(value[1])) + ")", _as_point(value, name)
+    if shape == "points":
+        made = _materialize(value, shape, name)
+        return _points_source(value), made
+    if shape == "polygon":
+        polygon = _as_polygon(value, name)
+        script.append("polygon = orca.host.Polygon()")
+        script.append("polygon.set_points(" + _points_source(value) + ")")
+        return "polygon", polygon
+    if shape == "expolygon":
+        shape_value = _as_expolygon(value, name)
+        script.append("contour = orca.host.Polygon()")
+        script.append("contour.set_points(" + _points_source(value) + ")")
+        script.append("shape = orca.host.ExPolygon(contour, None)")
+        return "shape", shape_value
+    if shape == "polygons":
+        made = _materialize(value, shape, name)
+        if made is None:
+            return "None", None
+        script.append("polygons = []")
+        for ring in value:
+            script.append("ring = orca.host.Polygon()")
+            script.append("ring.set_points(" + _points_source(ring) + ")")
+            script.append("polygons.append(ring)")
+        return "polygons", made
+    if shape == "expolygons":
+        made = _materialize(value, shape, name)
+        script.append("shapes = []")
+        for ring in value:
+            script.append("ring = orca.host.Polygon()")
+            script.append("ring.set_points(" + _points_source(ring) + ")")
+            script.append("shapes.append(orca.host.ExPolygon(ring, None))")
+        return "shapes", made
+    if name == "surface_type" and isinstance(value, str):
+        return "orca.host.SurfaceType." + value, _materialize(value, shape, name)
+    return raw, _materialize(value, shape, name)
+
+
+def _call_sources(fields, script):
+    sources = []
+    values = []
+    for field in fields:
+        source, value = _arg_source(field, script)
+        sources.append(source)
+        values.append(value)
+    return sources, values
+
+
+def _note_object(script):
+    obj, _ = _locked_model_object()
+    script.append("obj = next(item for item in orca.host.model().objects() if item.id() == " + str(int(obj.id())) + ")")
+    return obj
+
+
 def _run(path, fields):
-    parent_path, _, name = path.rpartition(".")
-    parent = _resolve(parent_path) if parent_path else orca
-    obj = getattr(parent, name)
-    kind = _kind(obj, inspect.isclass(parent))
-    if kind == "module":
-        raise ValueError("Select a function, method or value.")
-    supplied = fields if isinstance(fields, list) else []
-    receiver = [field for field in supplied if field.get("group") and field.get("role") != "pick"]
-    arguments = [field for field in supplied if not field.get("group") and field.get("role") != "pick"]
-    subject = parent.__name__ if inspect.isclass(parent) else ""
+    """Run one browser call. Returns the Python that ran, then the result text."""
+    script = []
+    try:
+        parent_path, _, name = path.rpartition(".")
+        parent = _resolve(parent_path) if parent_path else orca
+        target = getattr(parent, name)
+        kind = _kind(target, inspect.isclass(parent))
+        if kind == "module":
+            raise ValueError("Select a function, method or value.")
+        supplied = fields if isinstance(fields, list) else []
+        receiver_fields = [field for field in supplied if field.get("group") and field.get("role") != "pick"]
+        argument_fields = [field for field in supplied if not field.get("group") and field.get("role") != "pick"]
+        subject = parent.__name__ if inspect.isclass(parent) else ""
 
-    def build_receiver():
-        if subject == "Print":
-            plate = orca.host.ui.current_print()
-            if plate is None:
-                raise ValueError("没有打开的盘子。")
-            return plate
-        if subject == "Model":
-            return orca.host.model()
-        if subject == "Plater":
-            return orca.host.plater()
-        if subject == "PresetBundle":
-            return orca.host.preset_bundle()
-        if subject == "PresetCollection":
-            return _preset_collection(supplied)
-        if subject == "Preset":
-            return _preset_collection(supplied).get_selected_preset()
-        if subject == "UiWindow":
-            window = _demo_window()
-            if window is None:
-                raise ValueError("先调用 host.ui.create_window 打开一个窗口。")
-            if name in ("post", "close") and not window.is_open():
-                raise ValueError("这个窗口已经关了。再调用一次 create_window。")
-            return window
-        if subject == "ProgressDialog":
-            dialog = _session.get("progress")
-            if dialog is None or not dialog.is_open():
-                raise ValueError("先调用 host.ui.create_progress_dialog 打开一个进度框。")
-            return dialog
-        if subject in _OBJECT_TYPES:
-            return _object_receiver(subject, supplied)
-        if subject in _PRINT_GRAPH:
-            return _model_receiver(subject, supplied)
-        if not inspect.isclass(parent):
-            raise ValueError(name + " is not called on an object.")
-        if receiver:
-            return parent(*_field_values(receiver))
-        example = _class_example(parent)
-        if example:
-            return parent(*_literal_args(example))
-        return parent()
+        def receiver():
+            if subject == "Print":
+                script.append("plate = orca.host.ui.current_print()")
+                plate = orca.host.ui.current_print()
+                if plate is None:
+                    raise ValueError("没有打开的盘子。")
+                return "plate", plate
+            if subject == "Model":
+                script.append("model = orca.host.model()")
+                return "model", orca.host.model()
+            if subject == "Plater":
+                script.append("plater = orca.host.plater()")
+                return "plater", orca.host.plater()
+            if subject == "PresetBundle":
+                script.append("bundle = orca.host.preset_bundle()")
+                return "bundle", orca.host.preset_bundle()
+            if subject == "PresetCollection":
+                collection_name = _pick_text(supplied, "collection", "prints")
+                script.append("collection = orca.host.preset_bundle()." + collection_name)
+                return "collection", _preset_collection(supplied)
+            if subject == "Preset":
+                collection_name = _pick_text(supplied, "collection", "prints")
+                script.append("preset = orca.host.preset_bundle()." + collection_name + ".get_selected_preset()")
+                return "preset", _preset_collection(supplied).get_selected_preset()
+            if subject == "UiWindow":
+                script.append("# 先调用 host.ui.create_window，下面用它返回的窗口")
+                window = _demo_window()
+                if window is None:
+                    raise ValueError("先调用 host.ui.create_window 打开一个窗口。")
+                if name in ("post", "close") and not window.is_open():
+                    raise ValueError("这个窗口已经关了。再调用一次 create_window。")
+                return "window", window
+            if subject == "ProgressDialog":
+                script.append("# 先调用 host.ui.create_progress_dialog，下面用它返回的进度框")
+                dialog = _session.get("progress")
+                if dialog is None or not dialog.is_open():
+                    raise ValueError("先调用 host.ui.create_progress_dialog 打开一个进度框。")
+                return "dialog", dialog
+            if subject == "ModelObject":
+                return "obj", _note_object(script)
+            if subject == "ModelVolume":
+                obj = _note_object(script)
+                index = _pick_int(supplied, "volume")
+                script.append("volume = obj.volumes()[" + str(index) + "]")
+                volumes = obj.volumes()
+                if index < 0 or index >= len(volumes):
+                    raise ValueError("这个图形有 " + str(len(volumes)) + " 个部件，volume 要落在这个范围内。")
+                return "volume", volumes[index]
+            if subject == "ModelInstance":
+                obj = _note_object(script)
+                index = _pick_int(supplied, "instance")
+                script.append("instance = obj.instances()[" + str(index) + "]")
+                instances = obj.instances()
+                if index < 0 or index >= len(instances):
+                    raise ValueError("这个图形有 " + str(len(instances)) + " 个副本，instance 要落在这个范围内。")
+                return "instance", instances[index]
+            if subject == "BoundingBox":
+                obj = _note_object(script)
+                script.append("box = obj.bounding_box()")
+                return "box", obj.bounding_box()
+            if subject == "TriangleMesh":
+                obj = _note_object(script)
+                index = _pick_int(supplied, "volume")
+                script.append("mesh = obj.volumes()[" + str(index) + "].mesh()")
+                volumes = obj.volumes()
+                if index < 0 or index >= len(volumes):
+                    raise ValueError("这个图形有 " + str(len(volumes)) + " 个部件，volume 要落在这个范围内。")
+                return "mesh", volumes[index].mesh()
+            if subject in _PRINT_GRAPH:
+                _note_object(script)
+                script.append("printed = orca.host.ui.selected_print_object()")
+                printed = orca.host.ui.selected_print_object()
+                if printed is None:
+                    raise ValueError("这个图形还没有进入当前打印。先切片。")
+                if subject == "PrintObject":
+                    return "printed", printed
+                layer_index = _pick_int(supplied, "layer")
+                script.append("layer = printed.layers()[" + str(layer_index) + "]")
+                layers = printed.layers()
+                if layer_index < 0 or layer_index >= len(layers):
+                    raise ValueError("这个图形有 " + str(len(layers)) + " 层，layer 要落在这个范围内。")
+                layer = layers[layer_index]
+                if subject == "Layer":
+                    return "layer", layer
+                region_index = _pick_int(supplied, "region")
+                script.append("region = layer.regions()[" + str(region_index) + "]")
+                regions = layer.regions()
+                if region_index < 0 or region_index >= len(regions):
+                    raise ValueError("这一层有 " + str(len(regions)) + " 个区域，region 要落在这个范围内。")
+                region = regions[region_index]
+                if subject == "LayerRegion":
+                    return "region", region
+                if subject == "PrintRegion":
+                    script.append("print_region = region.region()")
+                    return "print_region", region.region()
+                if subject == "SurfaceCollection":
+                    script.append("slices = region.slices")
+                    return "slices", region.slices
+                which = _pick_text(supplied, "which", "perimeters")
+                script.append("group = region." + which)
+                if which == "perimeters":
+                    group = region.perimeters
+                elif which == "fills":
+                    group = region.fills
+                else:
+                    raise ValueError("which 要是 perimeters 或 fills。")
+                if subject == "ExtrusionEntityCollection":
+                    return "group", group
+                index = _pick_int(supplied, "index")
+                if subject == "ExtrusionPath":
+                    script.append("item = group.flatten_paths()[" + str(index) + "]")
+                    items = group.flatten_paths()
+                else:
+                    script.append("item = group.entities[" + str(index) + "]")
+                    items = group.entities
+                if index < 0 or index >= len(items):
+                    raise ValueError("这一组有 " + str(len(items)) + " 项，index 要落在这个范围内。")
+                return "item", items[index]
+            if not inspect.isclass(parent):
+                raise ValueError(name + " is not called on an object.")
+            sources, values = _call_sources(receiver_fields, script)
+            if not sources:
+                example = _class_example(parent)
+                if example:
+                    values = list(_literal_args(example))
+                    sources = [repr(item) for item in values]
+            script.append("receiver = orca." + parent_path + "(" + ", ".join(sources) + ")")
+            return "receiver", parent(*values)
 
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+        holder = None
+        call_values = None
         if kind == "class":
-            value = obj(*_field_values(receiver or arguments))
-        elif kind == "property":
-            value = getattr(build_receiver(), name)
-        elif kind == "method":
-            value = getattr(build_receiver(), name)(*_field_values(arguments))
+            sources, call_values = _call_sources(receiver_fields or argument_fields, script)
+            script.append("orca." + path + "(" + ", ".join(sources) + ")")
+        elif kind in ("property", "method"):
+            holder_name, holder = receiver()
+            if kind == "property":
+                script.append(holder_name + "." + name)
+            else:
+                sources, call_values = _call_sources(argument_fields, script)
+                script.append(holder_name + "." + name + "(" + ", ".join(sources) + ")")
         elif kind == "function":
-            value = obj(*_field_values(arguments))
+            sources, call_values = _call_sources(argument_fields, script)
+            script.append("orca." + path + "(" + ", ".join(sources) + ")")
         else:
-            value = obj
-    if type(value).__name__ == "UiWindow":
-        _session["demo"] = value
-    if type(value).__name__ == "ProgressDialog":
-        _session["progress"] = value
-    return _show(value, buf.getvalue())
+            script.append("orca." + path)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            if kind == "class":
+                value = target(*(call_values or []))
+            elif kind == "property":
+                value = getattr(holder, name)
+            elif kind == "method":
+                value = getattr(holder, name)(*(call_values or []))
+            elif kind == "function":
+                value = target(*(call_values or []))
+            else:
+                value = target
+        if type(value).__name__ == "UiWindow":
+            _session["demo"] = value
+        if type(value).__name__ == "ProgressDialog":
+            _session["progress"] = value
+        return "\n".join(script), _show(value, buf.getvalue())
+    except ValueError as exc:
+        return "\n".join(script), str(exc)
+    except Exception:
+        return "\n".join(script), traceback.format_exc()
 
 
 class Browser(orca.script.ScriptPluginCapabilityBase):
@@ -885,14 +1096,9 @@ class Browser(orca.script.ScriptPluginCapabilityBase):
         node_id = data.get("id")
         if not isinstance(node_id, str) or not node_id.startswith("host"):
             return
-        try:
-            text = _run(node_id, data.get("args"))
-        except ValueError as exc:
-            text = str(exc)
-        except Exception:
-            text = traceback.format_exc()
+        code, text = _run(node_id, data.get("args"))
         if self._window.is_open():
-            self._window.post({"type": "result", "id": node_id, "text": text})
+            self._window.post({"type": "result", "id": node_id, "code": code, "text": text})
 
     def _post_plate(self):
         objects = []

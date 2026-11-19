@@ -25,10 +25,12 @@
   * { box-sizing: border-box; }
   html, body, #app { height: 100%; margin: 0; background: var(--bg); }
   body { background: var(--bg); color: var(--ink); font: 14px/1.45 "Host Grotesk", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
-  #app { display: grid; grid-template-columns: 360px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 200px; min-height: 0; }
+  #app { display: grid; grid-template-columns: 360px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 280px; min-height: 0; }
   .tree { grid-row: 1 / span 2; overflow: auto; border-right: 1px solid var(--line-strong); background: var(--panel); }
   .detail { overflow: auto; padding: 28px 34px 36px; }
   .result { border-top: 1px solid var(--line-strong); overflow: auto; padding: 14px 34px 18px; background: #090c10; }
+  .result .eyebrow + pre { margin-top: 8px; }
+  .result .eyebrow:not(:first-child) { margin-top: 14px; }
   h1 { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: 48px; margin: 0; padding: 0 18px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #0e1218, #0b0e12); font: 600 14px/1 "Host Grotesk", "Segoe UI", sans-serif; letter-spacing: -0.01em; }
   h1::after { content: ""; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .tree-selector { padding: 14px 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
@@ -102,6 +104,8 @@
     <p class="hint">左边是当前注册的 orca.host。点一个节点，看每个参数是什么意思、该怎么填。</p>
   </section>
   <section class="result">
+    <div class="eyebrow">执行的代码</div>
+    <pre>{{ code }}</pre>
     <div class="eyebrow">调用结果</div>
     <pre>{{ result }}</pre>
   </section>
@@ -130,7 +134,7 @@ const ApiTree = {
 
 Vue.createApp({
   components: { ApiTree },
-  data() { return { nodes: [], selected: null, result: "", model: { objects: [], locked: 0, busy: false, window_open: false } } },
+  data() { return { nodes: [], selected: null, code: "", result: "", model: { objects: [], locked: 0, busy: false, window_open: false } } },
   computed: {
     fields() {
       const list = this.selected && this.selected.fields
@@ -186,6 +190,7 @@ Vue.createApp({
       } else if (msg.type === "selection") {
         app.model = { objects: msg.objects || [], locked: msg.locked || 0, busy: !!msg.busy, window_open: !!msg.window_open }
       } else if (msg.type === "result" && app.selected && msg.id === app.selected.id) {
+        app.code = msg.code || ""
         app.result = msg.text || ""
       }
     })
@@ -195,6 +200,7 @@ Vue.createApp({
   methods: {
     run() {
       if (!this.canRun) return
+      this.code = ""
       this.result = ""
       const args = (this.selected.fields || []).map((field) => ({
         name: field.name, group: field.group, value: field.value, shape: field.shape || "", role: field.role || ""
