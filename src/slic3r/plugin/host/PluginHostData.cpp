@@ -24,6 +24,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -283,13 +284,14 @@ void register_geometry(py::module_& host)
                  return intersection_ex(expolygon, other);
              }, py::arg("other"));
 
-    // No constructor. A mesh is read from a ModelVolume, and the copy Python holds
-    // is not the shared mesh stored on that volume. vertices/triangles are zero-copy
-    // views, so the Eigen rows must be packed.
+    // No constructor. ModelVolume.mesh() hands out the volume's shared_ptr, so the
+    // Python object pins that mesh if the volume later replaces it. Methods stay
+    // const: the const_pointer_cast only satisfies this holder. vertices/triangles
+    // are zero-copy views of this object, so the Eigen rows must be packed.
     static_assert(sizeof(stl_vertex) == 3 * sizeof(float), "stl_vertex must be a packed float[3]");
     static_assert(sizeof(stl_triangle_vertex_indices) == 3 * sizeof(std::int32_t),
                   "triangle index must be a packed int32[3]");
-    py::class_<TriangleMesh>(host, "TriangleMesh")
+    py::class_<TriangleMesh, std::shared_ptr<TriangleMesh>>(host, "TriangleMesh")
         .def("vertex_count", [](const TriangleMesh& mesh) { return mesh.its.vertices.size(); })
         .def("triangle_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })
         .def("facets_count", [](const TriangleMesh& mesh) { return mesh.its.indices.size(); })

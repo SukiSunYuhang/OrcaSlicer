@@ -351,7 +351,9 @@ void register_model(py::module_& host)
             return BoundingBoxf3(stats.min.cast<double>(), stats.max.cast<double>());
         })
         .def("is_manifold", [](const ModelVolume& volume) { return volume.mesh().stats().manifold(); })
-        .def("mesh", [](const ModelVolume& volume) { return volume.mesh(); })
+        .def("mesh", [](const ModelVolume& volume) {
+            return std::const_pointer_cast<TriangleMesh>(volume.get_mesh_shared_ptr());
+        }, "The volume's mesh in local coordinates. Read-only; the same shared mesh the volume holds until it is replaced.")
         .def("mesh_errors_count", [](const ModelVolume& volume) { return volume.get_repaired_errors_count(); })
         .def("is_fdm_support_painted", &ModelVolume::is_fdm_support_painted)
         .def("is_seam_painted", &ModelVolume::is_seam_painted)
