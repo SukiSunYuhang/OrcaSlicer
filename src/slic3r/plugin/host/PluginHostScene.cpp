@@ -11,6 +11,10 @@
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/NotificationManager.hpp"
+#include "slic3r/Utils/GatewayService.hpp"
+#include "slic3r/Utils/Http.hpp"
+
+#include <nlohmann/json.hpp>
 #include "slic3r/GUI/OpenGLManager.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
@@ -66,6 +70,91 @@ void export_3mf_copy(GUI::Plater& plater, const std::string& path)
         throw py::error_already_set();
     if (!plater.export_3mf_copy(GUI::into_path(GUI::from_u8(path))))
         throw std::runtime_error("Failed to write " + path);
+}
+
+bool public_model_file_url(const std::string& url)
+{
+    if (url.size() < 12 || url.size() > 2000 || url.compare(0, 8, "https://") != 0)
+        return false;
+    if (url.find(' ') != std::string::npos || url.find('@') != std::string::npos)
+        return false;
+    const size_t host_end = url.find('/', 8);
+    if (host_end == std::string::npos)
+        return false;
+    std::string host = url.substr(8, host_end - 8);
+    const size_t colon = host.find(':');
+    if (colon != std::string::npos)
+        host.erase(colon);
+    return host == "cdn-model-private.snapmaker.cn" || host == "cdn-model-private.snapmaker.com"
+        || host == "cdn-model.snapmaker.cn" || host == "cdn-model.snapmaker.com"
+        || host == "public.resource.snapmaker.cn" || host == "public.resource.snapmaker.com";
+}
+
+std::string safe_model_file_name(std::string name)
+{
+    std::string out;
+    out.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c < 32 || c == '"' || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '<' || c == '>' || c == '|')
+            continue;
+        out.push_back(static_cast<char>(c));
+        if (out.size() >= 180)
+            break;
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.'))
+        out.erase(out.begin());
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.'))
+        out.pop_back();
+    return out.empty() ? std::string("model.3mf") : out;
+}
+
+// The plugin cannot call the local gateway: that host is not in its network grant.
+// This returns only the model-station URL. The response's api key is discarded.
+std::string space_model_api_root()
+{
+    py::gil_scoped_release release;
+    try {
+        const auto gateway = wxGetApp().gateway_service();
+        if (!gateway)
+            return {};
+        std::string base = gateway->base_url();
+        if (base.empty())
+            return {};
+        if (base.back() != '/')
+            base.push_back('/');
+        if (base.rfind("http://127.0.0.1:", 0) != 0 && base.rfind("http://localhost:", 0) != 0)
+            return {};
+
+        std::string body;
+        unsigned status = 0;
+        Http::get(base + "api/config")
+            .timeout_connect(5)
+            .timeout_max(10)
+            .on_complete([&](std::string response, unsigned http_status) {
+                body = std::move(response);
+                status = http_status;
+            })
+            .perform_sync();
+        if (status < 200 || status >= 300 || body.empty())
+            return {};
+        const nlohmann::json parsed = nlohmann::json::parse(body, nullptr, false);
+        body.clear();
+        if (parsed.is_discarded() || !parsed.is_object())
+            return {};
+        const auto data = parsed.value("data", nlohmann::json::object());
+        if (!data.is_object())
+            return {};
+        const auto current = data.value("current", nlohmann::json::object());
+        if (!current.is_object() || !current.contains("modelStationApi") || !current["modelStationApi"].is_string())
+            return {};
+        std::string root = current["modelStationApi"].get<std::string>();
+        while (!root.empty() && root.back() == '/')
+            root.pop_back();
+        if (root == "https://api-models.snapmaker.cn/api" || root == "https://api-models.snapmaker.com/api")
+            return root;
+    } catch (...) {
+    }
+    return {};
 }
 
 void run_on_ui(const std::function<void()>& function)
@@ -722,6 +811,18 @@ void register_host_scene(py::module_& host)
                 wxGetApp().mainframe->update_title();
         });
     }, py::arg("side_mm") = 20.0, "Add a cube, in millimeters, on the current plate. UI thread only. The cube is added after this call returns.");
+    host.def("space_model_api", []() { return space_model_api_root(); },
+        "Regional Snapmaker Space model API, https://api-models.snapmaker.cn/api or the .com host. "
+        "Empty when the local gateway has neither. Does not read an account token.");
+    host.def("open_model_url", [](const std::string& file_url, const std::string& file_name) {
+        if (!public_model_file_url(file_url))
+            throw std::runtime_error("This print profile has no public model file.");
+        const std::string open_url = "snapmaker-orca://open?file=" + Http::url_encode(file_url)
+            + "&name=" + Http::url_encode(safe_model_file_name(file_name));
+        wxGetApp().CallAfter([open_url]() { wxGetApp().start_download(open_url); });
+    }, py::arg("file_url"), py::arg("file_name") = "model.3mf",
+       "Download one public https model file onto the current plate. The URL must be a Snapmaker "
+       "CDN or public-resource file. Returns before the download finishes.");
     host.def("import_model", []() {
         require_main_thread("import_model");
         if (model_import_state.status == "queued" || model_import_state.status == "open")
