@@ -27,16 +27,25 @@ TEST_CASE("each host binding script runs", "[HostApi]")
 {
     const std::filesystem::path hosts = host_script_root() / "hosts";
     int ran = 0;
+    std::string failures;
     for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(hosts)) {
         if (!is_python_script(entry))
             continue;
         const HostScriptResult result = run_host_script(entry.path());
-        INFO(entry.path().filename().string());
-        INFO(result.output);
-        INFO(result.error);
-        REQUIRE(result.error.empty());
         ++ran;
+        if (result.error.empty())
+            continue;
+        failures += entry.path().filename().string();
+        failures += "\n";
+        if (!result.output.empty()) {
+            failures += result.output;
+            failures += "\n";
+        }
+        failures += result.error;
+        failures += "\n";
     }
+    INFO(failures);
+    REQUIRE(failures.empty());
     REQUIRE(ran > 0);
 
     const std::filesystem::path gui = hosts / "gui";

@@ -10,8 +10,15 @@ assert len(obj.instances()) == 1
 assert len(obj.volumes()) == 1
 assert obj.instance(0).id() == fixture_instance.id()
 assert obj.volume(0).id() == fixture_volume.id()
-assert obj.bounding_box().defined
-assert obj.raw_mesh_bounding_box().defined
+# 网格在物体坐标里是 [0, 20]³。副本平移到 (100, 100, 0)，所以放置后的盒子从这里算。
+raw = obj.raw_mesh_bounding_box()
+assert raw.defined is True
+assert raw.min == (0.0, 0.0, 0.0)
+assert raw.max == (20.0, 20.0, 20.0)
+placed = obj.bounding_box()
+assert placed.defined is True
+assert placed.min == (100.0, 100.0, 0.0)
+assert placed.max == (120.0, 120.0, 20.0)
 assert obj.min_z() == 0
 assert obj.max_z() == 20
 assert obj.facets_count() == 12

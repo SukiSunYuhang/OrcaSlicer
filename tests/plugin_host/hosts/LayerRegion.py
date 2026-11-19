@@ -4,6 +4,7 @@ region = fixture_region
 assert region.slices.empty()
 assert region.fill_surfaces.empty()
 assert region.perimeters.size() == 0
+assert region.thin_fills.size() == 0
 assert region.fills.size() == 0
 assert region.layer().id == fixture_layer.id
 print_region = region.region()

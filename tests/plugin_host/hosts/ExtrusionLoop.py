@@ -1,4 +1,6 @@
 assert len(fixture_loop.paths) == 1
-assert len(fixture_loop.paths[0].points()) == 3
-assert fixture_loop.role
+path = fixture_loop.paths[0]
+assert path.points_xy() == [(0, 0), (1000000, 0), (1000000, 1000000)]
+assert path.role == "Outer wall"
+assert fixture_loop.role == "Outer wall"
 print("ok")
