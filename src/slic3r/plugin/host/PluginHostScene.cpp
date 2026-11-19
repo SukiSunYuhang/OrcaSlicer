@@ -18,6 +18,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <boost/algorithm/string/predicate.hpp>
+
 #include <atomic>
 #include <exception>
 #include <functional>
@@ -49,6 +51,21 @@ void require_main_thread(const char* function_name)
 {
     if (!wxIsMainThread())
         throw std::runtime_error(std::string(function_name) + "() must be called from the UI thread");
+}
+
+void export_3mf_copy(GUI::Plater& plater, const std::string& path)
+{
+    require_main_thread("export_3mf_copy");
+    if (!boost::iends_with(path, ".3mf"))
+        throw py::value_error("export_3mf_copy() needs a path ending in .3mf");
+    // Thumbnails are rendered by the 3D view, which may not exist yet while plugins load.
+    if (!GUI::OpenGLManager::get_gl_info().is_detected())
+        throw std::runtime_error("export_3mf_copy() needs the 3D view, which is not ready yet");
+    // The file is written from C++, so raise the audit event Python's open(path, "w") raises.
+    if (PySys_Audit("open", "ssi", path.c_str(), "w", 0) < 0)
+        throw py::error_already_set();
+    if (!plater.export_3mf_copy(GUI::into_path(GUI::from_u8(path))))
+        throw std::runtime_error("Failed to write " + path);
 }
 
 void run_on_ui(const std::function<void()>& function)
@@ -683,7 +700,10 @@ void register_host_scene(py::module_& host)
         .def("project_path", [](GUI::Plater& plater) {
             require_main_thread("project_path");
             return GUI::into_u8(plater.get_project_filename(".3mf"));
-        }, "Path the project was last opened from or saved to. Empty when it has never been saved.");
+        }, "Path the project was last opened from or saved to. Empty when it has never been saved.")
+        .def("export_3mf_copy", &export_3mf_copy, py::arg("path"),
+             "Write the current project, unsaved changes included, to path as a 3MF copy. The project's "
+             "file name and saved state are not changed, and the signed-in account is not written as the designer.");
 
     host.def("add_cube", [](double side_mm) {
         require_main_thread("add_cube");

@@ -514,6 +514,9 @@ public:
     void export_gcode_3mf(bool export_all = false);
     void send_gcode_finish(wxString name);
     void export_core_3mf();
+    // Write the project to output_path as a copy. The project file name, dirty state and in-memory
+    // model stay as they are, and the signed-in account is not added as the designer.
+    bool export_3mf_copy(const boost::filesystem::path& output_path);
     static TriangleMesh combine_mesh_fff(const ModelObject& mo, int instance_id, std::function<void(const std::string&)> notify_func = {});
     void export_stl(bool extended = false, bool selection_only = false, bool multi_stls = false);
     //BBS: remove amf
