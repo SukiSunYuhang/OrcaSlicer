@@ -760,6 +760,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     plugin/PythonPluginBridge.cpp
     plugin/host/PluginHostData.cpp
     plugin/host/PluginHostScene.cpp
+    plugin/host/PluginHostPresets.cpp
+    plugin/host/PluginHostPresets.hpp
     plugin/host/PluginPages.cpp
     plugin/host/PluginPages.hpp
     plugin/pluginTypes/pages/PagesPluginCapability.cpp

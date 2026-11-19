@@ -1531,6 +1531,37 @@ boost::any ConfigOptionsGroup::get_config_value2(const DynamicPrintConfig& confi
     return ret;
 }
 
+bool ConfigOptionsGroup::commit_config_value(const t_config_option_key& opt_key, int opt_index)
+{
+    if (m_config == nullptr)
+        return false;
+
+    std::string opt_id;
+    if (opt_index >= 0) {
+        for (const auto& opt : m_opt_map) {
+            if (opt.second.first == opt_key && opt.second.second == opt_index) {
+                opt_id = opt.first;
+                opt_index = opt.second.second;
+                break;
+            }
+        }
+    } else {
+        for (const auto& opt : m_opt_map) {
+            if (opt.second.first != opt_key)
+                continue;
+            if (!opt_id.empty())
+                return false;
+            opt_id = opt.first;
+            opt_index = opt.second.second;
+        }
+    }
+    if (opt_id.empty())
+        return false;
+
+    on_change_OG(opt_id, get_config_value2(*m_config, opt_key, opt_index));
+    return true;
+}
+
 Field* ConfigOptionsGroup::get_fieldc(const t_config_option_key& opt_key, int opt_index)
 {
 	Field* field = get_field(opt_key);

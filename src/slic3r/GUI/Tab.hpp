@@ -388,6 +388,11 @@ public:
 	void			update_tab_ui(bool update_plater_presets = false);
 	void			load_config(const DynamicPrintConfig& config);
 	virtual void	reload_config();
+	// Validate and apply a batch of serialized settings on the edited preset.
+	// An unknown key, a repeated key, or a value that does not parse throws
+	// std::invalid_argument before the preset changes. A later failure restores
+	// the edited config.
+	void			apply_preset_config_values(const std::vector<std::pair<std::string, std::string>>& values);
     void            update_mode();
     void            update_visibility();
     virtual void    msw_rescale();
@@ -456,6 +461,7 @@ protected:
 	wxSizer*		compatible_widget_create(wxWindow* parent, PresetDependencies &deps);
 	void 			compatible_widget_reload(PresetDependencies &deps);
 	void			load_key_value(const std::string& opt_key, const boost::any& value, bool saved_value = false);
+	bool			commit_preset_config_value(const std::string& opt_key);
 
 	//BBS: GUI refactor
 	// return true if cancelled

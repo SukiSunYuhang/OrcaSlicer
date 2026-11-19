@@ -1,4 +1,5 @@
 #include "PluginHostData.hpp"
+#include "PluginHostPresets.hpp"
 #include "PluginHostUi.hpp"
 
 #include "libslic3r/BoundingBox.hpp"
@@ -667,6 +668,7 @@ void register_host_data(py::module_& host)
     register_geometry(host);
     register_slicing(host);
     register_host_scene(host);
+    register_preset_updates(host);
 
     auto plugin_host = host.def_submodule("plugin", "Plugin host API");
     plugin_host.def("storage", []() -> std::string {
