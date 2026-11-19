@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
-#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <future>
@@ -30,7 +29,6 @@
 #include <slic3r/plugin/PluginFsUtils.hpp>
 #include <slic3r/plugin/PluginManager.hpp>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1397,40 +1395,6 @@ static const char* audit_category_name(AuditEventCategory category)
     }
 }
 
-// One dialog per plugin and permission category. A plugin that probes many paths (Open Bamboo
-// tries the executable directory and several plugin folders in one loop) otherwise queues a modal
-// for every path. Targets that arrive before the dialog is shown are listed together. A No is
-// remembered for this process, so the rest of that loop does not ask again.
-struct PromptBatch {
-    AuditEventCategory category{ AuditEventCategory::None };
-    std::string plugin_key;
-    std::string plugin_name;
-    std::string event_name;
-    bool by_event{ false };
-    std::vector<std::string> keys;
-    bool active{ false };
-};
-
-std::mutex g_prompt_mu;
-std::unordered_map<std::string, PromptBatch> g_prompt_batches;
-std::unordered_set<std::string> g_prompt_declined;
-// After a Yes, the rest of the same install loop must not open another dialog. The window is
-// only long enough to cover that burst; a later, separate request can still ask.
-std::unordered_map<std::string, std::chrono::steady_clock::time_point> g_prompt_quiet_until;
-
-std::string prompt_batch_id(const std::string& plugin_key, AuditEventCategory category, bool by_event)
-{
-    return plugin_key + "\n" + audit_category_name(category) + (by_event ? "\n1" : "\n0");
-}
-
-void merge_prompt_keys(std::vector<std::string>& dest, const std::vector<std::string>& extra)
-{
-    for (const std::string& key : extra) {
-        if (std::find(dest.begin(), dest.end(), key) == dest.end())
-            dest.push_back(key);
-    }
-}
-
 // Asks the user to grant an audited event, returning true when they approve an inline prompt.
 // `keys` are what a Yes saves: the unresolved targets, or the event-grant key when the event has
 // no target (by_event), which the prompt does not show as a target.
@@ -1465,75 +1429,15 @@ bool request_permission(AuditEventCategory category, const std::string& plugin_k
     if (wxTheApp == nullptr || GUI::wxGetApp().is_closing())
         return false;
 
-    const std::string id = prompt_batch_id(plugin_key, category, by_event);
-    bool schedule = false;
-    {
-        std::lock_guard<std::mutex> lock(g_prompt_mu);
-        if (g_prompt_declined.count(id) != 0)
-            return false;
-        const auto quiet = g_prompt_quiet_until.find(id);
-        if (quiet != g_prompt_quiet_until.end()) {
-            if (quiet->second > std::chrono::steady_clock::now())
-                return false;
-            g_prompt_quiet_until.erase(quiet);
-        }
-        PromptBatch& batch = g_prompt_batches[id];
-        if (batch.active) {
-            merge_prompt_keys(batch.keys, keys);
-            return false;
-        }
-        batch.category = category;
-        batch.plugin_key = plugin_key;
-        batch.plugin_name = plugin_name;
-        batch.event_name = event_name;
-        batch.by_event = by_event;
-        batch.keys = keys;
-        batch.active = true;
-        schedule = true;
-    }
-    if (!schedule)
-        return false;
-
-    const auto present = [id]() -> bool {
-        PromptBatch batch;
-        {
-            std::lock_guard<std::mutex> lock(g_prompt_mu);
-            const auto it = g_prompt_batches.find(id);
-            if (it == g_prompt_batches.end())
-                return false;
-            batch = it->second;
-        }
-        if (wxTheApp == nullptr || GUI::wxGetApp().is_closing()) {
-            std::lock_guard<std::mutex> lock(g_prompt_mu);
-            g_prompt_batches.erase(id);
-            return false;
-        }
-        const std::vector<std::string> shown_keys = batch.by_event ? std::vector<std::string>{} : batch.keys;
-        const bool accepted = prompt_for_targets(batch.category, batch.plugin_name, batch.event_name, shown_keys);
-        {
-            std::lock_guard<std::mutex> lock(g_prompt_mu);
-            g_prompt_batches.erase(id);
-            if (accepted)
-                g_prompt_quiet_until[id] = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            else
-                g_prompt_declined.insert(id);
-        }
-        if (accepted)
-            persist_grant(batch.plugin_key, batch.category, batch.by_event, batch.keys);
-        return accepted;
-    };
-
     if (wxIsMainThread())
-        return present();
+        return prompt_for_targets(category, plugin_name, event_name, shown);
 
-    // The probing loop keeps running on this thread and folds later paths into the same batch.
-    // Wait for that burst to finish before the dialog reads the list, so one answer covers it.
-    std::thread([present]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        if (wxTheApp == nullptr)
+    GUI::wxGetApp().CallAfter([category, plugin_key, plugin_name, event_name, by_event, keys, shown]() {
+        if (wxTheApp == nullptr || GUI::wxGetApp().is_closing())
             return;
-        GUI::wxGetApp().CallAfter([present]() { present(); });
-    }).detach();
+        if (prompt_for_targets(category, plugin_name, event_name, shown))
+            persist_grant(plugin_key, category, by_event, keys);
+    });
     return false;
 }
 
