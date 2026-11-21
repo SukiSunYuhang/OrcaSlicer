@@ -5080,7 +5080,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         for (size_t i = 0; i < title_offsets.size(); i++) {
             if (title_offsets[i].first == _u8L("Display")) {
                 ImGui::SameLine(title_offsets[i].second);
-                if (item_count > 0) {
+                if (item_count > 0 && wxGetApp().get_mode() == ConfigOptionMode::comDevelop) {
                     bool all_visible = visible_count == item_count;
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, 0.f));
                     ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, visible_count > 0 && !all_visible);
