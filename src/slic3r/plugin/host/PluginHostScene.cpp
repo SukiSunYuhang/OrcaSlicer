@@ -5,6 +5,8 @@
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/libslic3r.h"
 #include "slic3r/plugin/PluginBindingUtils.hpp"
+#include "slic3r/plugin/PluginHooks.hpp"
+#include "slic3r/plugin/PythonPluginInterface.hpp"
 #include "slic3r/GUI/DeviceManager.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -891,6 +893,23 @@ void register_host_scene(py::module_& host)
     host.def("model", []() { return hold_existing(&current_plater()->model()); },
              "The plater's live model. A slicing hook should use its Print.model() instead.");
     host.def("preset_bundle", []() { return hold_existing(current_preset_bundle()); });
+    host.def("slicing_pipeline_status", [](const PluginCapabilityInterface& caller, const std::string& name) {
+        require_main_thread("slicing_pipeline_status");
+        const auto identity = caller.identity();
+        if (identity.empty())
+            throw py::value_error("slicing_pipeline_status() requires a loaded capability");
+        const auto& bundle = *current_preset_bundle();
+        const auto& config = bundle.prints.get_edited_preset().config;
+        auto status = plugin_hooks::pipeline_capability_status(config, {PluginCapabilityType::SlicingPipeline, name, identity.plugin_key});
+        if (bundle.printers.get_edited_preset().printer_technology() != ptFFF)
+            status.selected = false;
+        py::dict result;
+        result["selected"] = status.selected;
+        result["enabled"]  = status.enabled;
+        result["ready"]    = status.ready();
+        return result;
+    }, py::arg("capability"), py::arg("name"),
+       "Check selection in the current process and enablement of a slicing capability owned by the caller package. UI thread only.");
     host.def("app_info", &app_info, "version, mode and language of the running app. UI thread only.");
     host.def("gl_info", &gl_info, "OpenGL vendor, renderer, version and glsl_version. None before OpenGL has been detected.");
     host.def("selected_printer", &selected_printer,

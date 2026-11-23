@@ -43,6 +43,7 @@ class TreeSupportData;
 class TreeSupport;
 class PresetCollection;
 class PresetBundle;
+struct LifecycleEventContext;
 struct NozzleFilamentRuleMismatch;
 struct ExtrusionLayers;
 
@@ -879,8 +880,11 @@ public:
     ApplyStatus         apply(const Model &model, DynamicPrintConfig config) override;
 
     void                process(long long *time_cost_with_cache = nullptr, bool use_cache = false) override;
+    const std::string&  slicing_job_id() const { return m_slicing_job_id; }
+    int                 slicing_job_plate_index() const { return m_slicing_job_plate_index; }
+    LifecycleEventContext slicing_lifecycle_context(bool reuse_gcode = false) const;
     // Typed plugin checkpoints are independent of native cache-state enums.
-    // With no preset selection, the bridge dispatches enabled pipeline capabilities.
+    // The bridge dispatches only enabled capabilities selected by the process preset.
     void                notify_slicing_pipeline_step(PrintObject* object, SlicingPipelineStep step);
     // Call only on the worker, or after the GUI has stopped its background process.
     void                invalidate_pipeline_cache();
@@ -1064,6 +1068,9 @@ private:
     void                update_slicing_pipeline_plugin_active();
 
     std::atomic<bool>   m_pipeline_plugin_active { false };
+    // Set before running geometry workers and kept through G-code generation.
+    std::string        m_slicing_job_id;
+    int                m_slicing_job_plate_index = -1;
 
     // Islands of objects and their supports extruded at the 1st layer.
     Polygons            first_layer_islands() const;

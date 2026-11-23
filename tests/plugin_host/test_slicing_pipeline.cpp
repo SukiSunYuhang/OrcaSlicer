@@ -194,12 +194,17 @@ TEST_CASE("observer pauses native slicing and edits only the requested layer", "
     REQUIRE(manager.wait_for_plugin_load(descriptor.plugin_key, std::chrono::seconds(30), error));
     auto observer = manager.get_plugin_capability({PluginCapabilityType::SlicingPipeline, capability, descriptor.plugin_key});
     REQUIRE(observer);
+    CHECK(observer->config_ui_available());
 
     Print print;
     Model model;
     DynamicPrintConfig config = Test::default_print_config();
     config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings({capability}));
     config.set_key_value("plugins", new ConfigOptionStrings({descriptor.plugin_key + ";;" + capability}));
+    CapabilityConfigDocument overrides;
+    overrides.upsert({{PluginCapabilityType::SlicingPipeline, capability, descriptor.plugin_key},
+                      descriptor.version, {{"allow_infill_edit", true}}});
+    config.set_key_value("print_plugin_config_overrides", new ConfigOptionString(serialize_plugin_overrides(overrides)));
     Test::init_print({make_cube(20, 20, 4)}, print, model, config);
     {
         PythonGILState gil;
@@ -253,13 +258,19 @@ _test_page = _TestPage()
 _edited = False
 pause = _state["pause"]
 if pause and pause["step"] == "posPrepareInfill":
+    assert pause["edit_target"] == "fill_surfaces", pause
     token = dict(run_id=_state["run_id"], checkpoint=pause["checkpoint"], page_id="native-test")
     key = (pause["checkpoint"], pause["object_id"], 0)
     _test_page.on_message(dict(cmd="stage_chunk", object_id=key[1], layer=0, offset=0, **token))
     reply = _test_replies[-1]
-    assert reply["ok"], reply
-    snapshot = json.loads(base64.b64decode(reply["data"]))
+    assert reply["ok"] and reply["eof"], reply
+    _actual_stage_snapshot = base64.b64decode(reply["data"]).decode("utf-8")
+    snapshot = json.loads(_actual_stage_snapshot)
     assert snapshot["features"]["fill_surfaces"] and snapshot["features"]["outer_wall"], snapshot.keys()
+    assert len(snapshot["object"]["matrix"]) == 4 and all(len(row) == 4 for row in snapshot["object"]["matrix"])
+    assert snapshot["merged_islands"]["count"] > 0
+    assert snapshot["comparison"]["status"] == "ready", snapshot["comparison"]
+    assert int(snapshot["regions"][0]["wall_loops"]) > 0, snapshot["regions"]
     def _width(snapshot):
         xs = [x for row in snapshot["features"]["fill_surfaces"] if row["region"] == 0 for x, _ in row["points"]]
         return max(xs) - min(xs)
@@ -316,6 +327,14 @@ if pause and pause["step"] == "psGCodePostProcess":
     if (failure)
         std::rethrow_exception(failure);
     CHECK(fill_entities(print) > 0);
+
+    PythonGILState gil;
+    REQUIRE(gil);
+    py::dict globals = py::cast(observer).attr("execute").attr("__globals__");
+    const fs::path artifacts(SLICING_DEMO_ARTIFACT_DIR);
+    fs::create_directories(artifacts);
+    std::ofstream((artifacts / "observer-posPrepareInfill-layer-0.json").string())
+        << globals["_actual_stage_snapshot"].cast<std::string>() << '\n';
 }
 
 TEST_CASE("real slicing and export dispatch all thirteen Python hooks", "[SlicingPipeline]")
@@ -382,7 +401,35 @@ TEST_CASE("plugin settings changes rebuild clean infill even when cache is reque
     CHECK(std::count_if(events.begin(), events.end(), [](const auto& event) { return event.at("stage") == "posPrepareInfill"; }) == 1);
 }
 
-TEST_CASE("disabling a slicing plugin restores native infill", "[SlicingPipeline]")
+TEST_CASE("pipeline hooks use the process overrides in their slicing config", "[SlicingPipeline]")
+{
+    auto& probe = runtime();
+    probe.reset({{"clear_fill", false}, {"fail_at", "psGCodePostProcess"}});
+    auto config = probe.config();
+    CapabilityConfigDocument overrides;
+    overrides.upsert({{PluginCapabilityType::SlicingPipeline, "slicing-hook-probe", probe.descriptor.plugin_key},
+                      "0.0.9", {{"clear_fill", true}}});
+    config.set_key_value("print_plugin_config_overrides", new ConfigOptionString(serialize_plugin_overrides(overrides)));
+
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8, 8, 4)}, print, model, config);
+    print.process();
+    CHECK(fill_entities(print) == 0);
+
+    const auto original = probe.trace.parent_path() / "preset-override.gcode";
+    std::ofstream(original.string()) << "G1 X10 Y10\n";
+    auto source = original.string();
+    auto name   = original.filename().string();
+    CHECK(run_post_process_scripts(source, true, "File", name, print.full_print_config()));
+    const auto events = probe.events();
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.front().at("config_version") == "0.0.9");
+    CHECK(events.back().at("stage") == "psGCodePostProcess");
+    CHECK(events.back().at("config_version") == "0.0.9");
+}
+
+TEST_CASE("changing the process selection invalidates plugin geometry before export", "[SlicingPipeline]")
 {
     auto& probe = runtime();
     probe.reset({{"clear_fill", true}});
@@ -392,15 +439,37 @@ TEST_CASE("disabling a slicing plugin restores native infill", "[SlicingPipeline
     Test::init_print({make_cube(8, 8, 4)}, print, model, config);
     print.process();
     REQUIRE(fill_entities(print) == 0);
+    REQUIRE(print.objects().front()->is_step_done(posSlice));
 
     probe.reset(nlohmann::json::object());
-    config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings());
-    PluginManager::instance().set_capability_enabled({PluginCapabilityType::SlicingPipeline, "slicing-hook-probe",
-                                                      probe.descriptor.plugin_key},
-                                                     false);
+    SECTION("clear the picker") { config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings()); }
+    SECTION("change the owner")
+    {
+        config.set_key_value("plugins", new ConfigOptionStrings({"different-owner;;slicing-hook-probe"}));
+    }
     print.apply(model, config);
+    CHECK_FALSE(print.objects().front()->is_step_done(posSlice));
     print.process(nullptr, true);
     CHECK(fill_entities(print) > 0);
+    CHECK(probe.events().empty());
+}
+
+TEST_CASE("manifest changes preserve geometry when no pipeline is selected", "[SlicingPipeline]")
+{
+    auto& probe = runtime();
+    probe.reset(nlohmann::json::object());
+    auto config = probe.config();
+    config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings());
+
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8, 8, 4)}, print, model, config);
+    print.process();
+    REQUIRE(print.objects().front()->is_step_done(posSlice));
+
+    config.set_key_value("plugins", new ConfigOptionStrings({"other-package;;other-capability"}));
+    print.apply(model, config);
+    CHECK(print.objects().front()->is_step_done(posSlice));
     CHECK(probe.events().empty());
 }
 
@@ -429,24 +498,34 @@ TEST_CASE("unselected and disabled capabilities leave native slicing intact", "[
     auto& probe = runtime();
     probe.reset({{"clear_fill", true}});
     auto config = probe.config();
-    SECTION("no enabled fallback")
+    const PluginCapabilityId id{PluginCapabilityType::SlicingPipeline, "slicing-hook-probe", probe.descriptor.plugin_key};
+    SECTION("enabled capability is not selected")
     {
         config.set_key_value("slicing_pipeline_plugin", new ConfigOptionStrings());
-        PluginManager::instance().set_capability_enabled({PluginCapabilityType::SlicingPipeline, "slicing-hook-probe",
-                                                          probe.descriptor.plugin_key},
-                                                         false);
+        const auto status = plugin_hooks::pipeline_capability_status(config, id);
+        CHECK_FALSE(status.selected);
+        CHECK(status.enabled);
     }
-    SECTION("capability disabled")
+    SECTION("selected capability is disabled")
     {
-        PluginManager::instance().set_capability_enabled({PluginCapabilityType::SlicingPipeline, "slicing-hook-probe",
-                                                          probe.descriptor.plugin_key},
-                                                         false);
+        PluginManager::instance().set_capability_enabled(id, false);
+        const auto status = plugin_hooks::pipeline_capability_status(config, id);
+        CHECK(status.selected);
+        CHECK_FALSE(status.enabled);
     }
+    CHECK_FALSE(plugin_hooks::pipeline_capability_status(config, id).ready());
     Print print;
     Model model;
     Test::init_print({make_cube(8, 8, 4)}, print, model, config);
     print.process();
     CHECK(fill_entities(print) > 0);
+
+    const auto original = probe.trace.parent_path() / "inactive-pipeline.gcode";
+    std::ofstream(original.string()) << "G1 X10 Y10\n";
+    auto source = original.string();
+    auto name   = original.filename().string();
+    CHECK_FALSE(run_post_process_scripts(source, true, "File", name, print.full_print_config()));
+    CHECK(source == original.string());
     CHECK(probe.events().empty());
 }
 
@@ -552,6 +631,24 @@ TEST_CASE("an empty pipeline list does not run enabled capabilities", "[SlicingP
     CHECK(probe.events().empty());
 }
 
+TEST_CASE("an explicitly selected pipeline capability can recover a missing manifest reference", "[SlicingPipeline]")
+{
+    auto& probe = runtime();
+    probe.reset({{"clear_fill", true}});
+    auto config = probe.config();
+    config.set_key_value("plugins", new ConfigOptionStrings());
+
+    const PluginCapabilityId id{PluginCapabilityType::SlicingPipeline, "slicing-hook-probe", probe.descriptor.plugin_key};
+    CHECK(plugin_hooks::pipeline_capability_status(config, id).ready());
+    CHECK(slicing_pipeline_hook_active(config));
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8, 8, 4)}, print, model, config);
+    print.process();
+    CHECK(fill_entities(print) == 0);
+    CHECK(probe.events().size() == 12);
+}
+
 TEST_CASE("preview capture skips classic scripts and leaves native G-code unchanged", "[SlicingPipeline]")
 {
     auto& probe = runtime();
@@ -614,6 +711,125 @@ TEST_CASE("the GUI restart gate remains open after disabling the last pipeline p
     CHECK_FALSE(print.pipeline_reslice_required());
 }
 
+TEST_CASE("posSlice inset reaches walls and support while preserving the first layer brim", "[SlicingPipeline][SliceInset]")
+{
+    auto& probe = runtime();
+    auto  config = probe.config();
+    bool support_enabled = true;
+    SECTION("Support paths follow the inset") {}
+    SECTION("Object brim stays unchanged with the same first layer") { support_enabled = false; }
+    config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+    config.set_key_value("brim_width", new ConfigOptionFloat(3.));
+    config.set_key_value("elefant_foot_compensation", new ConfigOptionFloat(0.1));
+    config.set_key_value("elefant_foot_compensation_layers", new ConfigOptionInt(2));
+    config.set_key_value("enable_support", new ConfigOptionBool(support_enabled));
+    config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(stNormalAuto));
+    config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsSnug));
+    config.set_key_value("support_expansion", new ConfigOptionFloat(0.));
+    config.set_key_value("support_critical_regions_only", new ConfigOptionBool(false));
+    config.set_key_value("bridge_no_support", new ConfigOptionBool(false));
+    config.set_key_value("support_top_z_distance", new ConfigOptionFloat(0.));
+
+    // One part with a cantilever so the change to its overhang reaches the support paths.
+    TriangleMesh mesh = make_cube(4., 10., 6.);
+    TriangleMesh deck = make_cube(14., 10., 2.);
+    deck.translate(0.f, 0.f, 6.f);
+    mesh.merge(deck);
+
+    probe.reset(nlohmann::json::object());
+    Print baseline;
+    Model baseline_model;
+    Test::init_print({mesh}, baseline, baseline_model, config);
+    baseline.process();
+
+    probe.reset({{"inset_deck", true}});
+    Print modified;
+    Model modified_model;
+    Test::init_print({mesh}, modified, modified_model, config);
+    modified.process();
+
+    const auto records = probe.events();
+    const auto slice = std::find_if(records.begin(), records.end(), [](const auto& record) { return record.at("stage") == "posSlice"; });
+    const auto walls = std::find_if(records.begin(), records.end(), [](const auto& record) {
+        return record.at("stage") == "posPerimeters";
+    });
+    REQUIRE(slice != records.end());
+    REQUIRE(walls != records.end());
+    CHECK(slice->at("first_layer_blocked") == true);
+    CHECK(slice->at("first_layer_rejected") == true);
+    CHECK(slice->at("compensated_layer_blocked") == true);
+    CHECK(slice->at("vanished_surface_rejected") == true);
+    CHECK(walls->at("late_inset_blocked") == true);
+
+    const PrintObject& original_object = *baseline.objects().front();
+    const PrintObject& edited_object = *modified.objects().front();
+    REQUIRE(edited_object.layer_count() == original_object.layer_count());
+    CHECK(edited_object.layers().front()->lslices == original_object.layers().front()->lslices);
+    CHECK(edited_object.layers()[1]->lslices == original_object.layers()[1]->lslices);
+
+    const size_t layer_index = slice->at("edited_layer").get<size_t>();
+    const Layer& original_layer = *original_object.get_layer(layer_index);
+    const Layer& edited_layer = *edited_object.get_layer(layer_index);
+    const ExPolygons& original_raw = original_layer.get_region(0)->raw_slices;
+    const ExPolygons& edited_raw = edited_layer.get_region(0)->raw_slices;
+    REQUIRE(edited_raw.size() == 1);
+    REQUIRE(original_raw.size() == 1);
+    CHECK(get_extents(original_raw).size().y() - get_extents(edited_raw).size().y() == scale_(4.0));
+    CHECK(edited_layer.lslices == edited_raw);
+    REQUIRE(edited_layer.lslices_bboxes.size() == 1);
+    CHECK(get_extents(edited_raw).min == edited_layer.lslices_bboxes.front().min);
+    CHECK(get_extents(edited_raw).max == edited_layer.lslices_bboxes.front().max);
+
+    Polylines original_walls, edited_walls;
+    original_layer.get_region(0)->perimeters.collect_polylines(original_walls);
+    edited_layer.get_region(0)->perimeters.collect_polylines(edited_walls);
+    REQUIRE_FALSE(edited_walls.empty());
+    CHECK(get_extents(original_walls).size().y() - get_extents(edited_walls).size().y() > scale_(3.8));
+
+    if (support_enabled) {
+        Polylines original_support, edited_support;
+        for (const SupportLayer* layer : original_object.support_layers())
+            layer->support_fills.collect_polylines(original_support);
+        for (const SupportLayer* layer : edited_object.support_layers())
+            layer->support_fills.collect_polylines(edited_support);
+        REQUIRE_FALSE(original_support.empty());
+        REQUIRE_FALSE(edited_support.empty());
+        CHECK(get_extents(original_support).size().y() - get_extents(edited_support).size().y() > scale_(3.8));
+        CHECK(total_length(edited_support) < total_length(original_support));
+    }
+
+    REQUIRE(baseline.get_brimMap().size() == 1);
+    REQUIRE(modified.get_brimMap().size() == 1);
+    Polylines original_brim, edited_brim;
+    baseline.get_brimMap().begin()->second.collect_polylines(original_brim);
+    modified.get_brimMap().begin()->second.collect_polylines(edited_brim);
+    REQUIRE_FALSE(original_brim.empty());
+    REQUIRE_FALSE(edited_brim.empty());
+    if (!support_enabled)
+        CHECK(edited_brim == original_brim);
+}
+
+TEST_CASE("posSlice inset is unavailable for multiple model volumes", "[SlicingPipeline][SliceInset]")
+{
+    auto& probe = runtime();
+    probe.reset({{"check_multipart", true}});
+    const auto config = probe.config();
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8., 8., 4.)}, print, model, config);
+    TriangleMesh second_part = make_cube(6., 6., 4.);
+    second_part.translate(10.f, 0.f, 0.f);
+    model.objects.front()->add_volume(std::move(second_part));
+    print.apply(model, config);
+    print.process();
+
+    const auto records = probe.events();
+    const auto slice = std::find_if(records.begin(), records.end(), [](const auto& record) { return record.at("stage") == "posSlice"; });
+    REQUIRE(slice != records.end());
+    CHECK(slice->at("multipart_blocked") == true);
+    CHECK(slice->at("multipart_rejected") == true);
+}
+
 TEST_CASE("unrelated package loading does not block pipeline selection or slicing", "[SlicingPipeline][PipelineLoadIsolation]")
 {
     auto& probe = runtime();
@@ -659,6 +875,8 @@ TEST_CASE("a same-name capability from a different owner is not selected", "[Sli
     probe.reset(nlohmann::json::object());
     auto config = probe.config();
     config.set_key_value("plugins", new ConfigOptionStrings({"different-owner;;slicing-hook-probe"}));
+    const PluginCapabilityId id{PluginCapabilityType::SlicingPipeline, "slicing-hook-probe", probe.descriptor.plugin_key};
+    CHECK_FALSE(plugin_hooks::pipeline_capability_status(config, id).selected);
     CHECK_FALSE(slicing_pipeline_hook_active(config, false));
     CHECK_FALSE(slicing_pipeline_hook_active(config, true));
     Print print;
@@ -667,4 +885,72 @@ TEST_CASE("a same-name capability from a different owner is not selected", "[Sli
     print.process();
     CHECK(fill_entities(print) > 0);
     CHECK(probe.events().empty());
+}
+
+TEST_CASE("native slicing, G-code generation and Preview expose one job identity", "[SlicingPipeline][PipelineLifecycle]")
+{
+    auto& probe = runtime();
+    probe.reset(nlohmann::json::object());
+    const auto trace = probe.trace.parent_path() / "lifecycle.jsonl";
+    fs::remove(trace);
+
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8, 8, 4)}, print, model, probe.config());
+    print.set_plate_index(2);
+    print.process();
+    print.set_plate_index(3);
+
+    GCodeProcessorResult result;
+    const auto path = print.export_gcode((probe.trace.parent_path() / "lifecycle.gcode").string(), &result);
+    std::string preview_path = path;
+    std::string output_name = path;
+    REQUIRE(run_post_process_scripts(preview_path, true, "Preview", output_name, print.full_print_config(),
+                                     false, true, &print));
+    fs::remove(preview_path);
+
+    const std::vector<std::string> events{"SliceStarted", "SliceGeometryFinished", "GCodeExportStarted", "GCodeExportFinished"};
+    std::ifstream input(trace.string());
+    std::string   job_id;
+    std::string   line;
+    for (const auto& expected_event : events) {
+        REQUIRE(std::getline(input, line));
+        const auto event = nlohmann::json::parse(line);
+        if (expected_event == "SliceStarted")
+            job_id = event.at("job_id").get<std::string>();
+        REQUIRE_FALSE(job_id.empty());
+        CHECK(event.at("event") == expected_event);
+        CHECK(event.at("job_id") == job_id);
+        CHECK(event.at("plate_index") == 2);
+        CHECK(event.at("source") == "Slicing");
+    }
+    const auto checkpoints = probe.events();
+    REQUIRE(checkpoints.size() == 13);
+    REQUIRE(checkpoints.back().at("host") == "Preview");
+    for (const auto& checkpoint : checkpoints) {
+        CHECK(checkpoint.at("job_id") == job_id);
+        CHECK(checkpoint.at("plate_index") == 2);
+    }
+    input.close();
+
+    fs::remove(trace);
+    print.export_gcode_from_previous_file(path, &result);
+    input.open(trace.string());
+    for (const auto* expected_event : {"GCodeExportStarted", "GCodeExportFinished"}) {
+        REQUIRE(std::getline(input, line));
+        const auto event = nlohmann::json::parse(line);
+        CHECK(event.at("event") == expected_event);
+        CHECK(event.at("job_id") == "");
+        CHECK(event.at("plate_index") == 3);
+        CHECK(event.at("source") == "CachedGCode");
+    }
+
+    std::string export_path = path;
+    REQUIRE(run_post_process_scripts(export_path, true, "File", output_name, print.full_print_config(),
+                                     false, true, &print));
+    fs::remove(export_path);
+    const auto post_process = probe.events().back();
+    CHECK(post_process.at("host") == "File");
+    CHECK(post_process.at("job_id") == "");
+    CHECK(post_process.at("plate_index") == -1);
 }

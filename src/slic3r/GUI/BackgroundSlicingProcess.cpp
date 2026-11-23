@@ -192,12 +192,12 @@ std::string BackgroundSlicingProcess::output_filepath_for_project(const boost::f
 
 // This function may one day be merged into the Print, but historically the print was separated
 // from the G-code generator.
-void BackgroundSlicingProcess::process_fff()
+void BackgroundSlicingProcess::process_fff(bool reuse_gcode)
 {
     assert(m_print == m_fff_print);
     m_fff_print->is_BBL_printer() = wxGetApp().preset_bundle->is_bbl_vendor();
 	//BBS: add the logic to process from an existed gcode file
-	if (m_print->finished()) {
+	if (reuse_gcode) {
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: skip slicing, to process previous gcode file")%__LINE__;
 		m_fff_print->set_status(80, _utf8(L("Processing G-code from Previous file...")));
 		wxCommandEvent evt(m_event_slicing_completed_id);
@@ -337,12 +337,30 @@ void BackgroundSlicingProcess::thread_proc()
 		//BBS: internal cancel
 		m_internal_cancelled = false;
 		lck.unlock();
+		const bool is_fff = m_print == m_fff_print;
+		const bool reuse_gcode = is_fff && m_fff_print->finished();
+		const bool export_existing = reuse_gcode && (!m_export_path.empty() || !m_upload_job.empty());
+		const std::string prior_job_id = is_fff ? m_fff_print->slicing_job_id() : std::string{};
 		std::exception_ptr exception;
 #ifdef _WIN32
-		this->call_process_seh_throw(exception);
+		this->call_process_seh_throw(exception, reuse_gcode);
 #else
-		this->call_process(exception);
+		this->call_process(exception, reuse_gcode);
 #endif
+		// Keep the worker's identity in the queued event. The GUI can switch plates before receiving it.
+		LifecycleEventContext lifecycle;
+		if (is_fff) {
+			lifecycle = m_fff_print->slicing_lifecycle_context(reuse_gcode);
+			// An error while preparing the selected plugins can precede SliceStarted.
+			if (lifecycle.job_id == prior_job_id) {
+				lifecycle.job_id.clear();
+				lifecycle.index = m_fff_print->get_plate_index();
+			}
+			if (export_existing)
+				lifecycle.source = "Export";
+		} else {
+			lifecycle.source = "SLA";
+		}
 		m_print->finalize();
 		lck.lock();
 		m_state = m_print->canceled() ? STATE_CANCELED : STATE_FINISHED;
@@ -352,7 +370,8 @@ void BackgroundSlicingProcess::thread_proc()
 			// Don't post the canceled event, if canceled from Print::apply().
 			SlicingProcessCompletedEvent evt(m_event_finished_id, 0,
 				(m_state == STATE_CANCELED) ? SlicingProcessCompletedEvent::Cancelled :
-				exception ? SlicingProcessCompletedEvent::Error : SlicingProcessCompletedEvent::Finished, exception);
+				exception ? SlicingProcessCompletedEvent::Error : SlicingProcessCompletedEvent::Finished,
+				exception, std::move(lifecycle));
 			BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": send SlicingProcessCompletedEvent to main, status %1%")%evt.status();
 			wxQueueEvent(GUI::wxGetApp().mainframe->m_plater, evt.Clone());
 		}
@@ -415,19 +434,19 @@ static void rethrow_seh_exception(unsigned long win32_seh_catched)
 }
 
 // Wrapper for Win32 structured exceptions. Win32 structured exception blocks and C++ exception blocks cannot be mixed in the same function.
-unsigned long BackgroundSlicingProcess::call_process_seh(std::exception_ptr &ex) throw()
+unsigned long BackgroundSlicingProcess::call_process_seh(std::exception_ptr &ex, bool reuse_gcode) throw()
 {
 	unsigned long win32_seh_catched = 0;
 	__try {
-		this->call_process(ex);
+		this->call_process(ex, reuse_gcode);
 	} __except (is_win32_seh_harware_exception(GetExceptionCode())) {
 		win32_seh_catched = GetExceptionCode();
 	}
 	return win32_seh_catched;
 }
-void BackgroundSlicingProcess::call_process_seh_throw(std::exception_ptr &ex) throw()
+void BackgroundSlicingProcess::call_process_seh_throw(std::exception_ptr &ex, bool reuse_gcode) throw()
 {
-	unsigned long win32_seh_catched = this->call_process_seh(ex);
+	unsigned long win32_seh_catched = this->call_process_seh(ex, reuse_gcode);
 	if (win32_seh_catched) {
 		// Rethrow SEH exception as Slicer::HardCrash.
 		try {
@@ -439,12 +458,12 @@ void BackgroundSlicingProcess::call_process_seh_throw(std::exception_ptr &ex) th
 }
 #endif // _WIN32
 
-void BackgroundSlicingProcess::call_process(std::exception_ptr &ex) throw()
+void BackgroundSlicingProcess::call_process(std::exception_ptr &ex, bool reuse_gcode) throw()
 {
 	try {
 		assert(m_print != nullptr);
 		switch (m_print->technology()) {
-		case ptFFF: this->process_fff(); break;
+		case ptFFF: this->process_fff(reuse_gcode); break;
 		case ptSLA: this->process_sla(); break;
 		default: m_print->process(); break;
 		}

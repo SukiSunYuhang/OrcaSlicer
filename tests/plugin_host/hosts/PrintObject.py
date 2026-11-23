@@ -14,6 +14,7 @@ assert box == (-10000000, -10000000, 10000000, 10000000)
 assert fixture_print_object.object_skirt().size() == 0
 trafo = fixture_print_object.trafo()
 assert len(trafo) == 4 and len(trafo[0]) == 4
+assert fixture_print_object.trafo_values() == trafo.tolist()
 keys = fixture_print_object.config_keys()
 assert len(keys) > 0
 assert fixture_print_object.config_value(keys[0]) is not None

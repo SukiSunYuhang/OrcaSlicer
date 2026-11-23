@@ -329,6 +329,25 @@ static t_config_option_keys full_print_config_diffs(const DynamicPrintConfig &cu
     return full_config_diff;
 }
 
+static t_config_option_keys slicing_pipeline_config_diffs(const DynamicPrintConfig& current_config, const DynamicPrintConfig& new_config)
+{
+    const auto has_pipeline_selection = [](const DynamicPrintConfig& config) {
+        const auto* names = config.option<ConfigOptionStrings>("slicing_pipeline_plugin");
+        return names && std::any_of(names->values.begin(), names->values.end(), [](const std::string& name) { return !name.empty(); });
+    };
+    if (!has_pipeline_selection(current_config) && !has_pipeline_selection(new_config))
+        return {};
+
+    t_config_option_keys keys;
+    for (const char* key : {"slicing_pipeline_plugin", "plugins", "print_plugin_config_overrides"}) {
+        const auto* current = current_config.option(key);
+        const auto* next    = new_config.option(key);
+        if ((current || next) && !config_options_equal(current, next))
+            keys.emplace_back(key);
+    }
+    return keys;
+}
+
 // Repository for solving partial overlaps of ModelObject::layer_config_ranges.
 // Here the const DynamicPrintConfig* point to the config in ModelObject::layer_config_ranges.
 class LayerRanges
@@ -1335,6 +1354,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     //BBS: add plate index
     t_config_option_keys print_diff       = print_config_diffs(m_config, new_full_config, filament_overrides, this->m_plate_index);
     t_config_option_keys full_config_diff = full_print_config_diffs(m_full_print_config, new_full_config, this->m_plate_index);
+    const auto pipeline_config_diff       = slicing_pipeline_config_diffs(m_full_print_config, new_full_config);
     // Collect changes to object and region configs.
     t_config_option_keys object_diff      = m_default_object_config.diff(new_full_config);
     t_config_option_keys region_diff      = m_default_region_config.diff(new_full_config);
@@ -1355,12 +1375,16 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     // The following call may stop the background processing.
     if (! print_diff.empty())
         update_apply_status(this->invalidate_state_by_config_options(new_full_config, print_diff));
+    // These keys exist only in the full config. A pipeline plugin can edit contours, so
+    // invalidate geometry and stop its worker before replacing the config for the next run.
+    if (!pipeline_config_diff.empty())
+        update_apply_status(this->invalidate_state_by_config_options(new_full_config, pipeline_config_diff));
 
     // Apply variables to placeholder parser. The placeholder parser is used by G-code export,
     // which should be stopped if print_diff is not empty.
     size_t num_extruders  = m_config.filament_diameter.size();
     bool   num_extruders_changed  = false;
-    if (! full_config_diff.empty()) {
+    if (!full_config_diff.empty() || !pipeline_config_diff.empty()) {
         //BBS: add more logs
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: found full_config_diff changed.")%__LINE__;
         update_apply_status(this->invalidate_step(psGCodeExport));

@@ -45,6 +45,8 @@ constexpr const char* KEY_TYPE       = "capability_type";
 constexpr const char* KEY_VERSION    = "plugin_version";
 constexpr const char* KEY_CAP_CONFIG = "cap_config";
 
+thread_local const DynamicPrintConfig* slicing_pipeline_config = nullptr;
+
 std::string string_field(const nlohmann::json& entry, const char* key)
 {
     const auto it = entry.find(key);
@@ -490,6 +492,14 @@ EffectiveCapabilityConfig active_capability_config(const PluginCapabilityId& id)
 
     CapabilityConfigDocument overrides;
 
+    if (id.type == PluginCapabilityType::SlicingPipeline && slicing_pipeline_config) {
+        const auto* stored = slicing_pipeline_config->option<ConfigOptionString>(Preset::plugin_overrides_key(Preset::TYPE_PRINT));
+        std::string error;
+        if (stored && !parse_plugin_overrides(stored->value, overrides, error))
+            BOOST_LOG_TRIVIAL(error) << "Slicing pipeline: " << error;
+        return service.get_effective_config(overrides, id);
+    }
+
     const PresetBundle* bundle = active_preset_bundle();
     const Preset* preset       = nullptr;
 
@@ -526,10 +536,16 @@ EffectiveCapabilityConfig active_capability_config(const PluginCapabilityId& id)
     return service.get_effective_config(overrides, id);
 }
 
+ScopedSlicingPipelineConfig::ScopedSlicingPipelineConfig(const DynamicPrintConfig& config)
+    : m_previous(std::exchange(slicing_pipeline_config, &config))
+{}
+
+ScopedSlicingPipelineConfig::~ScopedSlicingPipelineConfig() { slicing_pipeline_config = m_previous; }
+
 nlohmann::json capability_get_config(const PluginCapabilityInterface& capability)
 {
-    // Shares its resolution with the dialogs, so a capability reads back exactly the config its UI
-    // showed as effective. Stored in neither layer: an empty object, indexable unconditionally.
+    // A slicing callback uses its task config. Other callers see the edited preset and global base,
+    // as shown in the config dialogs. With neither layer, the result is an empty object.
     return active_capability_config(capability_identity(capability, "get_config")).config;
 }
 

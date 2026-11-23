@@ -15589,14 +15589,14 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": ignore this event %1%") % evt.status();
         return;
     }
+    const auto [error_message, error_object_ids] =
+        evt.error() ? evt.format_error_message() : std::pair<std::string, std::vector<size_t>>{};
     {
-        LifecycleEventContext ctx;
-        if (const Print* print = dynamic_cast<const Print*>(this->background_process.current_print())) {
-            ctx.id = std::to_string(print->model().id().id);
-            ctx.name = print->get_model_name();
-        }
+        auto ctx = evt.lifecycle_context();
+        if (ctx.source.empty())
+            ctx.source = "Synthetic";
         ctx.code = evt.cancelled() ? LifecycleEvtCode::Warn : (evt.error() ? LifecycleEvtCode::Error : LifecycleEvtCode::Ok);
-        ctx.msg = evt.cancelled() ? "cancelled" : std::string();
+        ctx.msg = evt.cancelled() ? "cancelled" : error_message;
         fire_lifecycle_event(LifecycleEvent::SlicingJobComplete, ctx);
     }
     //BBS: add project slice logic
@@ -15659,24 +15659,23 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
     // This bool stops showing export finished notification even when process_completed_with_error is false
     bool has_error = false;
     if (evt.error()) {
-        auto message = evt.format_error_message();
         if (evt.critical_error()) {
             if (q->m_tracking_popup_menu) {
                 // We don't want to pop-up a message box when tracking a pop-up menu.
                 // We postpone the error message instead.
-                q->m_tracking_popup_menu_error_message = message.first;
+                q->m_tracking_popup_menu_error_message = error_message;
             } else {
-                show_error(q, message.first, message.second.size() != 0 && message.second[0] != 0);
+                show_error(q, error_message, !error_object_ids.empty() && error_object_ids.front() != 0);
                 notification_manager->set_slicing_progress_hidden();
             }
         } else {
             std::vector<const ModelObject *> ptrs;
-            for (auto oid : message.second)
+            for (auto oid : error_object_ids)
             {
                 const PrintObject *print_object = this->background_process.m_fff_print->get_object(ObjectID(oid));
                 if (print_object) { ptrs.push_back(print_object->model_object()); }
             }
-            notification_manager->push_slicing_error_notification(message.first, ptrs);
+            notification_manager->push_slicing_error_notification(error_message, ptrs);
         }
         if (evt.invalidate_plater())
         {
@@ -15690,7 +15689,7 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
         }
         has_error = true;
         is_finished = true;
-        SNAP_LOG_BATCH(Error, "slice failed", {"eventName","slice_failed"}, {"reason", evt.format_error_message().first});
+        SNAP_LOG_BATCH(Error, "slice failed", {"eventName","slice_failed"}, {"reason", error_message});
     }
     if (evt.cancelled()) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", cancel event, status: %1%") % evt.status();

@@ -1,14 +1,24 @@
 #pragma once
 
-// The plugin layer's installers for the hooks libslic3r exposes. libslic3r
-// stays free of any plugin/Python dependency: it exposes static setter seams
-// (ConfigBase::set_resolve_capability_fn, Print::set_slicing_pipeline_hook_fn,
-// ...) and this unit injects the dispatchers -- one file-local installer per
-// hook, aggregated by install(). Capabilities dispatched from the GUI layer
-// (e.g. PostProcessor.cpp) call execute_capabilities_from_refs at their own
-// call site and need no hook here.
+// Install the Python plugin dispatchers on libslic3r's hooks. Geometry and G-code
+// post-processing share the same selection and enablement checks.
 
-namespace Slic3r::plugin_hooks {
+namespace Slic3r {
+
+class DynamicPrintConfig;
+struct PluginCapabilityId;
+
+namespace plugin_hooks {
+
+struct PipelineCapabilityStatus
+{
+    bool selected{false};
+    bool enabled{false};
+    bool ready() const { return selected && enabled; }
+};
+
+// A read-only preflight using the same owner resolution as the slicing dispatcher.
+PipelineCapabilityStatus pipeline_capability_status(const DynamicPrintConfig& config, const PluginCapabilityId& id);
 
 // Install every hook. Called once from PluginManager::initialize().
 void install();
@@ -19,4 +29,5 @@ void install();
 // requirements.
 void uninstall();
 
-} // namespace Slic3r::plugin_hooks
+} // namespace plugin_hooks
+} // namespace Slic3r

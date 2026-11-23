@@ -1,5 +1,6 @@
 #include "PluginHooks.hpp"
 
+#include "PluginConfig.hpp"
 #include "PluginManager.hpp"
 #include "PythonInterpreter.hpp"
 #include "PythonPluginInterface.hpp"
@@ -8,7 +9,8 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Exception.hpp"
 #include "libslic3r/LifecycleEvents.hpp"
-#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintBase.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/SlicingPipeline.hpp"
 #include "libslic3r/libslic3r.h"
 #include "slic3r/GUI/I18N.hpp"
@@ -20,6 +22,7 @@
 #include <chrono>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -53,44 +56,53 @@ void install_lifecycle_event_hook()
 struct PipelineCapabilities
 {
     std::vector<std::shared_ptr<SlicingPipelinePluginCapability>> loaded;
-    bool                                                          pending{false};
+    bool                                                         pending{false};
 };
+
+std::optional<PluginCapabilityId> resolve_pipeline_id(const ConfigOptionStrings* refs, const std::string& name)
+{
+    if (refs) {
+        for (const auto& entry : refs->values) {
+            const auto ref = parse_capability_ref(entry);
+            if (ref && ref->capability_name == name)
+                return PluginCapabilityId{PluginCapabilityType::SlicingPipeline, name, ref->uuid.empty() ? ref->name : ref->uuid};
+        }
+    }
+
+    // A preset saved before the plugin loaded can name the capability without a manifest entry.
+    // The registry guarantees that names are unique per type across loaded packages.
+    if (const auto cap = PluginManager::instance().get_plugin_capability(name, PluginCapabilityType::SlicingPipeline, false))
+        return cap->identity();
+    return std::nullopt;
+}
 
 PipelineCapabilities resolve_pipeline_capabilities(const DynamicPrintConfig& config, bool wait_for_loads)
 {
     PluginManager&       manager = PluginManager::instance();
     PipelineCapabilities result;
     const auto*          names = config.option<ConfigOptionStrings>("slicing_pipeline_plugin");
-    if (names && std::any_of(names->values.begin(), names->values.end(), [](const std::string& n) { return !n.empty(); })) {
-        const auto* refs = config.option<ConfigOptionStrings>("plugins");
-        if (!refs)
-            return result;
-        for (const auto& name : names->values) {
-            if (name.empty())
-                continue;
-            for (const auto& value : refs->values) {
-                auto ref = parse_capability_ref(value);
-                if (!ref || ref->capability_name != name)
-                    continue;
-                const std::string owner = ref->uuid.empty() ? ref->name : ref->uuid;
-                if (manager.is_plugin_load_in_progress(owner)) {
-                    if (!wait_for_loads) {
-                        result.pending = true;
-                    } else {
-                        std::string error;
-                        if (!manager.wait_for_plugin_load(owner, std::chrono::seconds(30), error))
-                            throw SlicingError("Failed waiting for slicing pipeline plugin '" + owner + "': " + error);
-                    }
-                }
-                if (auto cap = std::dynamic_pointer_cast<SlicingPipelinePluginCapability>(
-                        manager.get_plugin_capability({PluginCapabilityType::SlicingPipeline, name, owner}, true)))
-                    result.loaded.push_back(std::move(cap));
-                break;
+    if (!names)
+        return result;
+
+    const auto* refs = config.option<ConfigOptionStrings>("plugins");
+    for (const auto& name : names->values) {
+        if (name.empty())
+            continue;
+        const auto id = resolve_pipeline_id(refs, name);
+        if (!id)
+            continue;
+        if (manager.is_plugin_load_in_progress(id->plugin_key)) {
+            if (!wait_for_loads) {
+                result.pending = true;
+            } else {
+                std::string error;
+                if (!manager.wait_for_plugin_load(id->plugin_key, std::chrono::seconds(30), error))
+                    throw SlicingError("Failed waiting for slicing pipeline plugin '" + id->plugin_key + "': " + error);
             }
         }
+        if (auto cap = std::dynamic_pointer_cast<SlicingPipelinePluginCapability>(manager.get_plugin_capability(*id, true)))
+            result.loaded.push_back(std::move(cap));
     }
-    // An empty slicing_pipeline_plugin list selects nothing. Enabled capabilities stay idle
-    // until the process preset names them.
     return result;
 }
 
@@ -107,10 +119,13 @@ void execute_pipeline(SlicingPipelineHookContext& ctx, const std::shared_ptr<Sli
         PythonGILState gil;
         if (!gil)
             throw std::runtime_error("Python interpreter is shutting down");
+        if (!cap->is_enabled())
+            return;
         if (ctx.cancelled())
             throw CanceledException();
         ctx.orca_version = SLIC3R_VERSION;
-        result           = cap->execute(ctx);
+        const ScopedSlicingPipelineConfig config(*ctx.full_config);
+        result = cap->execute(ctx);
     } catch (const CanceledException&) {
         throw;
     } catch (const std::exception& ex) {
@@ -136,6 +151,19 @@ void install_slicing_pipeline_hook()
 }
 
 } // namespace
+
+PipelineCapabilityStatus pipeline_capability_status(const DynamicPrintConfig& config, const PluginCapabilityId& id)
+{
+    PipelineCapabilityStatus result;
+    if (id.empty() || id.type != PluginCapabilityType::SlicingPipeline)
+        return result;
+
+    const auto* names = config.option<ConfigOptionStrings>("slicing_pipeline_plugin");
+    if (names && std::find(names->values.begin(), names->values.end(), id.name) != names->values.end())
+        result.selected = resolve_pipeline_id(config.option<ConfigOptionStrings>("plugins"), id.name) == id;
+    result.enabled = bool(PluginManager::instance().get_plugin_capability(id, true));
+    return result;
+}
 
 void install()
 {

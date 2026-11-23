@@ -23,6 +23,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -496,7 +497,8 @@ void register_slicing(py::module_& host)
         .def_property_readonly("slices", [](py::object self) {
             LayerRegion& region = self.cast<LayerRegion&>();
             return py::cast(&region.slices, py::return_value_policy::reference_internal, self);
-        }, "Writable slice surfaces. The following perimeter and infill steps read this.")
+        }, "Live slice surfaces. Direct changes do not refresh derived geometry. "
+           "Use Layer.inset_slice_region for supported posSlice edits.")
         .def_property_readonly("fill_surfaces", [](py::object self) {
             LayerRegion& region = self.cast<LayerRegion&>();
             return py::cast(&region.fill_surfaces, py::return_value_policy::reference_internal, self);
@@ -564,6 +566,13 @@ void register_slicing(py::module_& host)
             for (const ExPolygon& island : layer.lslices)
                 layer.lslices_bboxes.emplace_back(get_extents(island));
         }, "Rebuild this layer's islands from its region slices.")
+        .def("slice_inset_unavailable_reason", [](const Layer& layer) -> py::object {
+            if (const char* reason = layer.slice_inset_unavailable_reason())
+                return py::str(reason);
+            return py::none();
+        }, "Return None if this model layer can be inset in the current posSlice callback, or a reason why it cannot.")
+        .def("inset_slice_region", &Layer::inset_slice_region, py::arg("region_index"), py::arg("distance_mm"),
+             "Inset a single-region slice in posSlice and update its raw slices, islands and bounding boxes.")
         .def("overhangs_for_lift", [](const Layer& layer) {
             return layer.loverhangs;
         }, "Copy regions detected for auto-lift.")
@@ -609,6 +618,14 @@ void register_slicing(py::module_& host)
         }, "XY bounding box in scaled coordinates, (min_x, min_y, max_x, max_y).")
         .def("trafo", [](const PrintObject& object) { return mat4_to_numpy(object.trafo()); },
              "Object-to-print 4x4 float64 matrix. Requires numpy.")
+        .def("trafo_values", [](const PrintObject& object) {
+            std::array<std::array<double, 4>, 4> rows;
+            const auto& matrix = object.trafo().matrix();
+            for (size_t row = 0; row < rows.size(); ++row)
+                for (size_t column = 0; column < rows[row].size(); ++column)
+                    rows[row][column] = matrix(row, column);
+            return rows;
+        }, "Object-to-print matrix as four rows of four floats.")
         .def("config_keys", [](const PrintObject& object) { return object.config().keys(); })
         .def("config_value", [](const PrintObject& object, const std::string& key) {
             return config_value_or_none(object.config(), key);

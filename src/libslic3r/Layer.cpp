@@ -7,6 +7,8 @@
 #include "BoundingBox.hpp"
 
 #include <boost/log/trivial.hpp>
+#include <cmath>
+#include <stdexcept>
 
 namespace Slic3r {
 
@@ -48,7 +50,23 @@ SliceMergeKey slice_merge_key(const Surface &surface)
     };
 }
 
+ExPolygons chain_slice_islands(ExPolygons islands)
+{
+    Points ordering_points;
+    ordering_points.reserve(islands.size());
+    for (const ExPolygon &island : islands)
+        ordering_points.push_back(island.contour.first_point());
+
+    ExPolygons ordered;
+    ordered.reserve(islands.size());
+    for (size_t index : chain_points(ordering_points))
+        ordered.emplace_back(std::move(islands[index]));
+    return ordered;
+}
+
 } // namespace
+
+thread_local const PrintObject* Layer::s_slice_inset_object = nullptr;
 
 Layer::~Layer()
 {
@@ -87,22 +105,75 @@ void Layer::make_slices()
             polygons_append(slices_p, to_polygons(layerm->slices.surfaces));
         slices = union_safety_offset_ex(slices_p);
     }
-    
-    this->lslices.clear();
-    this->lslices.reserve(slices.size());
-    
-    // prepare ordering points
-    Points ordering_points;
-    ordering_points.reserve(slices.size());
-    for (const ExPolygon &ex : slices)
-        ordering_points.push_back(ex.contour.first_point());
-    
-    // sort slices
-    std::vector<Points::size_type> order = chain_points(ordering_points);
-    
-    // populate slices vector
-    for (size_t i : order)
-        this->lslices.emplace_back(std::move(slices[i]));
+
+    this->lslices = chain_slice_islands(std::move(slices));
+}
+
+const char* Layer::slice_inset_unavailable_reason() const
+{
+    if (s_slice_inset_object == nullptr || m_object != s_slice_inset_object)
+        return "Slice inset is available only during the object's posSlice callback.";
+
+    const auto &layers = m_object->layers();
+    if (layers.empty() || this->id() < layers.front()->id())
+        return "Slice inset requires a model layer.";
+    const size_t index = this->id() - layers.front()->id();
+    if (index >= layers.size() || layers[index] != this)
+        return "Slice inset requires a model layer.";
+    if (index == 0)
+        return "The first model layer defines the brim footprint.";
+
+    const auto &config = m_object->config();
+    if (!m_object->has_raft() && config.elefant_foot_compensation.value > 0. &&
+        index < size_t(config.elefant_foot_compensation_layers.value))
+        return "This layer retains a separate uncompensated island outline.";
+
+    const ModelObject &model = *m_object->model_object();
+    if (m_regions.size() != 1 || model.volumes.size() != 1 || !model.volumes.front()->is_model_part())
+        return "Slice inset requires one model part and one region.";
+    if (!m_object->local_z_intervals().empty() || model.is_mm_painted() || model.is_fuzzy_skin_painted() ||
+        model.is_fdm_support_painted() || model.is_seam_painted())
+        return "This object has painted features or a Local-Z plan tied to its original geometry.";
+    if (this->slicing_errors || this->empty())
+        return "Slice inset requires a nonempty layer without slicing errors.";
+
+    return nullptr;
+}
+
+void Layer::inset_slice_region(size_t region_index, double distance_mm)
+{
+    if (const char *reason = this->slice_inset_unavailable_reason())
+        throw std::invalid_argument(reason);
+    if (region_index != 0)
+        throw std::invalid_argument("Slice inset requires region index 0.");
+    if (!std::isfinite(distance_mm) || distance_mm < 0.001 || distance_mm > 5.)
+        throw std::invalid_argument("Slice inset distance must be between 0.001 and 5 mm.");
+
+    LayerRegion &region = *m_regions.front();
+    const float delta = -scaled<float>(distance_mm);
+    const float half_wall_width = 0.5f * region.flow(frExternalPerimeter).scaled_width();
+    Surfaces surfaces = region.slices.surfaces;
+    for (Surface &surface : surfaces) {
+        if (!surface.expolygon.is_valid())
+            throw std::invalid_argument("This layer contains an invalid slice surface.");
+        ExPolygons inset = offset_ex(surface.expolygon, delta);
+        if (inset.size() != 1 || !inset.front().is_valid() || offset_ex(inset.front(), -half_wall_width).empty())
+            throw std::invalid_argument("Inset would remove or split a slice surface, or leave it too narrow for a wall.");
+        surface.expolygon = std::move(inset.front());
+    }
+
+    // Support and later reslices use raw_slices. Prepare all copies before publishing the edit.
+    ExPolygons raw_slices = to_expolygons(surfaces);
+    ExPolygons islands = chain_slice_islands(raw_slices);
+    BoundingBoxes boxes;
+    boxes.reserve(islands.size());
+    for (const ExPolygon &island : islands)
+        boxes.emplace_back(get_extents(island));
+
+    region.slices.surfaces.swap(surfaces);
+    region.raw_slices.swap(raw_slices);
+    this->lslices.swap(islands);
+    this->lslices_bboxes.swap(boxes);
 }
 
 static inline bool layer_needs_raw_backup(const Layer *layer)

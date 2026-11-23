@@ -41,6 +41,10 @@ void SlicingPipelinePluginCapability::RegisterBindings(py::module_& module) {
 
     py::class_<SlicingPipelineContext>(slicing, "SlicingPipelineContext")
         .def_readonly("orca_version", &SlicingPipelineContext::orca_version)
+        .def_readonly("job_id", &SlicingPipelineContext::job_id,
+                      "Host slicing job identifier, empty when no native slice is associated.")
+        .def_readonly("plate_index", &SlicingPipelineContext::plate_index,
+                      "Zero-based plate index at slice start, or -1 when no native slice is associated.")
         .def_property_readonly("is_print_step", &SlicingPipelineContext::is_print_step)
         .def_readonly("step", &SlicingPipelineContext::step)
         .def_readonly("gcode_path", &SlicingPipelineContext::gcode_path,

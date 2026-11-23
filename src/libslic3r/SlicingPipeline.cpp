@@ -96,6 +96,13 @@ void fire_slicing_pipeline_hook(SlicingPipelineHookContext context)
 {
     if (!context.full_config || !slicing_pipeline_hook_active(*context.full_config))
         return;
+    const Print* job_source = context.print;
+    if (context.step == SlicingPipelineStep::psGCodePostProcess && context.host == "Preview")
+        job_source = context.cancellation_source;
+    if (job_source) {
+        context.job_id = job_source->slicing_job_id();
+        context.plate_index = job_source->slicing_job_plate_index();
+    }
     SlicingPipelineHookFn fn;
     {
         std::lock_guard<std::mutex> lock(hook_state.mutex);

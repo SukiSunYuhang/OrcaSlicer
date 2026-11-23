@@ -35,6 +35,8 @@ class PageTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("pipeline_page_under_test", PLUGIN)
         self.plugin = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.plugin)
+        self.config_json = '{}'
+        self.plugin.WatchPipeline.get_config = lambda _: self.config_json
         self.page = self.plugin.WatchPage()
         self.page.messages = []
 
@@ -220,7 +222,40 @@ class PageTest(unittest.TestCase):
         self.page.on_lifecycle_event(types.SimpleNamespace(name="SliceStarted"), context)
         self.assertGreater(self.ask(cmd="status")["run_id"], first)
 
+    def test_disabled_edit_is_read_only_for_the_current_job(self):
+        self.config_json = '{"allow_infill_edit": "true", "allow_slice_inset": true}'
+        worker, stop, layers = self.start_paused_slice(previous=True)
+        try:
+            status = self.wait_for_pause()
+            pause = status["pause"]
+            self.assertIsNone(pause["edit_target"])
+            token = dict(run_id=status["run_id"], checkpoint=pause["checkpoint"], page_id="test-page")
+            self.config_json = '{"allow_infill_edit": true}'
+            capture = status["captures"][-1]
+            command = dict(target="fill_surfaces", layer=0, region=0, operation="clear")
+            reply = self.ask(cmd="edit_layer", object_id=10, revision=capture["revision"], **command, **token)
+            self.assertFalse(reply["ok"])
+            self.assertIn("工艺", reply["error"])
+            obj = types.SimpleNamespace(layers=lambda: layers)
+            ctx = types.SimpleNamespace(step="posPrepareInfill", object=obj)
+            with self.assertRaises(ValueError):
+                self.plugin._edit_layer(ctx, obj, command, pause["edit_target"])
+            self.assertEqual(len(layers[0].regions()[0].fill_surfaces.surfaces), 1)
+            self.assertTrue(self.get_layer_snapshot(token, layer=0)["features"]["fill_surfaces"])
+            self.assertTrue(self.ask(cmd="resume", **token)["ok"])
+        finally:
+            stop.set()
+            worker.join(2)
+
+        worker, stop, _ = self.start_paused_slice()
+        try:
+            self.assertEqual(self.wait_for_pause()["pause"]["edit_target"], "fill_surfaces")
+        finally:
+            stop.set()
+            worker.join(2)
+
     def test_paused_stage_accepts_layer_requests_and_edits_before_continuing(self):
+        self.config_json = '{"allow_infill_edit": true}'
         worker, stop, layers = self.start_paused_slice()
         try:
             status = self.wait_for_pause()
@@ -268,6 +303,30 @@ class PageTest(unittest.TestCase):
             stop.set()
             worker.join(2)
 
+    def test_layer_inspector_compares_same_object_and_layer_with_previous_checkpoint(self):
+        worker, stop, _ = self.start_paused_slice(previous=True)
+        try:
+            status = self.wait_for_pause()
+            token = {"run_id": status["run_id"], "checkpoint": status["pause"]["checkpoint"], "page_id": "test-page"}
+            snapshot = self.get_layer_snapshot(token, layer=0)
+            self.assertEqual(snapshot["neighbors"]["upper"]["id"], 1)
+            self.assertEqual(snapshot["merged_islands"], {"count": 1, "area_mm2": 0.5})
+            self.assertEqual(snapshot["regions"][0]["wall_loops"], "3")
+            surface = snapshot["features"]["fill_surfaces"][0]
+            self.assertEqual(surface["thickness"], 0.2)
+            self.assertEqual(surface["bridge_angle"], 0.0)
+            self.assertEqual(surface["extra_perimeters"], 1)
+            comparison = snapshot["comparison"]
+            self.assertEqual(comparison["previous_step"], "posSlice")
+            self.assertEqual(comparison["rows"]["fill_surfaces"]["before"]["area_mm2"], 0)
+            self.assertEqual(comparison["rows"]["fill_surfaces"]["after"]["area_mm2"], 0.5)
+            self.assertTrue(self.ask(cmd="capture_layer", object_id=10, layer=1, **token)["ok"])
+            self.wait_for(lambda: any(item["layer"] == 1 for item in self.ask(cmd="status")["captures"]))
+            self.assertEqual(self.get_layer_snapshot(token, 1)["comparison"]["status"], "layer_not_captured")
+        finally:
+            stop.set()
+            worker.join(2)
+
     def test_export_progress_phase_starts_with_native_event(self):
         self.plugin._begin()
         self.assertEqual(self.ask(cmd="status")["phase"], "geometry")
@@ -275,6 +334,85 @@ class PageTest(unittest.TestCase):
         ctx = types.SimpleNamespace(code=types.SimpleNamespace(name="Ok"), msg="")
         self.plugin.WatchPipeline().on_lifecycle_event(event, ctx)
         self.assertEqual(self.ask(cmd="status")["phase"], "export")
+
+    def test_lifecycle_timeline_ignores_duplicate_listeners_and_other_jobs(self):
+        hook = self.plugin.WatchPipeline()
+        ctx = types.SimpleNamespace(id="7", index=1, job_id="job-1", source="Slicing", code="Ok", msg="")
+        for key in ("SliceStarted", "SliceGeometryFinished", "GCodeExportStarted", "GCodeExportFinished"):
+            hook.on_lifecycle_event(key, ctx)
+            self.page.on_lifecycle_event(key, ctx)
+        hook.on_lifecycle_event("SlicingJobComplete", types.SimpleNamespace(**{**vars(ctx), "job_id": "old", "code": "Warn"}))
+        self.page.on_lifecycle_event("GCodeExportFinished", types.SimpleNamespace(**{**vars(ctx), "source": "CachedGCode"}))
+        self.page.on_lifecycle_event("SlicingJobComplete", types.SimpleNamespace(**{**vars(ctx), "job_id": "", "source": "Synthetic"}))
+        self.assertEqual(self.ask(cmd="status")["status"], "running")
+        path = Path(self.temp.name) / "slice.gcode"
+        path.write_text("G1 X1 E1\n")
+        hook.execute(types.SimpleNamespace(step="psGCodePostProcess", object=None, host="Preview",
+                                          gcode_path=str(path), output_name="slice.gcode", job_id="job-1", plate_index=1))
+        hook.on_lifecycle_event("SlicingJobComplete", ctx)
+        status = self.ask(cmd="status")
+        self.assertEqual([event["key"] for event in status["timeline"]],
+                         ["SliceStarted", "SliceGeometryFinished", "GCodeExportStarted", "GCodeExportFinished",
+                          "psGCodePostProcess", "SlicingJobComplete"])
+        self.assertTrue(all(event["plate_index"] == 1 for event in status["timeline"]))
+        self.assertEqual(status["records"][-1]["context"]["output_name"], "slice.gcode")
+        self.assertEqual(status["status"], "complete")
+
+    def test_explicit_preset_selection_is_required_for_model_and_slice_commands(self):
+        host = sys.modules["orca"].host
+        host.slicing_pipeline_status = lambda capability, name: {"selected": False, "enabled": True, "ready": False}
+        requests = []
+        host.reslice = lambda: requests.append("slice")
+        host.add_cube = lambda size: requests.append(("cube", size))
+        host.import_model = lambda: requests.append("import") or 1
+        self.assertFalse(self.ask(cmd="status")["pipeline"]["selected"])
+        for command in ("slice", "cube", "import"):
+            with self.subTest(command=command):
+                response = self.ask(cmd=command, page_id="test-page")
+                self.assertFalse(response["ok"])
+                self.assertIn("添加插件", response["error"])
+        self.assertFalse(requests)
+        host.slicing_pipeline_status = lambda capability, name: {"selected": False, "enabled": False, "ready": False}
+        self.assertIn("文件 → 插件", self.ask(cmd="status")["pipeline_notice"])
+        self.assertIn("文件 → 插件", self.ask(cmd="slice", page_id="test-page")["error"])
+        host.slicing_pipeline_status = lambda capability, name: {"selected": True, "enabled": True, "ready": True}
+        for command in ("cube", "import", "slice"):
+            self.assertTrue(self.ask(cmd=command, page_id="test-page")["ok"])
+        self.assertEqual(requests, [("cube", 20), "import", "slice"])
+
+    def test_losing_preset_selection_releases_an_owned_breakpoint(self):
+        worker, stop, _ = self.start_paused_slice()
+        try:
+            self.wait_for_pause()
+            sys.modules["orca"].host.slicing_pipeline_status = lambda capability, name: {
+                "selected": False, "enabled": True, "ready": False}
+            self.assertTrue(self.ask(cmd="status", page_id="test-page")["pipeline_notice"])
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+            self.assertIsNone(self.ask(cmd="status")["pause"])
+        finally:
+            stop.set()
+            worker.join(2)
+
+    def test_slice_inset_delegates_to_the_native_layer_and_rejects_clear(self):
+        edits = []
+        layer = types.SimpleNamespace(regions=lambda: [object()], inset_slice_region=lambda region, mm: edits.append((region, mm)))
+        obj = types.SimpleNamespace(layers=lambda: [layer])
+        ctx = types.SimpleNamespace(step="posSlice", object=obj)
+        command = {"layer": 0, "region": 0, "target": "slices", "operation": "inset", "distance": 0.2}
+        self.plugin._edit_layer(ctx, obj, command, "slices")
+        self.assertEqual(edits, [(0, 0.2)])
+        with self.assertRaises(ValueError):
+            self.plugin._edit_layer(ctx, obj, {**command, "operation": "clear"}, "slices")
+        self.assertEqual(edits, [(0, 0.2)])
+
+    def test_unobserved_native_completion_is_not_a_slice_error(self):
+        ctx = types.SimpleNamespace(job_id="job-1", index=0, id="7", source="Slicing", code="Ok", msg="")
+        self.page.on_lifecycle_event("SliceStarted", ctx)
+        self.page.on_lifecycle_event("SlicingJobComplete", ctx)
+        status = self.ask(cmd="status")
+        self.assertEqual(status["status"], "unobserved")
+        self.assertEqual(status["timeline"][-1]["code"], "Ok")
 
     def test_native_cancellation_releases_paused_worker(self):
         worker, stop, _ = self.start_paused_slice()
@@ -302,7 +440,7 @@ class PageTest(unittest.TestCase):
             stop.set()
             worker.join(2)
 
-    def start_paused_slice(self):
+    def start_paused_slice(self, previous=False):
         class Collection:
             def __init__(self, surfaces):
                 self.surfaces = list(surfaces)
@@ -319,20 +457,27 @@ class PageTest(unittest.TestCase):
 
         def layer(index):
             points = [types.SimpleNamespace(x=x, y=y) for x, y in [(0, 0), (1000, 0), (0, 1000)]]
-            surface = types.SimpleNamespace(surface_type="stInternal",
-                                            expolygon=types.SimpleNamespace(contour=types.SimpleNamespace(points=points, size=lambda: len(points)), holes=[]))
+            surface = types.SimpleNamespace(surface_type="stInternal", thickness=0.2, bridge_angle=0.0,
+                                            extra_perimeters=1,
+                                            expolygon=types.SimpleNamespace(contour=types.SimpleNamespace(points=points, size=lambda: len(points)),
+                                                                            holes=[], area=lambda: 500_000))
             region = types.SimpleNamespace(slices=Collection([surface]), fill_surfaces=Collection([surface]),
-                                           perimeters=Collection([]), fills=Collection([]), thin_fills=Collection([]))
+                                           perimeters=Collection([]), fills=Collection([]), thin_fills=Collection([]),
+                                           config_value=lambda key: "3" if key == "wall_loops" else None)
             region.perimeters.flatten_wall_paths = region.fills.flatten_paths = region.thin_fills.flatten_paths = lambda: []
             return types.SimpleNamespace(id=index, print_z=(index + 1) * 0.2, slice_z=index * 0.2 + 0.1,
-                                         height=0.2, regions=lambda: [region], lslices=lambda: [surface.expolygon])
+                                         height=0.2, regions=lambda: [region], island_count=1, lslices=lambda: [surface.expolygon])
 
         layers = [layer(0), layer(1)]
+        layers[0].upper_layer = layers[1]
+        layers[1].lower_layer = layers[0]
         obj = types.SimpleNamespace(id=lambda: 10, layers=lambda: layers, support_layers=lambda: [])
         stop = threading.Event()
         self.assertTrue(self.ask(cmd="slice", page_id="test-page", breakpoints=["posPrepareInfill"], layer=0)["ok"])
         ctx = types.SimpleNamespace(step=types.SimpleNamespace(name="posPrepareInfill"), object=obj, print=None,
                                     cancelled=stop.is_set)
+        if previous:
+            self.plugin.WatchPipeline().execute(types.SimpleNamespace(**{**vars(ctx), "step": "posSlice"}))
         worker = threading.Thread(target=self.plugin.WatchPipeline().execute, args=(ctx,), daemon=True)
         worker.start()
         return worker, stop, layers

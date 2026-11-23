@@ -5,7 +5,7 @@
 # name = "切片观察台"
 # description = "切片断点、分层产物、层检查器与最终 G-code。"
 # author = "Snapmaker"
-# version = "2.3.1"
+# version = "2.4.3"
 # ///
 
 import base64
@@ -35,9 +35,19 @@ STAGE_POINTS = 60_000
 STAGE_CAPTURES = 1024
 REFERENCE_LAYERS = 12
 REFERENCE_POINTS_PER_LAYER = 256
+PIPELINE_NAME = "流水线观察"
+LIFECYCLE_EVENTS = {"SliceStarted", "SliceGeometryFinished", "GCodeExportStarted", "GCodeExportFinished", "SlicingJobComplete"}
+PRINT_FIELDS = ("layer_height", "initial_layer_print_height", "nozzle_diameter", "wall_loops", "sparse_infill_density",
+                "enable_support", "brim_type", "slicing_pipeline_plugin")
+REGION_FIELDS = ("wall_loops", "wall_filament", "outer_wall_line_width", "inner_wall_line_width", "sparse_infill_density",
+                 "sparse_infill_pattern", "sparse_infill_filament", "solid_infill_filament", "top_shell_layers", "bottom_shell_layers")
 STAGE_ORDER = {key: index for index, (key, _) in enumerate(STEPS)}
 BREAKPOINTS = set(STAGE_ORDER)
-EDITABLE = {"posPrepareInfill": "fill_surfaces"}
+EDITABLE = {
+    "posSlice": ("slices", "allow_slice_inset"),
+    "posPrepareInfill": ("fill_surfaces", "allow_infill_edit"),
+}
+EDIT_DISABLED_NOTICE = "当前工艺未开启此阶段的编辑。可继续查看或到「其他 → 插件配置」开启后重新切片。"
 PRODUCTS = {
     "posSlice": ("slices",), "posPerimeters": ("outer_wall", "inner_wall", "thin_fills", "fill_surfaces"),
     "posEstimateCurledExtrusions": ("curl",), "posPrepareInfill": ("fill_surfaces",),
@@ -49,7 +59,8 @@ PRODUCTS = {
 _lock = threading.RLock()
 _changed = threading.Condition(_lock)
 _state = {"run_id": 0, "status": "idle", "phase": "", "records": [], "gcode_bytes": 0, "gcode_revision": 0,
-          "error": "", "preview_error": "", "pause": None, "action": None, "debug_notice": "", "debug_revision": 0}
+          "error": "", "preview_error": "", "pause": None, "action": None, "debug_notice": "", "debug_revision": 0,
+          "job_id": "", "plate_index": -1, "timeline": [], "edit_targets": None}
 _gcode = None
 _armed = None
 _debug = None
@@ -77,7 +88,9 @@ def _begin(ctx=None):
         _captures.clear()
         _capture_bytes = 0
         _state.update(run_id=_state["run_id"] + 1, status="running", phase="geometry", records=[], gcode_bytes=0, gcode_revision=0,
-                      error="", preview_error="", pause=None, action=None, debug_notice="", debug_revision=0)
+                      error="", preview_error="", pause=None, action=None, debug_notice="", debug_revision=0,
+                      job_id=str(getattr(ctx, "job_id", "")), plate_index=int(getattr(ctx, "index", -1)),
+                      timeline=[], edit_targets=None)
         _changed.notify_all()
 
 
@@ -104,6 +117,48 @@ def _checkpoint_objects(ctx):
 
 def _xy_mm(x, y):
     return [round(orca.slicing.unscale(int(x)), 6), round(orca.slicing.unscale(int(y)), 6)]
+
+
+def _config_fields(scope, keys):
+    if not hasattr(scope, "config_value"):
+        return {}
+    return {key: value for key in keys if (value := scope.config_value(key)) is not None}
+
+
+def _callback_details(ctx):
+    cancel = getattr(ctx, "cancelled", None)
+    return {"orca_version": getattr(ctx, "orca_version", ""), "cancelled": bool(cancel()) if cancel else None,
+            "job_id": getattr(ctx, "job_id", ""), "plate_index": getattr(ctx, "plate_index", -1),
+            "host": getattr(ctx, "host", ""), "output_name": getattr(ctx, "output_name", ""),
+            "gcode_path": getattr(ctx, "gcode_path", ""), "config": _config_fields(ctx, PRINT_FIELDS)}
+
+
+def _object_details(obj):
+    result = {"id": int(obj.id()), "config": _config_fields(obj, PRINT_FIELDS)}
+    if hasattr(obj, "bounding_box"):
+        x0, y0, x1, y1 = obj.bounding_box()
+        result["bounds_xy_mm"] = [_xy_mm(x0, y0), _xy_mm(x1, y1)]
+    if hasattr(obj, "trafo_values"):
+        result["matrix"] = obj.trafo_values()
+    elif hasattr(obj, "trafo"):
+        try:
+            result["matrix"] = obj.trafo().tolist()
+        except ImportError:
+            result["matrix_unavailable"] = True
+    model = obj.model_object() if hasattr(obj, "model_object") else None
+    if model is not None:
+        result.update(model_id=int(model.id()), name=model.name, triangles=model.facets_count(),
+                      instances=model.instance_count(), volume_count=model.volume_count())
+        result["volumes"] = [{"id": int(volume.id()), "name": volume.name, "type": _name(volume.type()),
+                              "triangles": volume.facets_count(), "offset_mm": list(volume.offset()),
+                              "rotation_rad": list(volume.rotation()), "scale": list(volume.scaling_factor()),
+                              "mirror": list(volume.mirror())}
+                             for index in range(min(result["volume_count"], 12)) if (volume := model.volume(index)) is not None]
+    return result
+
+
+def _finite(value):
+    return value if value is not None and math.isfinite(value) and value >= 0 else None
 
 
 def _reference_outlines(layers):
@@ -144,6 +199,7 @@ def _stage_snapshot(ctx, obj, layer_index, references):
     if not 0 <= layer_index < len(layers):
         raise ValueError("该检查点没有这一层")
     layer = layers[layer_index]
+    regions = layer.regions()
     features = {}
     remaining = STAGE_POINTS
 
@@ -166,7 +222,8 @@ def _stage_snapshot(ctx, obj, layer_index, references):
             if available < 0:
                 raise ValueError("该层超出阶段预览点数上限")
             rings.append(vertices)
-        add(category, rings[0], rings=rings[1:], **info)
+        area_mm2 = round(polygon.area() * orca.slicing.unscale(1) ** 2, 8)
+        add(category, rings[0], rings=rings[1:], area_mm2=area_mm2, **info)
 
     def paths(collection, category, region=None, **info):
         if collection is None:
@@ -189,12 +246,14 @@ def _stage_snapshot(ctx, obj, layer_index, references):
                 mm3_per_mm=float(path.mm3_per_mm), **info)
 
     if layer_index < model_count:
-        for index, region in enumerate(layer.regions()):
+        for index, region in enumerate(regions):
             for category in ("slices", "fill_surfaces"):
                 if category == "fill_surfaces" and rank < STAGE_ORDER["posPerimeters"]:
                     continue
                 for surface in getattr(region, category).surfaces:
                     area(category, surface.expolygon, region=index, role=_name(surface.surface_type),
+                         thickness=_finite(surface.thickness), bridge_angle=_finite(surface.bridge_angle),
+                         extra_perimeters=int(surface.extra_perimeters),
                          z=float(layer.slice_z if category == "slices" else layer.print_z))
             if rank >= STAGE_ORDER["posPerimeters"]:
                 paths(region.perimeters, "inner_wall", index)
@@ -224,18 +283,58 @@ def _stage_snapshot(ctx, obj, layer_index, references):
     object_id = int(obj.id())
     if object_id not in references:
         references[object_id] = _reference_outlines(layers[:model_count])
-    return dict(reference=references[object_id], layer_id=int(layer.id), print_z=float(layer.print_z), slice_z=float(layer.slice_z),
-                height=float(layer.height), kind="model" if layer_index < model_count else "support",
-                region_count=len(layer.regions()), features=features, products=PRODUCTS.get(key, ()))
+    neighbors = {}
+    for direction in ("upper", "lower"):
+        adjacent = getattr(layer, direction + "_layer", None)
+        neighbors[direction] = None if adjacent is None else {"id": int(adjacent.id), "print_z": float(adjacent.print_z)}
+    islands = layer.lslices()
+    merged = {"count": len(islands), "area_mm2": round(sum(p.area() for p in islands) * orca.slicing.unscale(1) ** 2, 8)}
+    value = dict(reference=references[object_id], layer_id=int(layer.id), print_z=float(layer.print_z), slice_z=float(layer.slice_z),
+                 height=float(layer.height), kind="model" if layer_index < model_count else "support",
+                 region_count=len(regions), neighbors=neighbors, merged_islands=merged, object=_object_details(obj),
+                 regions=[_config_fields(region, REGION_FIELDS) for region in regions],
+                 features=features, products=PRODUCTS.get(key, ()))
+    if key == "posSlice":
+        reason = getattr(layer, "slice_inset_unavailable_reason", None)
+        value["slice_inset_reason"] = reason() if reason is not None else "此宿主版本未开放截面缩进"
+    return value
+
+
+def _geometry_totals(rows):
+    return {"items": len(rows), "points": sum(len(row["points"]) + sum(map(len, row.get("rings", ()))) for row in rows),
+            "area_mm2": round(sum(row.get("area_mm2", 0) for row in rows), 6)}
+
+
+def _compare_layer(checkpoint, object_id, layer, value):
+    with _lock:
+        previous = next((row for row in reversed(_state["records"][:checkpoint])
+                         if row["object_id"] == object_id or any(obj["id"] == object_id for obj in row.get("objects", ()))), None)
+        if previous is None:
+            return {"status": "first_checkpoint"}
+        capture = _captures.get((previous["checkpoint"], object_id, layer))
+    result = {"previous_step": previous["key"], "status": "layer_not_captured"}
+    if capture is None:
+        return result
+    before = json.loads(capture[1])
+    if "error" in before or any(before[field] != value[field] for field in ("kind", "layer_id", "print_z")):
+        return result
+    old, new = before["features"], value["features"]
+    result.update(status="ready", rows={})
+    for name in sorted(old.keys() | new.keys()):
+        left, right = old.get(name, []), new.get(name, [])
+        if left != right or name in value["products"]:
+            result["rows"][name] = {"before": _geometry_totals(left), "after": _geometry_totals(right), "changed": left != right}
+    return result
 
 
 def _save_layer(run, checkpoint, ctx, obj, layer, references):
     object_id = int(obj.id())
     try:
         value = _stage_snapshot(ctx, obj, layer, references)
+        value["comparison"] = _compare_layer(checkpoint, object_id, layer, value)
+        payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     except Exception as exc:
-        value = {"error": str(exc)}
-    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        payload = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
     global _capture_bytes
     key = (checkpoint, object_id, layer)
     with _lock:
@@ -251,9 +350,11 @@ def _save_layer(run, checkpoint, ctx, obj, layer, references):
         _captures[key] = (_state["debug_revision"], payload)
 
 
-def _edit_layer(ctx, obj, command):
-    target = EDITABLE.get(_name(ctx.step))
-    if target is None or command.get("target") != target or ctx.object is None:
+def _edit_layer(ctx, obj, command, edit_target):
+    target, _ = EDITABLE.get(_name(ctx.step), (None, None))
+    if edit_target is None:
+        raise ValueError(EDIT_DISABLED_NOTICE)
+    if edit_target != target or command.get("target") != target or ctx.object is None:
         raise ValueError("这个断点没有可用的编辑操作")
     layers = obj.layers()
     layer_index = command["layer"]
@@ -264,14 +365,20 @@ def _edit_layer(ctx, obj, command):
     index = command.get("region")
     if type(index) is not int or not 0 <= index < len(regions):
         raise ValueError("请选择有效区域")
-    collection = getattr(regions[index], target)
     operation = command.get("operation")
     if operation == "clear" and target == "fill_surfaces":
-        collection.clear()
+        regions[index].fill_surfaces.clear()
     elif operation == "inset":
         distance = command.get("distance")
         if type(distance) not in (int, float) or not math.isfinite(distance) or not 0.001 <= distance <= 5:
             raise ValueError("缩进距离需为 0.001–5 mm")
+        if target == "slices":
+            inset = getattr(layer, "inset_slice_region", None)
+            if inset is None:
+                raise ValueError("此宿主版本未开放截面缩进")
+            inset(index, distance)
+            return
+        collection = regions[index].fill_surfaces
         delta = -round(distance / orca.slicing.unscale(1))
         replacements = []
         for surface in collection.surfaces:
@@ -309,6 +416,7 @@ def _inspect_checkpoint(ctx, record, run):
         debug = _debug
         if debug is None or debug.get("detached") or run != _state["run_id"] or _state["status"] != expected_status:
             return
+        edit_target = _state["edit_targets"].get(step)
     objects = {} if final else {int(obj.id()): obj for obj in _checkpoint_objects(ctx)}
     checkpoint = record["checkpoint"]
     last_id = debug.get("object_id")
@@ -333,7 +441,7 @@ def _inspect_checkpoint(ctx, record, run):
                 or debug.get("detached") or time.monotonic() - debug["seen"] >= PAGE_LEASE_SECONDS):
             return
         _state.update(pause={"checkpoint": checkpoint, "step": step, "object_id": object_id,
-                             "page_id": debug["owner"]}, debug_notice="")
+                             "page_id": debug["owner"], "edit_target": edit_target}, debug_notice="")
     try:
         while True:
             with _changed:
@@ -357,7 +465,9 @@ def _inspect_checkpoint(ctx, record, run):
                 identity, layer = command["object_id"], command["layer"]
                 obj = objects[identity]
                 if action == "edit_layer":
-                    _edit_layer(ctx, obj, command)
+                    _edit_layer(ctx, obj, command, edit_target)
+                    if command["target"] == "slices":
+                        references.pop(identity, None)
                 _save_layer(run, checkpoint, ctx, obj, layer, references)
                 debug.update(object_id=identity, layer=layer)
                 if action == "edit_layer":
@@ -378,15 +488,13 @@ def _inspect_checkpoint(ctx, record, run):
                 _changed.notify_all()
 
 
-def _record(ctx):
+def _record(ctx, run):
     global _gcode
     key = _name(ctx.step)
     if key not in dict(STEPS):
         return
     measured = _measure(ctx.object)
     object_id = None if ctx.object is None else int(ctx.object.id())
-    with _lock:
-        run = _state["run_id"]
     temporary = None
     previous_file = None
     try:
@@ -409,6 +517,7 @@ def _record(ctx):
             previous = next((r["snapshot"] for r in reversed(_state["records"])
                              if r["object_id"] == object_id and r["snapshot"] is not None), None)
             record = {"key": key, "object_id": object_id, "previous": previous, "snapshot": measured,
+                      "context": _callback_details(ctx),
                       "checkpoint": len(_state["records"])}
             if len(_state["records"]) >= 4096:
                 raise RuntimeError("检查点记录超过 4096 条，请减少本次对象数量")
@@ -420,10 +529,11 @@ def _record(ctx):
                 status = "complete" if _state["status"] == "complete" else "captured"
                 _state.update(gcode_bytes=size, gcode_revision=revision, status=status, preview_error="")
                 record.update(gcode_bytes=size, gcode_revision=revision, host=ctx.host)
+                _timeline(key, "Ok", "", getattr(ctx, "plate_index", -1))
             _state["records"].append(record)
             trace = Path(orca.host.plugin.storage()) / "events.jsonl"
             with trace.open("a", encoding="utf-8") as output:
-                output.write(json.dumps({"run_id": run, **record}, ensure_ascii=False) + "\n")
+                output.write(json.dumps({"run_id": run, **{k: v for k, v in record.items() if k != "context"}}, ensure_ascii=False) + "\n")
             return record, run
     finally:
         if temporary is not None:
@@ -432,50 +542,101 @@ def _record(ctx):
             previous_file.unlink(missing_ok=True)
 
 
-_last_started_job = ""
+def _timeline(key, code, message, plate_index):
+    events = _state["timeline"]
+    if any(event["key"] == key and event["code"] == code for event in events):
+        return
+    if plate_index < 0:
+        plate_index = _state["plate_index"]
+    events.append({"key": key, "code": code, "message": str(message)[:2048], "time": time.time(),
+                   "plate_index": plate_index})
 
 
 def _lifecycle(event, ctx):
-    global _last_started_job
     key, code = _name(event), _name(ctx.code)
-    if key == "SliceStarted":
-        identity = getattr(ctx, "job_id", "")
-        with _lock:
-            if identity and identity == _last_started_job:
-                return
-            _last_started_job = identity
-            _begin(ctx)
-    elif code == "Error" and key in ("SliceGeometryFinished", "GCodeExportFinished", "SlicingJobComplete"):
-        with _lock:
+    source = getattr(ctx, "source", "")
+    if key not in LIFECYCLE_EVENTS or source not in ("", "Slicing"):
+        return
+    identity = getattr(ctx, "job_id", "")
+    with _lock:
+        if key == "SliceStarted":
+            if not identity or identity != _state["job_id"]:
+                _begin(ctx)
+        elif (identity and identity != _state["job_id"]) or (source == "Slicing" and not identity and _state["job_id"]):
+            return
+        _timeline(key, code, ctx.msg, getattr(ctx, "index", -1))
+        if code == "Error":
             _state.update(status="error", error=ctx.msg or "宿主切片失败，请查看宿主错误提示", gcode_bytes=0)
-    elif key == "GCodeExportStarted":
-        with _lock:
-            if _state["status"] == "running":
-                _state["phase"] = "export"
-    elif key == "SlicingJobComplete":
-        with _lock:
+        elif key == "SliceGeometryFinished" and _state["status"] == "running":
+            _state["phase"] = "geometry_complete"
+        elif key == "GCodeExportStarted" and _state["status"] == "running":
+            _state["phase"] = "export"
+        elif key == "GCodeExportFinished" and _state["status"] == "running":
+            _state["phase"] = "postprocess"
+        elif key == "SlicingJobComplete":
             if code == "Warn":
                 _state.update(status="cancelled", error=ctx.msg or "切片已取消", gcode_bytes=0)
             elif (_state["gcode_bytes"] or _state["preview_error"]) and _state["status"] != "error":
                 _state["status"] = "complete"
             elif _state["status"] != "error":
-                _state.update(status="error", error="切片结束，但未收到本次 G-code，请检查流水线观察能力是否启用", gcode_bytes=0)
+                status = "unobserved" if not _state["records"] else "error"
+                _state.update(status=status, error="切片完成，但观察台未收到本次 G-code", gcode_bytes=0)
+
+
+def _pipeline_state(page):
+    status = getattr(orca.host, "slicing_pipeline_status", None)
+    return status(page, PIPELINE_NAME) if status is not None else None
+
+
+def _pipeline_notice(state):
+    if not state["enabled"]:
+        return "请在「文件 → 插件」中启用「流水线观察」能力。"
+    if not state["selected"]:
+        return "当前工艺未添加「流水线观察」。请到「工艺 → 其他 → 切片流水线插件 → 添加插件」选择它。"
+    return "「流水线观察」尚未就绪，请检查插件加载状态后重试。"
 
 
 class WatchPipeline(orca.slicing.SlicingPipelineCapabilityBase):
     def get_name(self):
-        return "流水线观察"
+        return PIPELINE_NAME
+
+    def has_config_ui(self):
+        return True
+
+    def get_config_ui(self):
+        return CONFIG_HTML
+
+    def _read_edit_targets(self):
+        try:
+            config = json.loads(self.get_config())
+        except (AttributeError, TypeError, ValueError):
+            return {}
+        if not isinstance(config, dict):
+            return {}
+        return {step: target for step, (target, key) in EDITABLE.items() if config.get(key) is True}
 
     def execute(self, ctx):
+        with _lock:
+            run = _state["run_id"]
+            job_id = getattr(ctx, "job_id", _state["job_id"])
+            if job_id != _state["job_id"] or (_name(ctx.step) == "psGCodePostProcess" and ctx.host != "Preview"):
+                return orca.ExecutionResult.success("")
+            if _state["edit_targets"] is None:
+                # Resolve once in the slicing callback, where the host exposes this job's applied preset.
+                _state["edit_targets"] = self._read_edit_targets()
         try:
-            entry = _record(ctx)
+            entry = _record(ctx, run)
         except Exception as exc:
             with _lock:
+                if run != _state["run_id"]:
+                    return orca.ExecutionResult.success("")
                 message = "仅插件预览不可用，原生切片继续：" + str(exc)
                 _state.update(preview_error=message, gcode_bytes=0)
                 if len(_state["records"]) < 4096:
                     _state["records"].append({"key": _name(ctx.step), "object_id": None,
                                               "previous": None, "snapshot": None, "preview_error": message})
+                if _name(ctx.step) == "psGCodePostProcess":
+                    _timeline("psGCodePostProcess", "Error", message, getattr(ctx, "plate_index", -1))
             return orca.ExecutionResult.success(message)
         if entry:
             try:
@@ -511,16 +672,22 @@ class WatchPage(orca.pages.PagesPluginCapabilityBase):
         try:
             if cmd in ("status", "ready"):
                 objects = int(orca.host.model().object_count())
+                pipeline = _pipeline_state(self)
+                notice = _pipeline_notice(pipeline) if pipeline is not None and not pipeline["ready"] else ""
                 with _lock:
                     page_id = data.get("page_id")
                     now = time.monotonic()
-                    if _debug and not _debug.get("detached") and page_id == _debug["owner"]:
+                    if notice and page_id:
+                        _release_debug(page_id)
+                    elif _debug and not _debug.get("detached") and page_id == _debug["owner"]:
                         if now - _debug["seen"] < PAGE_LEASE_SECONDS:
                             _debug["seen"] = now
                     if _armed and now - _armed["seen"] >= PAGE_LEASE_SECONDS:
                         _armed = None
                         _state["debug_notice"] = "等待宿主切片超时，请确认当前盘设置后重试"
                     reply = {**_state, "records": [dict(record) for record in _state["records"]],
+                             "timeline": list(_state["timeline"]), "pipeline": pipeline,
+                             "pipeline_notice": notice,
                              "stages": STEPS, "objects": objects,
                              "captures": [{"checkpoint": key[0], "object_id": key[1], "layer": key[2], "revision": value[0]}
                                           for key, value in _captures.items()],
@@ -544,6 +711,10 @@ class WatchPage(orca.pages.PagesPluginCapabilityBase):
                             if any(type(data.get(key)) is not int for key in ("object_id", "layer")):
                                 raise ValueError("请选择对象和层")
                         if cmd == "edit_layer":
+                            if not pause["edit_target"]:
+                                raise ValueError(EDIT_DISABLED_NOTICE)
+                            if data.get("target") != pause["edit_target"]:
+                                raise ValueError("这个断点没有可用的编辑操作")
                             capture = _captures.get((pause["checkpoint"], data["object_id"], data["layer"]))
                             if capture is None or capture[0] != data.get("revision"):
                                 raise ValueError("阶段快照已刷新，请重新查看这一层")
@@ -582,6 +753,9 @@ class WatchPage(orca.pages.PagesPluginCapabilityBase):
                                        "next_offset": next_offset, "eof": next_offset == _state["gcode_bytes"],
                                        "data": base64.b64encode(chunk).decode("ascii")})
             elif cmd in ("cube", "slice", "import"):
+                pipeline = _pipeline_state(self)
+                if pipeline is not None and not pipeline["ready"]:
+                    raise ValueError(_pipeline_notice(pipeline))
                 with _lock:
                     if _state["pause"] is not None:
                         raise ValueError("请先继续当前断点")
@@ -628,6 +802,61 @@ class Pack(orca.base):
         orca.register_capability(WatchPage)
 
 
+CONFIG_HTML = r"""
+<style>
+:root { color-scheme: light; }
+:root[data-orca-theme="dark"] { color-scheme: dark; }
+body { margin: 0; padding: 16px; background: var(--orca-bg, Canvas); color: var(--orca-fg, CanvasText);
+       font: 14px/1.5 system-ui, sans-serif; }
+h2 { margin: 0 0 8px; font-size: 16px; }
+label { display: block; margin: 12px 0; }
+label small { display: block; margin-left: 24px; color: var(--orca-muted, GrayText); }
+input { accent-color: var(--orca-accent, #007c89); }
+button { color: inherit; font: inherit; padding: 5px 10px; }
+</style>
+<h2>流水线观察 · 几何编辑</h2>
+<label><input id="allow_infill_edit" type="checkbox" disabled> 允许编辑填充区域
+<small>在「准备填充」断点缩进或清空所选填充区域。</small></label>
+<label><input id="allow_slice_inset" type="checkbox" disabled> 允许缩进模型截面
+<small>在「切片」断点缩进符合条件的模型区域。</small></label>
+<p id="scopeHint">关闭编辑后仍可暂停和查看。设置在下一次切片生效。</p>
+<button id="save" type="button" disabled>应用配置</button>
+<button id="restore" type="button" disabled>恢复默认</button>
+<script id="observer-config">
+(() => {
+  const bridge = window.orca;
+  const fields = ['allow_infill_edit', 'allow_slice_inset'].map(id => document.getElementById(id));
+  const save = document.getElementById('save');
+  const restore = document.getElementById('restore');
+  const hint = document.getElementById('scopeHint');
+  const asObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  bridge.onConfig(value => {
+    const config = asObject(value);
+    const context = bridge.getContext();
+    for (const field of fields) {
+      field.checked = config[field.id] === true;
+      field.disabled = context.readOnly;
+    }
+    save.disabled = context.readOnly;
+    const preset = context.scope === 'preset';
+    restore.disabled = context.readOnly || (preset && !context.hasPresetOverride);
+    restore.textContent = preset ? '使用全局设置' : '恢复默认';
+    hint.textContent = preset
+      ? '应用后保存当前工艺预设。设置在下一次切片生效，关闭编辑后仍可暂停和查看。'
+      : '未设置工艺覆盖时使用此处的设置。关闭编辑后仍可暂停和查看。';
+  });
+  save.onclick = () => {
+    if (save.disabled) return;
+    const config = {...asObject(bridge.getConfig())};
+    for (const field of fields) config[field.id] = field.checked;
+    bridge.saveConfig(config);
+  };
+  restore.onclick = () => { if (!restore.disabled) bridge.restoreDefaults(); };
+})();
+</script>
+"""
+
+
 HTML = r'''<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -653,27 +882,42 @@ HTML = r'''<!DOCTYPE html>
 #layerFields dd{margin:0}#layerFields table{width:100%;border-collapse:collapse}
 #layerFields td,#layerFields th{padding:5px;text-align:left;border-bottom:1px solid #edf1f5}
 #itemValues{max-height:180px;overflow:auto;background:#f4f7fa;padding:8px 12px;border-radius:6px;white-space:pre-wrap}
+#pipelineNotice{width:calc(100% - 40px);max-width:1760px;margin:16px auto 0;padding:12px 16px;background:#fff1f0;border-color:#f0a7a1;color:#8f1d18;font-weight:600}
+header button:disabled{filter:grayscale(1)}
+#workspace[inert]{filter:grayscale(1);opacity:.55;pointer-events:none}
+@media(max-width:850px){#pipelineNotice{width:calc(100% - 20px)}}
+#jobTimeline{margin-bottom:12px;padding:10px 16px}#jobTimeline ol{display:flex;flex-wrap:wrap;gap:8px 18px;margin:8px 0 0;padding:0;list-style:none}
+#jobTimeline li{border-left:2px solid #acd8d5;padding:2px 8px}#jobTimeline li[data-code="Error"]{border-color:#e97468}
+#jobTimeline time{color:#64758b;margin-right:6px;font-size:12px}#jobTimeline small{display:block;overflow-wrap:anywhere}
+#stageComparison{padding:12px 16px;overflow-x:auto}#stageComparison table,.data-table{width:100%;border-collapse:collapse;font-size:13px}
+#stageComparison td,#stageComparison th,.data-table td,.data-table th{padding:5px;text-align:left;border-bottom:1px solid #edf1f5}
+.data-table{table-layout:fixed}.data-table td,.data-table th{overflow-wrap:anywhere}.data-table th{width:35%}
+.inspector-details{margin-top:8px}.inspector-details summary{cursor:pointer;color:#087f8c}
+.inspector-details pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;padding:8px 12px;border-radius:6px}
 @media(max-width:850px){#breakpointSetup{grid-template-columns:repeat(2,minmax(0,1fr))}#stageCanvas{height:300px}}
 </style></head><body>
-<header><div><h1>切片观察台 <small>Pipeline · 2.3.1</small></h1><small>阶段结果 · 层检查器 · 真实 G-code</small></div><button id="import">导入模型</button><button id="cube">加入 20 mm 方块</button><button id="slice" class="primary">切片当前盘</button><span class="badge" id="objects">— 个对象</span><span id="status">正在连接宿主…</span></header>
-<div id="error" role="alert"></div><main>
+<header><div><h1>切片观察台 <small>Pipeline · 2.4.3</small></h1><small>阶段结果 · 层检查器 · 真实 G-code</small></div><button id="import" disabled>导入模型</button><button id="cube" disabled>加入 20 mm 方块</button><button id="slice" disabled class="primary" aria-describedby="pipelineNotice">切片当前盘</button><span class="badge" id="objects">— 个对象</span><span id="status">正在连接宿主…</span></header>
+<div id="error" role="alert"></div>
+<div id="pipelineNotice" class="panel" role="alert" hidden></div>
+<main id="workspace" inert>
 <aside class="panel"><div class="panel-title">切片流程 <span id="arrived" class="muted">0 / 13</span>
 <progress id="jobProgress" max="13" value="0" aria-label="已到达的切片阶段"></progress></div>
-<div id="breakpointSetup"><label><input id="debug" type="checkbox">在勾选的阶段暂停</label>
-<label>初始模型层 <input id="initialLayer" type="number" min="1" step="1" value="1" aria-label="初始模型层"></label>
+<div id="breakpointSetup"><label><input id="debug" disabled type="checkbox">在勾选的阶段暂停</label>
+<label>初始模型层 <input id="initialLayer" disabled type="number" min="1" step="1" value="1" aria-label="初始模型层"></label>
 <small>勾选阶段左侧的方框设置断点。</small></div>
 <div id="stages"></div><div class="hint">对象阶段按对象回调，整盘阶段按盘回调。</div></aside>
 <div class="right">
-<nav class="panel controls view-tabs"><button id="stageView" aria-pressed="true">阶段结果</button><button id="gcodeView" aria-pressed="false">最终 G-code</button></nav>
+<nav class="panel controls view-tabs"><button id="stageView" disabled aria-pressed="true">阶段结果</button><button id="gcodeView" disabled aria-pressed="false">最终 G-code</button></nav>
+<section class="panel" id="jobTimeline" aria-label="切片任务时间线" hidden><strong id="timelineTitle">任务时间线</strong><ol id="timelineEvents"></ol></section>
 <div class="panel controls" id="paused" hidden><strong id="pauseLabel"></strong><button id="resume" class="primary">继续</button><button id="finish">运行至结束</button></div>
 <div id="debugNotice" role="status" class="divider" hidden></div>
 <section class="panel" id="stageInspector">
 <div class="controls">
-<button id="stageOnly" aria-pressed="true">本阶段产物</button><button id="cumulative" aria-pressed="false">截至当前阶段</button>
+<button id="stageOnly" disabled aria-pressed="true">本阶段产物</button><button id="cumulative" disabled aria-pressed="false">截至当前阶段</button>
 <label>对象 <select id="stageObject" aria-label="阶段对象"></select></label>
 <label id="spacePicker" hidden>坐标 <select id="stageSpace" aria-label="阶段坐标"></select></label>
-<button id="stageOrbit" aria-pressed="true">3D</button><button id="stageTop" aria-pressed="false">俯视</button>
-<button id="stageFit">适应视图</button>
+<button id="stageOrbit" disabled aria-pressed="true">3D</button><button id="stageTop" disabled aria-pressed="false">俯视</button>
+<button id="stageFit" disabled>适应视图</button>
 </div>
 <div class="controls divider">
 <label id="stageLayerKindPicker" hidden><select id="stageLayerKind" aria-label="层类型"><option value="model">模型层</option><option value="support">支撑层</option></select></label>
@@ -688,20 +932,23 @@ HTML = r'''<!DOCTYPE html>
 <small class="camera-hint">左键旋转 · 右键或 Shift 拖动平移 · 滚轮缩放</small>
 </div>
 <div id="stageCategories" class="controls divider"></div>
+<section id="stageComparison" class="divider" aria-label="同层阶段对照" hidden></section>
 <div id="layerFields" class="divider"><strong>层检查器</strong><div id="layerData"></div>
 <details id="geometryItem" hidden><summary>查看单个轮廓或路径</summary>
 <div class="controls"><label>内容 <select id="itemCategory" aria-label="几何类别"></select></label>
 <label>编号 <input id="itemIndex" type="number" min="1" step="1" value="1" aria-label="几何编号"></label></div>
 <pre id="itemValues"></pre></details></div>
+<div id="stageEditNotice" class="hint" hidden></div>
 <div id="stageEdit" class="controls divider" hidden>
 <label>区域 <select id="editRegion" aria-label="编辑区域"></select></label>
 <label>向内缩进 <input id="insetDistance" type="number" min="0.001" max="5" step="0.05" value="0.2"> mm</label>
 <button id="applyInset">应用缩进</button><button id="clearFill">清空该区填充</button>
+<button id="confirmClear" hidden>确认清空</button><button id="cancelClear" hidden>取消</button>
 </div>
 </section>
 <section class="panel" id="gcodePanel" hidden><div id="viewer"><canvas id="canvas" aria-label="G-code 三维轨迹"></canvas><div id="placeholder" role="status"><span id="previewStatus">切片完成后在这里查看真实 G-code</span><progress id="previewProgress" aria-label="G-code 预览读取进度" max="100" hidden></progress></div><div id="metrics"></div></div>
-<div class="controls"><button id="play" disabled>播放</button><input id="seek" type="range" min="0" max="1000" value="1000" aria-label="播放进度" disabled><span id="progress" class="label">—</span><button id="fit">适应视图</button><label><input id="travel" type="checkbox">空驶</label></div>
-<div class="controls"><span>显示模式</span><button id="allLayers" aria-pressed="true">所有层</button><button id="singleLayer" aria-pressed="false">单层</button><span>选择层</span><input id="layer" type="range" min="0" max="0" value="0" aria-label="选择层" disabled><span id="layerText">—</span><button id="top" disabled>俯视</button><span id="tools"></span></div>
+<div class="controls"><button id="play" disabled>播放</button><input id="seek" type="range" min="0" max="1000" value="1000" aria-label="播放进度" disabled><span id="progress" class="label">—</span><button id="fit" disabled>适应视图</button><label><input id="travel" disabled type="checkbox">空驶</label></div>
+<div class="controls"><span>显示模式</span><button id="allLayers" disabled aria-pressed="true">所有层</button><button id="singleLayer" disabled aria-pressed="false">单层</button><span>选择层</span><input id="layer" type="range" min="0" max="0" value="0" aria-label="选择层" disabled><span id="layerText">—</span><button id="top" disabled>俯视</button><span id="tools"></span></div>
 <div class="hint">左键拖动旋转 · 右键 / Shift 拖动平移 · 滚轮缩放。完整 G-code 路径中心线，不抽样；播放按轨迹段推进，不代表真实打印时间。</div></section>
 <section class="panel" style="margin-top:16px"><div id="details">选择左侧检查点，查看阶段完成时的统计快照。</div></section></div></main>
 <script id="stage-inspector">
@@ -719,7 +966,7 @@ const features = {
   object_skirt: ['对象裙边规划', '#6ac6fb', 'object_plan']
 };
 const spaces = {model: '对象坐标', plate: '整盘平面规划', tower: '塔局部坐标', object_plan: '对象平面规划'};
-const editable = {posPrepareInfill: 'fill_surfaces'};
+const editable = {posSlice: 'slices', posPrepareInfill: 'fill_surfaces'};
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -745,7 +992,7 @@ window.createStageInspector = function(post, pageId) {
   let camera = null, drag = null, viewKey = '', lastData = null;
   let yaw = -.65, elevation = .65;
   let layerKind = 'model', preferredLayer = 0, modelLayers = 0, supportLayers = 0;
-  let scrubTimer = null, capturePending = false;
+  let scrubTimer = null, capturePending = false, clearIntent = null;
 
   const topElevation = Math.PI / 2;
   const layerCount = () => layerKind === 'support' ? supportLayers : modelLayers;
@@ -757,6 +1004,12 @@ window.createStageInspector = function(post, pageId) {
 
   function isActive() {
     return Boolean(state?.pause && state.pause.page_id === pageId && state.pause.checkpoint === record?.checkpoint);
+  }
+
+  function resetClear() {
+    clearIntent = null;
+    $('confirmClear').hidden = $('cancelClear').hidden = true;
+    $('clearFill').hidden = editable[step] !== 'fill_surfaces';
   }
 
   function command(cmd, extra = {}) {
@@ -885,12 +1138,20 @@ window.createStageInspector = function(post, pageId) {
   function showData() {
     const controls = $('stageCategories'), fields = $('layerData');
     const drawChanged = lastData !== data;
-    if (drawChanged) { controls.replaceChildren(); fields.replaceChildren(); lastData = data; }
-    if (!data || data.error) {
+    if (drawChanged) {
+      controls.replaceChildren(); fields.replaceChildren(); lastData = data;
+      resetClear();
+    }
+    const hasPreview = Boolean(data && !data.error);
+    for (const id of ['stageOnly', 'cumulative', 'stageOrbit', 'stageTop', 'stageFit'])
+      $(id).disabled = !hasPreview;
+    if (!hasPreview) {
       $('stageEdit').hidden = true;
+      $('stageEditNotice').hidden = true;
       $('geometryItem').hidden = true;
       $('spacePicker').hidden = true;
       $('stageReferenceControl').hidden = true;
+      $('stageComparison').hidden = true;
       draw();
       return;
     }
@@ -911,12 +1172,18 @@ window.createStageInspector = function(post, pageId) {
       controls.append(label);
     }
     if (drawChanged) {
+      renderComparison();
       const values = document.createElement('dl');
       const mm = n => n === null ? '—' : Number(n.toFixed(4)) + ' mm';
       for (const [label, val] of [['Layer ID', data.layer_id], ['类型', data.kind === 'model' ? '模型层' : '支撑层'],
                                  ['打印 Z', mm(data.print_z)], ['切片 Z', mm(data.kind === 'support' && data.slice_z < 0 ? null : data.slice_z)],
                                  ['层高', mm(data.height)], ['区域数', data.region_count]]) {
         values.append(node('dt', label), node('dd', val));
+      }
+      const neighbor = adjacent => adjacent ? 'ID ' + adjacent.id + ' · Z ' + mm(adjacent.print_z) : '—';
+      for (const [label, value] of [['上一层', neighbor(data.neighbors?.lower)], ['下一层', neighbor(data.neighbors?.upper)],
+                                   ['合并后岛屿', data.merged_islands && data.merged_islands.count + ' 个 · ' + data.merged_islands.area_mm2 + ' mm²']]) {
+        if (value !== undefined) values.append(node('dt', label), node('dd', value));
       }
       fields.append(values);
       const table = document.createElement('table');
@@ -933,12 +1200,28 @@ window.createStageInspector = function(post, pageId) {
         for (const cell of [...JSON.parse(key), count]) tr.append(node('td', cell));
       }
       fields.append(table);
+      if (data.object) renderObject(fields, data.object);
+      if (data.regions?.some(region => Object.keys(region).length)) {
+        const section = disclosure(fields, '区域有效配置');
+        for (const [index, region] of data.regions.entries()) {
+          if (Object.keys(region).length) fieldTable(disclosure(section, '区域 ' + (index + 1)), Object.entries(region));
+        }
+      }
       renderItem();
     }
     const target = editable[step];
     const editRegions = [...new Set((data.features[target] || []).map(row => row.region))].filter(Number.isInteger);
-    $('stageEdit').hidden = !isActive() || record.object_id !== objectId || data.kind !== 'model' || !editRegions.length || scrubTimer !== null;
-    $('clearFill').hidden = target !== 'fill_surfaces';
+    const canEditCurrentObject = isActive() && record.object_id === objectId && data.kind === 'model' && scrubTimer === null;
+    const sliceEditUnavailable = target === 'slices' && data.slice_inset_reason !== null;
+    const allowedByPreset = Boolean(target) && state.pause?.edit_target === target;
+    const editNotice = !target ? '' : !allowedByPreset
+      ? '当前工艺未开启此阶段的编辑。可到「其他 → 插件配置」开启后重新切片。'
+      : data.slice_inset_reason || '';
+    $('stageEdit').hidden = !canEditCurrentObject || !allowedByPreset || !editRegions.length || sliceEditUnavailable;
+    $('stageEditNotice').hidden = !canEditCurrentObject || !editNotice;
+    $('stageEditNotice').textContent = editNotice;
+    if ($('stageEdit').hidden) resetClear();
+    $('clearFill').hidden = target !== 'fill_surfaces' || clearIntent !== null;
     $('applyInset').disabled = $('clearFill').disabled = editBusy || Boolean(state.action);
     if (!$('stageEdit').hidden) {
       const select = $('editRegion');
@@ -953,6 +1236,73 @@ window.createStageInspector = function(post, pageId) {
     draw();
   }
 
+  function renderComparison() {
+    const container = $('stageComparison'), comparison = data.comparison;
+    container.replaceChildren();
+    container.hidden = !comparison;
+    if (!comparison) return;
+    const previous = state.stages.find(([key]) => key === comparison.previous_step)?.[1] || comparison.previous_step;
+    const current = state.stages.find(([key]) => key === step)?.[1] || step;
+    container.append(node('strong', previous ? '同层对照 · ' + previous + ' → ' + current : '同层对照'));
+    if (comparison.status !== 'ready') {
+      const hint = comparison.status === 'first_checkpoint' ? '这是该对象的第一个检查点。' : '前一检查点没有可比较的同层快照。';
+      container.append(node('div', hint));
+      return;
+    }
+    const rows = Object.entries(comparison.rows);
+    if (!rows.length) {
+      container.append(node('div', '已记录的几何没有变化。'));
+      return;
+    }
+    const table = document.createElement('table');
+    const header = table.createTHead().insertRow();
+    for (const label of ['几何', '数量 前 → 后', '面积 mm² 前 → 后', '点数 前 → 后', '变化']) header.append(node('th', label));
+    const body = table.createTBody();
+    for (const [name, row] of rows) {
+      const tr = body.insertRow();
+      const pair = key => row.before[key].toLocaleString() + ' → ' + row.after[key].toLocaleString();
+      const area = ['slices','fill_surfaces','lift'].includes(name) ? pair('area_mm2') : '—';
+      for (const value of [features[name][0], pair('items'), area, pair('points'), row.changed ? '有变化' : '相同']) {
+        tr.append(node('td', value));
+      }
+    }
+    container.append(table);
+  }
+
+  function renderObject(parent, object) {
+    const section = disclosure(parent, '对象与网格');
+    fieldTable(section, [['切片对象 ID', object.id], ['模型对象 ID', object.model_id], ['模型名称', object.name],
+                         ['三角面', object.triangles], ['实例数', object.instances], ['模型体数', object.volume_count],
+                         ['XY 包围盒 (mm)', object.bounds_xy_mm], ['对象到切片坐标变换', object.matrix ?? (object.matrix_unavailable ? '需要 NumPy' : null)]]);
+    if (Object.keys(object.config).length) fieldTable(disclosure(section, '对象有效配置'), Object.entries(object.config));
+    if (object.volume_count > (object.volumes?.length || 0)) section.append(node('small', '显示前 12 个模型体。'));
+    for (const volume of object.volumes || []) {
+      fieldTable(disclosure(section, volume.name || '模型体 ' + volume.id),
+                 [['ID', volume.id], ['类型', volume.type], ['三角面', volume.triangles], ['平移 (mm)', volume.offset_mm],
+                  ['旋转 (rad)', volume.rotation_rad], ['缩放', volume.scale], ['镜像', volume.mirror]]);
+    }
+  }
+
+  function disclosure(parent, title) {
+    const section = node('details', '');
+    section.className = 'inspector-details';
+    section.append(node('summary', title));
+    parent.append(section);
+    return section;
+  }
+
+  function fieldTable(parent, rows) {
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    const body = table.createTBody();
+    for (const [key, value] of rows) {
+      if (value === undefined || value === null || value === '') continue;
+      const row = body.insertRow();
+      row.append(node('th', key), node('td', typeof value === 'object' ? JSON.stringify(value) : value));
+    }
+    parent.append(table);
+  }
+
   function renderItem() {
     const categories = Object.keys(data?.features || {});
     $('geometryItem').hidden = !categories.length;
@@ -965,7 +1315,11 @@ window.createStageInspector = function(post, pageId) {
     index.value = clamp(Math.trunc(Number(index.value) || 1), 1, rows.length);
     if ($('geometryItem').open) {
       const row = rows[Number(index.value)-1];
-      $('itemValues').textContent = Object.entries(row).map(([key,value]) => key + '  ' + JSON.stringify(value)).join('\n');
+      const labels = {role:'类型 / 挤出角色', area_mm2:'面积 (mm²)', thickness:'Surface 厚度 (mm)', bridge_angle:'桥接角 (rad)',
+                      extra_perimeters:'额外墙数', width:'线宽 (mm)', height:'层高 (mm)', mm3_per_mm:'每毫米挤出体积 (mm³/mm)',
+                      points:'XY 点 (mm)', rings:'孔洞轮廓 (mm)', region:'区域索引', z:'Z (mm)', tool:'喷头'};
+      $('itemValues').textContent = Object.entries(row).map(([key,value]) => (labels[key] || key) + '  ' +
+                                                           (value === null ? '—' : JSON.stringify(value))).join('\n');
     }
   }
 
@@ -1137,6 +1491,7 @@ window.createStageInspector = function(post, pageId) {
     const value = $('stageLayer').value;
     $('stageLayerNumber').value = value;
     $('stageEdit').hidden = true;
+    resetClear();
     clearTimeout(scrubTimer);
     scrubTimer = setTimeout(() => chooseLayer(value), 130);
   };
@@ -1157,19 +1512,47 @@ window.createStageInspector = function(post, pageId) {
   $('geometryItem').ontoggle = renderItem;
   $('itemCategory').onchange = () => { $('itemIndex').value = 1; renderItem(); };
   $('itemIndex').onchange = renderItem;
-  $('editRegion').onchange = draw;
+  $('editRegion').onchange = () => { resetClear(); draw(); };
   for (const [id, cmd] of [['resume','resume'],['finish','finish']]) $(id).onclick = () => {
     if (state.pause?.page_id === pageId) post({cmd, run_id: state.run_id, checkpoint: state.pause.checkpoint});
   };
-  for (const [id, operation] of [['applyInset','inset'],['clearFill','clear']]) $(id).onclick = () => {
+  function editRequest(operation) {
     const capture = currentCapture();
-    if (!isActive() || editBusy || state.action || scrubTimer !== null || !capture || loaded !==
-        [state.run_id, record.checkpoint, objectId, layer, capture.revision].join(':')) return;
+    const target = editable[step];
+    if (!isActive() || $('stageEdit').hidden || editBusy || state.action || scrubTimer !== null ||
+        state.pause.edit_target !== target || !capture || loaded !==
+        [state.run_id, record.checkpoint, objectId, layer, capture.revision].join(':')) return null;
+    return {revision: capture.revision, target, operation, region: Number($('editRegion').value)};
+  }
+
+  function submitEdit(request) {
+    resetClear();
     editBusy = true;
     $('applyInset').disabled = $('clearFill').disabled = true;
     $('resume').disabled = $('finish').disabled = true;
-    command('edit_layer', {revision:capture.revision, target:editable[step], operation, region:Number($('editRegion').value),
-                           distance:Number($('insetDistance').value)});
+    command('edit_layer', request);
+  }
+
+  function clearKey(request) {
+    return [loaded, request.region].join(':');
+  }
+
+  $('applyInset').onclick = () => {
+    const request = editRequest('inset');
+    if (request) submitEdit({...request, distance: Number($('insetDistance').value)});
+  };
+  $('clearFill').onclick = () => {
+    const request = editRequest('clear');
+    if (request?.target !== 'fill_surfaces') return;
+    clearIntent = clearKey(request);
+    $('clearFill').hidden = true;
+    $('confirmClear').hidden = $('cancelClear').hidden = false;
+  };
+  $('cancelClear').onclick = resetClear;
+  $('confirmClear').onclick = () => {
+    const request = editRequest('clear');
+    if (request?.target === 'fill_surfaces' && clearIntent === clearKey(request)) submitEdit(request);
+    else resetClear();
   };
   canvas.addEventListener('pointerdown', e => {
     if (!camera || (e.button !== 0 && e.button !== 2)) return;
@@ -1441,8 +1824,8 @@ const pageId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(
 const breakpoints = new Set(['posSlice', 'posPrepareInfill', 'posInfill']);
 const Viewer=window.PipelineViewer;
 let viewer=null;try{viewer=new Viewer($('canvas'));}catch(e){$('previewStatus').textContent=e.message;}
-let viewMode='all', panel='stage', lastPause='', stagesKey='', previewFailure='';
-let state=null,selected='posSlice',loaded='',loading=null,pendingRun=null,playing=false,lastFrame=0,responded=Date.now(),lastImport='',importMessage='',pendingLabel='';
+let viewMode='all', panel='stage', lastPause='', stagesKey='', previewFailure='', workspaceReady=false;
+let state=null,selected='posSlice',loaded='',loading=null,pendingRun=null,playing=false,lastFrame=0,responded=Date.now(),lastImport='',importMessage='',pendingModel='';
 const inspector = window.createStageInspector(post, pageId);
 function error(text){$('error').textContent=text||'';$('error').style.display=text?'block':'none';}
 function post(data){
@@ -1456,8 +1839,8 @@ function setPanel(value){
  if(panel==='stage'){stop();inspector.draw();}
  else if(viewer?.data)renderViewer(true);
 }
-$('stageView').onclick=()=>{setPanel('stage');if(state)renderStatus(state);};
-$('gcodeView').onclick=()=>{setPanel('gcode');if(state)renderStatus(state);};
+$('stageView').onclick=()=>{if (!$('stageView').disabled) {setPanel('stage');renderStatus(state);}};
+$('gcodeView').onclick=()=>{if (!$('gcodeView').disabled) {setPanel('gcode');renderStatus(state);}};
 function stop(){playing=false;$('play').textContent='播放';}
 function showPreviewStatus(text, progress, waiting = false) {
  $('placeholder').style.display = 'flex';
@@ -1467,8 +1850,16 @@ function showPreviewStatus(text, progress, waiting = false) {
  if (progress === undefined) bar.removeAttribute('value');
  else bar.value = progress;
 }
+function setPreviewControls(ready) {
+ for (const id of ['fit', 'travel', 'allLayers', 'singleLayer']) $(id).disabled = !ready;
+}
+function pendingStatus(data) {
+ if (!pendingModel) return '已请求切片，等待宿主启动…';
+ return data.objects ? pendingModel + ' · 可以切片当前盘' : '请先导入模型或加入方块';
+}
 function clearResult(){
  stop();
+ setPreviewControls(false);
  $('play').disabled=true;$('top').disabled=true;$('layer').disabled=true;$('seek').disabled=true;
  loaded='';loading=null;previewFailure='';
  if(viewer)viewer.clear();
@@ -1477,18 +1868,26 @@ function clearResult(){
 }
 function renderPreviewStatus(data, arrived, total) {
  if (viewer?.data) return;
+ setPreviewControls(false);
  if (previewFailure || data.preview_error || data.status === 'error' || data.status === 'cancelled') {
   showPreviewStatus(previewFailure || data.preview_error || data.error || '本次切片未完成');
  } else if (loading) {
   const pct = Math.min(100, Math.floor(100 * loading.offset / loading.size));
   showPreviewStatus('正在读取 G-code · ' + pct + '%', pct);
- } else if (pendingRun === data.run_id) {
-  showPreviewStatus(pendingLabel, undefined, pendingLabel.includes('等待宿主'));
+ } else if (pendingRun === data.run_id && !pendingModel) {
+  showPreviewStatus(pendingStatus(data), undefined, true);
  } else if (data.pause && data.pause.step !== 'psGCodePostProcess') {
   showPreviewStatus('切片已暂停 · 继续后生成 G-code');
  } else if (['running','captured'].includes(data.status)) {
-  const labels = {export:'正在生成 G-code', copy:'正在准备 G-code 预览文件'};
+  const labels = {geometry_complete:'几何阶段完成，等待生成 G-code', export:'正在生成 G-code',
+                  postprocess:'G-code 已生成，等待后处理', copy:'正在准备 G-code 预览文件'};
   showPreviewStatus(labels[data.phase] || '正在切片 · 已到达 ' + arrived + ' / ' + total + ' 个阶段', undefined, true);
+ } else if (data.pipeline_notice) {
+  showPreviewStatus(data.pipeline_notice);
+ } else if (pendingRun === data.run_id && pendingModel) {
+  showPreviewStatus(pendingStatus(data));
+ } else if (data.status === 'unobserved') {
+  showPreviewStatus(data.error);
  } else {
   showPreviewStatus('切片完成后在这里查看真实 G-code');
  }
@@ -1501,32 +1900,90 @@ const notes={
  posSimplifyPath:'本阶段视图显示简化后的墙、填充和支撑。对照上一个检查点查看简化变化。'
 };
 function textNode(tag,text){const node=document.createElement(tag);node.textContent=text;return node;}
+const eventNames = {SliceStarted:'开始切片', SliceGeometryFinished:'几何切片', GCodeExportStarted:'开始生成 G-code',
+                    GCodeExportFinished:'生成 G-code', psGCodePostProcess:'G-code 后处理', SlicingJobComplete:'宿主任务'};
+let timelineKey = '';
+function renderTimeline(data) {
+ const rows = data.timeline || [];
+ const key = JSON.stringify([data.run_id, rows]);
+ if (key === timelineKey) return;
+ timelineKey = key;
+ $('jobTimeline').hidden = !rows.length;
+ $('timelineTitle').textContent = '任务时间线' + (data.plate_index >= 0 ? ' · 盘 ' + (data.plate_index + 1) : '');
+ const items = rows.map(row => {
+  const event = document.createElement('li');
+  event.dataset.code = row.code;
+  const instant = new Date(row.time * 1000);
+  const timestamp = textNode('time', instant.toLocaleTimeString());
+  timestamp.dateTime = instant.toISOString();
+  const started = ['SliceStarted', 'GCodeExportStarted'].includes(row.key);
+  const outcome = {Ok:started ? '开始' : '完成', Warn:'警告', Error:'失败'}[row.code] || row.code;
+  const label = row.key === 'SlicingJobComplete' && row.code === 'Warn' ? '已取消' : outcome;
+  const title = eventNames[row.key] || row.key;
+  event.append(timestamp, textNode('span', started && row.code === 'Ok' ? title : title + ' · ' + label));
+  if (row.message && row.code !== 'Ok') event.append(textNode('small', row.message));
+  return event;
+ });
+ $('timelineEvents').replaceChildren(...items);
+}
+function renderCallbackContext(host, record) {
+ const ctx = record.context;
+ if (!ctx) return;
+ const section = document.createElement('details');section.className = 'inspector-details';
+ section.append(textNode('summary', '回调上下文与常用切片配置'));
+ const table = document.createElement('table');table.className = 'data-table';
+ const rows = [['宿主版本', ctx.orca_version], ['回调时已取消', ctx.cancelled == null ? '—' : ctx.cancelled ? '是' : '否'],
+               ['宿主任务 ID', ctx.job_id], ['盘号', ctx.plate_index >= 0 ? ctx.plate_index + 1 : null],
+               ['G-code 输出目标', ctx.host], ['G-code 输出名称', ctx.output_name], ['G-code 工作文件', ctx.gcode_path],
+               ...Object.entries(ctx.config || {})];
+ for (const [key, value] of rows) {
+  if (value === '' || value == null) continue;
+  const row = document.createElement('tr');row.append(textNode('th', key), textNode('td', value));table.append(row);
+ }
+ section.append(table);host.append(section);
+}
 function details(){let node=$('details');node.replaceChildren();if(!state)return;let records=state.records.filter(r=>r.key===selected),stage=state.stages.find(s=>s[0]===selected);node.append(textNode('h2',stage?stage[1]:selected),textNode('code',selected));if(!records.length){node.append(textNode('p','本次尚未收到这个检查点。'));return;}let r=records.at(-1);node.append(textNode('p','本次 '+records.length+' 次'+(selected.startsWith('pos')?'对象阶段':'整盘阶段')+'回调 · '+(r.object_id===null?'整盘 / G-code':'对象 '+r.object_id)));node.append(textNode('small','这是整个阶段完成后的检查点，不是逐层调用。'));
  let columns=document.createElement('div');columns.className='stats';for(const [label,data] of [['上一个对象检查点',r.previous],['当前检查点',r.snapshot]]){let box=document.createElement('div');box.append(textNode('strong',label));if(data){let table=document.createElement('table');for(const [k,v] of Object.entries(data)){let tr=document.createElement('tr');tr.append(textNode('td',k),textNode('td',v));table.append(tr);}box.append(table);}else box.append(textNode('p','未提供'));columns.append(box);}node.append(columns);node.append(textNode('small',notes[selected]||'统计为阶段完成时快照，非函数逐项入参。'));if(r.gcode_bytes)node.append(textNode('p','已捕获 '+r.gcode_bytes.toLocaleString()+' 字节真实 G-code · '+r.host));
+ renderCallbackContext(node, r);
 }
 function renderStatus(data){let oldRun=state?.run_id,oldRevision=state?.gcode_revision;state=data;responded=Date.now();$('objects').textContent=data.objects+' 个对象';
- if(oldRun!==undefined&&oldRun!==data.run_id){clearResult();pendingRun=null;importMessage='';error('');}else if(oldRevision!==undefined&&oldRevision!==data.gcode_revision){clearResult();}
- let labels={idle:'等待切片',running:'正在原生切片',captured:'G-code 已捕获，等待宿主完成',complete:'本次切片完成',error:'本次切片失败',cancelled:'本次切片已取消'};$('status').textContent='任务 '+data.run_id+' · '+(data.pause?'已暂停':labels[data.status]||data.status);
+ if(oldRun!==undefined&&oldRun!==data.run_id){clearResult();pendingRun=null;pendingModel='';importMessage='';error('');}else if(oldRevision!==undefined&&oldRevision!==data.gcode_revision){clearResult();}
+ let labels={idle:'等待切片',running:'正在原生切片',captured:'G-code 已捕获，等待宿主完成',complete:'本次切片完成',error:'本次切片失败',cancelled:'本次切片已取消',unobserved:'原生切片完成 · 无观察结果'};$('status').textContent='任务 '+data.run_id+' · '+(data.pause?'已暂停':labels[data.status]||data.status);
+ renderTimeline(data);
+ const wasReady = workspaceReady;
+ workspaceReady = !data.pipeline_notice;
+ $('workspace').inert = !workspaceReady;
+ const notice = $('pipelineNotice');
+ const noticeText = data.pipeline_notice ? '观察台未启用。' + data.pipeline_notice : '';
+ if (notice.textContent !== noticeText) notice.textContent = noticeText;
+ notice.hidden = workspaceReady;
+ if (!workspaceReady && wasReady) {
+  if (loading) clearResult();
+  else stop();
+ }
  const imp=data.import_state||{id:0,status:'idle'}, importKey=imp.id+':'+imp.status;
- if(importKey!==lastImport){lastImport=importKey;if(imp.status==='complete'){pendingRun=data.run_id;pendingLabel='模型已导入，请点击切片当前盘';clearResult();importMessage='';error('');}else if(imp.status==='cancelled'){importMessage='已取消导入，现有模型不变';}else if(imp.status==='error'){importMessage='模型导入失败';error(imp.error||importMessage);}else if(['open','queued'].includes(imp.status)){importMessage='正在选择或导入模型…';}}
+ if(importKey!==lastImport){lastImport=importKey;if(imp.status==='complete'){pendingRun=data.run_id;pendingModel='模型已导入';clearResult();importMessage='';error('');}else if(imp.status==='cancelled'){importMessage='已取消导入，现有模型不变';}else if(imp.status==='error'){importMessage='模型导入失败';error(imp.error||importMessage);}else if(['open','queued'].includes(imp.status)){importMessage='正在选择或导入模型…';}}
  if(pendingRun===data.run_id&&data.debug_notice?.includes('等待宿主切片超时')){pendingRun=null;error(data.debug_notice);}
  let busy=['running','captured'].includes(data.status)||['open','queued'].includes(imp.status);
- for(const id of ['slice','cube','import','debug','initialLayer'])$(id).disabled=busy;
+ const setupDisabled = busy || !workspaceReady;
+ for (const id of ['cube', 'import', 'debug', 'initialLayer']) $(id).disabled = setupDisabled;
+ $('slice').disabled = setupDisabled || !data.objects;
  if(data.status==='error'||data.status==='cancelled'){if(loaded||loading)clearResult();error(data.error||labels[data.status]);pendingRun=null;}
  if(data.status==='complete'&&data.preview_error){if(loaded||loading)clearResult();error(data.preview_error);}
- if(pendingRun===data.run_id){state={...data,records:[],captures:[]};$('status').textContent=pendingLabel||'等待新的切片任务，请检查宿主提示';}
+ if(pendingRun===data.run_id){state={...data,records:[],captures:[]};$('status').textContent=pendingStatus(data);}
  const pauseKey=data.pause ? data.run_id+':'+data.pause.checkpoint : '';
  const finalReady=!data.pause||data.pause.step==='psGCodePostProcess';
  if(pauseKey && pauseKey!==lastPause && data.pause.page_id===pageId){selected=data.pause.step;setPanel(finalReady?'gcode':'stage');}
  lastPause=pauseKey;
- $('gcodeView').disabled=!finalReady;
+ $('stageView').disabled = !workspaceReady;
+ $('gcodeView').disabled = !workspaceReady || !finalReady;
  const counts=new Map();
  for(const row of state.records)counts.set(row.key,(counts.get(row.key)||0)+1);
  const total = data.stages.length;
  $('arrived').textContent = counts.size + ' / ' + total;
  $('jobProgress').max = total;
  $('jobProgress').value = counts.size;
- const key=JSON.stringify([selected,busy,[...counts]]);
+ const key=JSON.stringify([selected,setupDisabled,workspaceReady,[...counts]]);
  if(stagesKey!==key){
   stagesKey=key;$('stages').replaceChildren();
   data.stages.forEach(([step,label],i)=>{
@@ -1534,7 +1991,7 @@ function renderStatus(data){let oldRun=state?.run_id,oldRevision=state?.gcode_re
    const count=counts.get(step)||0,b=document.createElement('button');
    b.className='stage'+(count?' done':'')+(selected===step?' active':'');
    {
-    const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=breakpoints.has(step);toggle.disabled=busy;
+    const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=breakpoints.has(step);toggle.disabled=setupDisabled;
     toggle.setAttribute('aria-label','在'+label+'暂停');
     toggle.onchange=()=>{if(toggle.checked){breakpoints.add(step);$('debug').checked=true;}else breakpoints.delete(step);};
     row.append(toggle);
@@ -1542,15 +1999,17 @@ function renderStatus(data){let oldRun=state?.run_id,oldRevision=state?.gcode_re
    const dot=textNode('span',count?'✓':String(i+1));dot.className='dot';
    const name=document.createElement('span');name.append(textNode('span',label));const code=textNode('span',step);code.className='key';name.append(code);
    const times=textNode('span',count?count+' 次':'');times.className='times';b.append(dot,name,times);
-   b.onclick=()=>{selected=step;setPanel(step==='psGCodePostProcess'&&finalReady?'gcode':'stage');renderStatus(state);};
+   b.disabled = !workspaceReady;
+   b.onclick=()=>{if (b.disabled) return;selected=step;setPanel(step==='psGCodePostProcess'&&finalReady?'gcode':'stage');renderStatus(state);};
    row.append(b);$('stages').append(row);
   });
   details();
  }
- inspector.update({...state,captures:state.captures||[]},selected);
+ if (workspaceReady) inspector.update({...state,captures:state.captures||[]}, selected, !wasReady);
  if(importMessage&&!['running','captured'].includes(data.status))$('status').textContent=importMessage;
+ if (!workspaceReady) $('status').textContent = '观察台未启用';
  const identity = data.run_id + ':' + data.gcode_revision + ':' + data.gcode_bytes;
- if (panel === 'gcode' && (data.status === 'complete' || data.pause?.step === 'psGCodePostProcess') &&
+ if (workspaceReady && panel === 'gcode' && (data.status === 'complete' || data.pause?.step === 'psGCodePostProcess') &&
      data.gcode_bytes && loaded !== identity && !loading && pendingRun !== data.run_id) {
   if (!viewer) {
    loaded = identity;
@@ -1593,6 +2052,7 @@ function chunk(data) {
   $('seek').value = '1000';
   $('placeholder').style.display = 'none';
   $('play').disabled = $('top').disabled = $('seek').disabled = false;
+  setPreviewControls(true);
   renderViewer(true);
   $('tools').textContent = metadata.tools.map(t => 'T' + t).join(' / ');
  } catch (e) {
@@ -1600,12 +2060,13 @@ function chunk(data) {
  }
 }
 for(const id of ['import','cube','slice'])$(id).onclick=()=>{
+ if ($(id).disabled || !state) return;
  error('');importMessage='';
- if(id==='slice'||id==='cube'){
-  pendingRun=state?.run_id;pendingLabel=id==='slice'?'已请求切片，等待宿主启动…':'方块已加入，请点击切片当前盘';
-  clearResult();$('status').textContent=pendingLabel;
- }
  if(id==='slice'){
+  pendingRun=state.run_id;
+  pendingModel='';
+  clearResult();
+  $('status').textContent=pendingStatus(state);
   selected='posSlice';setPanel('stage');
   post({cmd:id,breakpoints:$('debug').checked?[...breakpoints]:[],layer:Math.max(0,(Math.trunc(Number($('initialLayer').value))||1)-1)});
  }else post({cmd:id});
@@ -1650,6 +2111,13 @@ function connect(attempt){
   }
   if(data.cmd==='status')renderStatus(data);
   if(data.cmd==='gcode_chunk')chunk(data);
+  if(data.cmd==='cube' && workspaceReady){
+   pendingRun=state.run_id;
+   pendingModel='方块已加入';
+   clearResult();
+   $('status').textContent=pendingModel;
+   post({cmd:'status'});
+  }
  });
  post({cmd:'status'});
  setInterval(()=>{post({cmd:'status'});if(Date.now()-responded>10000)$('status').textContent='宿主尚未回复，请检查插件是否启用';},750);

@@ -18,6 +18,7 @@
 namespace Slic3r {
 
 class DynamicConfig;
+class DynamicPrintConfig;
 struct CapabilityConfigEntry
 {
     PluginCapabilityId id;
@@ -91,6 +92,20 @@ public:
 };
 
 EffectiveCapabilityConfig active_capability_config(const PluginCapabilityId& id);
+
+// During synchronous slicing callbacks, resolve process overrides from the worker's configuration.
+class ScopedSlicingPipelineConfig
+{
+public:
+    explicit ScopedSlicingPipelineConfig(const DynamicPrintConfig& config);
+    ~ScopedSlicingPipelineConfig();
+
+    ScopedSlicingPipelineConfig(const ScopedSlicingPipelineConfig&) = delete;
+    ScopedSlicingPipelineConfig& operator=(const ScopedSlicingPipelineConfig&) = delete;
+
+private:
+    const DynamicPrintConfig* m_previous;
+};
 
 class PluginConfig
 {

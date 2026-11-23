@@ -167,6 +167,8 @@ public:
     // Test whether whether there are any slices assigned to this layer.
     bool                    empty() const;
     void                    make_slices();
+    const char*             slice_inset_unavailable_reason() const;
+    void                    inset_slice_region(size_t region_index, double distance_mm);
     // Backup and restore raw sliced regions if needed.
     //FIXME Review whether not to simplify the code by keeping the raw_slices all the time.
     void                    backup_untyped_slices();
@@ -266,6 +268,7 @@ private:
     size_t              m_id;
     PrintObject        *m_object;
     LayerRegionPtrs     m_regions;
+    static thread_local const PrintObject* s_slice_inset_object;
 };
 
 enum SupportInnerType {

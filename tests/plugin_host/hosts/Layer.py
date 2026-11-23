@@ -19,6 +19,7 @@ assert abs(fixture_layer.height - 0.2) < 1e-9
 assert abs(fixture_layer.print_z - 0.2) < 1e-9
 assert abs(fixture_layer.slice_z - 0.1) < 1e-9
 assert fixture_layer.lower_layer is None
+assert fixture_layer.slice_inset_unavailable_reason() is not None
 assert fixture_layer.upper_layer.id == fixture_upper_layer.id
 assert fixture_upper_layer.lower_layer.id == fixture_layer.id
 # 夹具没有做悬垂检测，也没有卷曲线。模型层没有支撑路径；支撑层有，但是空的。

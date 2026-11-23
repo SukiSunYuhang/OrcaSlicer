@@ -22,7 +22,37 @@ class HookProbe(orca.slicing.SlicingPipelineCapabilityBase):
         settings = json.loads(self.get_config())
         stage = ctx.step.name
         event = {"stage": stage, "object": ctx.object is not None,
-                 "print": ctx.print is not None, "host": ctx.host}
+                 "print": ctx.print is not None, "host": ctx.host,
+                 "config_version": self.get_config_version(),
+                 "job_id": getattr(ctx, "job_id", ""),
+                 "plate_index": getattr(ctx, "plate_index", -1)}
+        if settings.get("inset_deck") and stage == "posSlice":
+            layers = ctx.object.layers()
+            event["first_layer_blocked"] = layers[0].slice_inset_unavailable_reason() is not None
+            event["compensated_layer_blocked"] = layers[1].slice_inset_unavailable_reason() is not None
+            try:
+                layers[0].inset_slice_region(0, 0.25)
+            except ValueError:
+                event["first_layer_rejected"] = True
+
+            deck = [layer for layer in layers if layer.slice_z > 6.0]
+            event["edited_layer"] = deck[0].id
+            try:
+                deck[0].inset_slice_region(0, 5.0)
+            except ValueError:
+                event["vanished_surface_rejected"] = True
+            for layer in deck:
+                assert layer.slice_inset_unavailable_reason() is None
+                layer.inset_slice_region(0, 2.0)
+        if settings.get("inset_deck") and stage == "posPerimeters":
+            event["late_inset_blocked"] = ctx.object.layers()[-1].slice_inset_unavailable_reason() is not None
+        if settings.get("check_multipart") and stage == "posSlice":
+            layer = ctx.object.layers()[-1]
+            event["multipart_blocked"] = layer.slice_inset_unavailable_reason() is not None
+            try:
+                layer.inset_slice_region(0, 0.25)
+            except ValueError:
+                event["multipart_rejected"] = True
         if stage == "posPrepareInfill":
             regions = [region for layer in ctx.object.layers()
                        for region in layer.regions()]
@@ -41,6 +71,14 @@ class HookProbe(orca.slicing.SlicingPipelineCapabilityBase):
         if settings.get("fail_at") == stage:
             raise RuntimeError("intentional hook probe failure")
         return orca.ExecutionResult.success()
+
+    def on_lifecycle_event(self, event, ctx):
+        if event.name in ("SliceStarted", "SliceGeometryFinished",
+                         "GCodeExportStarted", "GCodeExportFinished"):
+            trace = Path(orca.host.plugin.storage()) / "lifecycle.jsonl"
+            with trace.open("a", encoding="utf-8") as output:
+                output.write(json.dumps({"event": event.name, "job_id": ctx.job_id,
+                                         "plate_index": ctx.index, "source": ctx.source}) + "\n")
 
 
 @orca.plugin

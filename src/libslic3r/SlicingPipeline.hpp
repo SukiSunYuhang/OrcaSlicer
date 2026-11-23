@@ -36,6 +36,8 @@ struct SlicingPipelineHookContext
     PrintObject*              object{nullptr};
     const DynamicPrintConfig* full_config{nullptr};
     std::string               orca_version;
+    std::string               job_id;
+    int                       plate_index{-1};
     std::string               gcode_path;
     std::string               host;
     std::string               output_name;

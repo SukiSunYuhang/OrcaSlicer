@@ -2170,33 +2170,28 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
     print->set_started(psGCodeExport);
 
     struct GCodeExportEvent {
-        Print* print;
-        const char* path;
+        LifecycleEventContext context;
         bool succeeded = false;
-        GCodeExportEvent(Print* print, const char* path) : print(print), path(path)
+        GCodeExportEvent(Print* print, const char* path) : context(print->slicing_lifecycle_context())
         {
-            LifecycleEventContext ctx;
-            ctx.id = std::to_string(print->model().id().id);
-            ctx.name = print->get_model_name();
-            ctx.code = LifecycleEvtCode::Ok;
-            ctx.msg = path;
-            ctx.cancellation_check = [print]() { return print->canceled(); };
-            fire_lifecycle_event(LifecycleEvent::GCodeExportStarted, ctx);
+            context.msg = path;
+            context.cancellation_check = [print]() { return print->canceled(); };
+            fire_lifecycle_event(LifecycleEvent::GCodeExportStarted, context);
         }
         ~GCodeExportEvent()
         {
             if (succeeded)
                 return;
             try {
-                LifecycleEventContext ctx;
-                ctx.id = std::to_string(print->model().id().id);
-                ctx.name = print->get_model_name();
-                ctx.code = LifecycleEvtCode::Error;
-                ctx.msg = path ? path : "";
-                ctx.cancellation_check = [this]() { return print->canceled(); };
-                fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, ctx);
+                context.code = LifecycleEvtCode::Error;
+                fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, context);
             } catch (...) {
             }
+        }
+        void finish()
+        {
+            succeeded = true;
+            fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, context);
         }
     } export_event(print, path);
 
@@ -2340,16 +2335,7 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
 
     BOOST_LOG_TRIVIAL(info) << "Exporting G-code finished" << log_memory_info();
     print->set_done(psGCodeExport);
-    export_event.succeeded = true;
-    {
-        LifecycleEventContext ctx;
-        ctx.id = std::to_string(print->model().id().id);
-        ctx.name = print->get_model_name();
-        ctx.code = LifecycleEvtCode::Ok;
-        ctx.msg = path;
-        ctx.cancellation_check = [print]() { return print->canceled(); };
-        fire_lifecycle_event(LifecycleEvent::GCodeExportFinished, ctx);
-    }
+    export_event.finish();
 
     if (is_BBL_Printer())
         result->label_object_enabled = m_enable_exclude_object;
