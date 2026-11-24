@@ -2691,8 +2691,12 @@ void MainFrame::init_menubar_as_editor()
 
         fileMenu->AppendSeparator();
 
-        append_menu_item(fileMenu, wxID_ANY, _L("Plugins"), _L("Load and unload plugins"),
-            [](wxCommandEvent&) { wxGetApp().open_plugins_dialog(); }, "", nullptr);
+#ifdef __APPLE__
+        // The Apple menu ignores non-standard custom items, so Plugins stays on the File menu.
+        append_menu_item(fileMenu, wxID_ANY, _L("Plugins"), "",
+            [](wxCommandEvent&) { wxGetApp().open_plugins_dialog(); }, "", nullptr,
+            []() { return true; }, this);
+#endif
 
 #ifndef __APPLE__
         append_menu_item(fileMenu, wxID_EXIT, _L("Quit"), wxString::Format(_L("Quit")),
@@ -3059,6 +3063,14 @@ void MainFrame::init_menubar_as_editor()
             plater()->get_current_canvas3D()->force_set_focus();
         },
         "", nullptr, []() { return true; }, this);
+
+    auto top_menu = m_topbar->GetTopMenu();
+    top_menu->AppendSeparator();
+    append_menu_item(
+        top_menu, wxID_ANY, _L("Plugins") + "\t", "",
+        [](wxCommandEvent&) { wxGetApp().open_plugins_dialog(); },
+        "", nullptr, []() { return true; }, this);
+    top_menu->AppendSeparator();
 
     m_topbar->AddDropDownSubMenu(helpMenu, _L("Help"));
 
