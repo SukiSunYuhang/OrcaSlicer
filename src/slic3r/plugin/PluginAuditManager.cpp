@@ -1465,8 +1465,20 @@ int decide_audited_event(PluginAuditManager&             mgr,
                 is_network_category(category) &&
                 (by_event ? has_any_network_permission(state.permissions)
                           : has_network_permission(state.permissions, key));
-            if (!(permission_list && has_permission(category, by_event, *permission_list, key)) && !granted_network)
-                unresolved.push_back(key);
+            if (!(permission_list && has_permission(category, by_event, *permission_list, key)) && !granted_network) {
+                // Reduce http(s) urllib.Request targets to scheme://host for prompting and persistence
+                // so approving a site covers sub-paths and query strings instead of re-prompting on
+                // every URL. Checked after matching raw `key` so legacy exact-URL grants still work,
+                // and non-http(s) URLs (where normalization returns empty) stay verbatim.
+                std::string grant_key = key;
+                if (!by_event && event_name == "urllib.Request") {
+                    const std::string normalized = PluginAuditManager::normalize_network_url(key);
+                    if (!normalized.empty())
+                        grant_key = normalized;
+                }
+                if (std::find(unresolved.begin(), unresolved.end(), grant_key) == unresolved.end())
+                    unresolved.push_back(std::move(grant_key));
+            }
         }
         if (unresolved.empty())
             return 0;
