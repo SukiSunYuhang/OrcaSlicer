@@ -269,8 +269,14 @@ struct MMU_Graph
                 assert(vertex.color() != vertex.incident_edge()->twin()->cell()->source_index());
                 vertex.color(this->get_border_arc(vertex.incident_edge()->twin()->cell()->source_index()).from_idx);
             } else if (bbox.contains(vertex_point)) {
+                // Never snap a color-divider vertex (an edge separating two differently
+                // painted cells) onto a contour corner: the merge would collapse the paint
+                // boundary and leave part of the slice without a region.
+                const bool is_color_divider =
+                    this->get_border_arc(vertex.incident_edge()->cell()->source_index()).color !=
+                    this->get_border_arc(vertex.incident_edge()->twin()->cell()->source_index()).color;
                 if (auto [contour_pt, c_dist_sqr] = closest_contour_point.find(vertex_point);
-                    contour_pt != nullptr && c_dist_sqr < Slic3r::sqr(3 * SCALED_EPSILON) &&
+                    !is_color_divider && contour_pt != nullptr && c_dist_sqr < Slic3r::sqr(3 * SCALED_EPSILON) &&
                     may_snap_to_corner(*contour_pt, vertex, c_dist_sqr)) {
                     vertex.color(this->get_global_index(contour_pt->m_contour_idx, contour_pt->m_point_idx));
                 } else if (auto [voronoi_pt, v_dist_sqr] = closest_voronoi_point.find(vertex_point);

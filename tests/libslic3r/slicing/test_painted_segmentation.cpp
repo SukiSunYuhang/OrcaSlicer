@@ -8,8 +8,9 @@ using namespace Slic3r;
 
 TEST_CASE("A tiny bend at a paint transition keeps its wall color", "[PaintSegmentation][Voronoi]")
 {
-    // A sub-micron corner and a three-micron corner exercise crossing and snapping independently.
-    const Point corner = GENERATE(Point(-7018863, -25320393), Point(-7016172, -25320830));
+    // A sub-micron corner, a three-micron corner and a corner only 0.4um off the divider
+    // vertex exercise crossing and snapping independently.
+    const Point corner = GENERATE(Point(-7018863, -25320393), Point(-7016172, -25320830), Point(-7016172, -25321230));
     CAPTURE(corner.x(), corner.y());
     const Polygon outline{{-7504065, -25237228}, corner, {-7019172, -25320830}, {-6327717, -25427084}, {41017, -25923087}};
     ColoredLines  contour;
