@@ -182,6 +182,22 @@ public:
         Close();
     }
 
+    const std::string& plugin_key() const { return m_plugin_key; }
+    const std::string& capability() const { return m_capability; }
+    bool               is_modal() const { return m_modal; }
+
+    void destroy_silently()
+    {
+        m_open        = false;
+        m_close_fired = true;
+        release_callbacks();
+        if (m_modal) {
+            EndModal(wxID_CANCEL);
+            return;
+        }
+        Destroy();
+    }
+
 private:
     void release_callbacks()
     {
@@ -427,6 +443,19 @@ public:
             plater->show_dock_pane(this, show);
     }
 
+    const std::string& plugin_key() const { return m_plugin_key; }
+    const std::string& capability() const { return m_capability; }
+
+    void destroy_silently()
+    {
+        m_closing = true;
+        release_callbacks();
+        if (GUI::Plater* plater = GUI::wxGetApp().plater())
+            plater->remove_dock_pane(this);
+        else
+            Destroy();
+    }
+
 private:
     void release_callbacks()
     {
@@ -502,10 +531,11 @@ private:
     bool        m_closing = false;
 };
 
-std::mutex                        g_windows_mutex;
-std::map<int, HostHtmlWindow*>    g_windows;
-std::map<int, HostDockPanel*>     g_dock_panels;
-std::atomic<int>                  g_next_id{1};
+std::mutex                                              g_windows_mutex;
+std::map<int, HostHtmlWindow*>                          g_windows;
+std::map<int, std::pair<std::string, std::string>>      g_window_owners;
+std::map<int, HostDockPanel*>                           g_dock_panels;
+std::atomic<int>                                        g_next_id{1};
 
 HostHtmlWindow* find_window(int id)
 {
@@ -518,6 +548,7 @@ void forget_window(int id)
 {
     std::lock_guard<std::mutex> lock(g_windows_mutex);
     g_windows.erase(id);
+    g_window_owners.erase(id);
 }
 
 void run_on_ui(const std::function<void()>& fn)
@@ -620,7 +651,8 @@ void present_window(const std::shared_ptr<WindowRequest>& request)
         const int id = request->id;
         window->Bind(wxEVT_DESTROY, [id](wxWindowDestroyEvent&) { forget_window(id); });
         std::lock_guard<std::mutex> lock(g_windows_mutex);
-        g_windows[id] = window;
+        g_windows[id]       = window;
+        g_window_owners[id] = {request->plugin_key, request->capability};
     }
 
     if (request->modal) {
@@ -658,6 +690,7 @@ UiWindowHandle open_window(std::string html, std::string title, int width, int h
         {
             std::lock_guard<std::mutex> lock(g_windows_mutex);
             g_windows.emplace(request->id, nullptr);
+            g_window_owners.emplace(request->id, std::make_pair(request->plugin_key, request->capability));
         }
         // Return the handle before ShowModal. The dialog runs on the next UI turn,
         // including when this call came from a page's script message.
@@ -1715,6 +1748,85 @@ void open_host_api_browser()
     } catch (const std::exception& ex) {
         wxMessageBox(wxString::FromUTF8(ex.what()), _L("Host API"), wxOK | wxICON_ERROR, GUI::wxGetApp().mainframe);
     }
+}
+
+void close_host_ui_for_plugin(const std::string& plugin_key)
+{
+    if (plugin_key.empty() || wxTheApp == nullptr)
+        return;
+
+    auto teardown = [plugin_key]() {
+        std::vector<HostHtmlWindow*> windows_to_close;
+        std::vector<HostDockPanel*>  panels_to_close;
+        {
+            std::lock_guard<std::mutex> lock(g_windows_mutex);
+            for (auto it = g_windows.begin(); it != g_windows.end();) {
+                const int id = it->first;
+                HostHtmlWindow* win = it->second;
+                const auto owner_it = g_window_owners.find(id);
+                const bool matches = (win != nullptr && win->plugin_key() == plugin_key) ||
+                                     (owner_it != g_window_owners.end() && owner_it->second.first == plugin_key);
+                if (matches) {
+                    if (win != nullptr)
+                        windows_to_close.push_back(win);
+                    g_window_owners.erase(id);
+                    it = g_windows.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = g_dock_panels.begin(); it != g_dock_panels.end();) {
+                HostDockPanel* panel = it->second;
+                if (panel != nullptr && panel->plugin_key() == plugin_key) {
+                    panels_to_close.push_back(panel);
+                    it = g_dock_panels.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (HostHtmlWindow* win : windows_to_close)
+            win->destroy_silently();
+        for (HostDockPanel* panel : panels_to_close)
+            panel->destroy_silently();
+    };
+
+    if (wxIsMainThread())
+        teardown();
+    else
+        wxTheApp->CallAfter(std::move(teardown));
+}
+
+void set_host_ui_visible_for_capability(const std::string& plugin_key, const std::string& capability, bool visible)
+{
+    if (plugin_key.empty() || capability.empty() || wxTheApp == nullptr)
+        return;
+
+    auto toggle = [plugin_key, capability, visible]() {
+        std::vector<HostHtmlWindow*> windows_to_toggle;
+        std::vector<HostDockPanel*>  panels_to_toggle;
+        {
+            std::lock_guard<std::mutex> lock(g_windows_mutex);
+            for (const auto& [id, win] : g_windows) {
+                if (win != nullptr && !win->is_modal() &&
+                    win->plugin_key() == plugin_key && win->capability() == capability)
+                    windows_to_toggle.push_back(win);
+            }
+            for (const auto& [id, panel] : g_dock_panels) {
+                if (panel != nullptr && panel->plugin_key() == plugin_key && panel->capability() == capability)
+                    panels_to_toggle.push_back(panel);
+            }
+        }
+        for (HostHtmlWindow* win : windows_to_toggle)
+            win->Show(visible);
+        for (HostDockPanel* panel : panels_to_toggle)
+            panel->set_shown(visible);
+    };
+
+    if (wxIsMainThread())
+        toggle();
+    else
+        wxTheApp->CallAfter(std::move(toggle));
 }
 
 } // namespace Slic3r

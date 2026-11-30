@@ -21,6 +21,7 @@
 #include "libslic3r/MixedFilament.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
 #include "slic3r/plugin/PythonInterpreter.hpp"
+#include "slic3r/plugin/host/PluginHostUi.hpp"
 
 // Localization headers: include libslic3r version first so everything in this file
 // uses the slic3r/GUI version (the macros will take precedence over the functions).
@@ -1257,6 +1258,13 @@ void GUI_App::post_init()
     try {
         PluginManager& plugin_mgr = PluginManager::instance();
         if (plugin_mgr.initialize()) {
+            plugin_mgr.subscribe_on_unload_callback(close_host_ui_for_plugin);
+            plugin_mgr.subscribe_on_capability_unload_callback([](const PluginCapabilityId& id) {
+                set_host_ui_visible_for_capability(id.plugin_key, id.name, false);
+            });
+            plugin_mgr.subscribe_on_capability_load_callback([](const PluginCapabilityId& id) {
+                set_host_ui_visible_for_capability(id.plugin_key, id.name, true);
+            });
             plugin_mgr.discover_plugins(false, true);
             for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
                 if (!plugin_mgr.is_plugin_loaded(plugin_key))
