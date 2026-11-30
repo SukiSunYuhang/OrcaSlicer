@@ -1,7 +1,11 @@
 #include "PluginHostUi.hpp"
 
+#include "libslic3r/CutUtils.hpp"
+#include "libslic3r/Geometry.hpp"
+#include "libslic3r/LifecycleEvents.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
@@ -1103,6 +1107,539 @@ void register_host_ui(py::module_& host)
        "Set one object's filament slot. object_id is the id from plate_objects. extruder starts at 1. "
        "Selects that object and applies the object list's filament change. "
        "Raises when the object is missing or the slot is out of range, and then changes nothing.");
+    ui.def(
+        "set_object_orientation",
+        [](size_t object_id, double rx, double ry, double rz, int instance_index, bool drop_to_bed, bool take_snapshot) {
+            if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz))
+                throw py::value_error("rotation angles must be finite numbers in radians");
+            if (instance_index < 0)
+                throw py::value_error("instance_index must be >= 0");
+
+            std::string error;
+            Vec3d out_rotation = Vec3d::Zero();
+            Vec3d out_offset   = Vec3d::Zero();
+            Vec3d out_size_mm  = Vec3d::Zero();
+            {
+                py::gil_scoped_release release;
+                run_on_ui([&] {
+                    try {
+                        GUI::Plater* plater = GUI::wxGetApp().plater();
+                        if (plater == nullptr)
+                            throw std::runtime_error("Plater is not available");
+                        ModelObject* found = nullptr;
+                        size_t found_obj_idx = 0;
+                        const auto& objects = plater->model().objects;
+                        for (size_t i = 0; i < objects.size(); ++i) {
+                            ModelObject* object = objects[i];
+                            if (object != nullptr && object->id().valid() && object->id().id == object_id) {
+                                found = object;
+                                found_obj_idx = i;
+                                break;
+                            }
+                        }
+                        if (found == nullptr)
+                            throw std::runtime_error("That graphic is not on the current plate");
+                        const size_t inst_idx = static_cast<size_t>(instance_index);
+                        if (inst_idx >= found->instances.size() || found->instances[inst_idx] == nullptr)
+                            throw std::out_of_range("instance_index is out of range");
+
+                        GUI::PartPlateList& plate_list = plater->get_partplate_list();
+                        const int plate_idx = plate_list.find_instance(found_obj_idx, inst_idx);
+                        if (plate_idx >= 0 && plate_idx < plate_list.get_plate_count() && plate_list.is_locked(plate_idx))
+                            throw std::runtime_error("This plate is locked");
+
+                        std::unique_ptr<GUI::Plater::TakeSnapshot> snapshot;
+                        if (take_snapshot)
+                            snapshot = std::make_unique<GUI::Plater::TakeSnapshot>(plater, "Orient object");
+
+                        ModelInstance* instance = found->instances[inst_idx];
+                        instance->set_rotation(Vec3d(rx, ry, rz));
+                        found->invalidate_bounding_box();
+                        if (drop_to_bed)
+                            found->ensure_on_bed();
+
+                        out_rotation = instance->get_rotation();
+                        out_offset   = instance->get_offset();
+                        out_size_mm  = found->instance_bounding_box(*instance).size();
+
+                        LifecycleEventContext ctx;
+                        ctx.code = LifecycleEvtCode::Ok;
+                        ctx.msg  = "auto_oriented";
+                        fire_lifecycle_event(LifecycleEvent::ObjectTransformed, ctx);
+                        plater->update();
+                    } catch (const std::exception& ex) {
+                        error = ex.what();
+                    }
+                });
+            }
+            if (!error.empty())
+                throw std::runtime_error(error);
+
+            py::dict result;
+            result["rotation"] = py::make_tuple(out_rotation.x(), out_rotation.y(), out_rotation.z());
+            result["offset"]   = py::make_tuple(out_offset.x(), out_offset.y(), out_offset.z());
+            result["size_mm"]  = py::make_tuple(out_size_mm.x(), out_size_mm.y(), out_size_mm.z());
+            return result;
+        },
+        py::arg("object_id"), py::arg("rx"), py::arg("ry"), py::arg("rz"),
+        py::arg("instance_index") = 0, py::arg("drop_to_bed") = true, py::arg("take_snapshot") = true,
+        "Set one object instance's absolute Euler XYZ rotation (in radians), optionally drop it to the bed "
+        "and record an Undo snapshot, then refresh the 3D view. Returns rotation, offset and size_mm.");
+    ui.def(
+        "cut_object_by_plane",
+        [](size_t object_id, double nx, double ny, double nz, double offset, int instance_index,
+           bool place_on_cut, bool keep_upper, bool keep_lower, bool take_snapshot,
+           py::object connectors_obj, bool fit_to_plate) {
+            if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(nz) || !std::isfinite(offset))
+                throw py::value_error("cut plane normal and offset must be finite numbers");
+            const Vec3d normal(nx, ny, nz);
+            const double norm = normal.norm();
+            if (!(norm > 1e-9))
+                throw py::value_error("cut plane normal must be non-zero");
+            if (instance_index < 0)
+                throw py::value_error("instance_index must be >= 0");
+            if (!keep_upper && !keep_lower)
+                throw py::value_error("at least one of keep_upper or keep_lower must be True");
+
+            struct ConnectorSpec {
+                Vec3d            pos{ Vec3d::Zero() };
+                CutConnectorType type{ CutConnectorType::Dowel };
+                double           radius{ 3.0 };
+                double           depth{ 4.5 };
+                double           radius_tolerance{ 0.15 };
+                double           height_tolerance{ 0.25 };
+            };
+            std::vector<ConnectorSpec> connector_specs;
+            if (!connectors_obj.is_none()) {
+                if (py::isinstance<py::str>(connectors_obj) || py::isinstance<py::bytes>(connectors_obj) ||
+                    !py::isinstance<py::sequence>(connectors_obj))
+                    throw py::value_error("connectors must be None or a sequence of dicts");
+                for (py::handle item : py::reinterpret_borrow<py::sequence>(connectors_obj)) {
+                    if (!py::isinstance<py::dict>(item))
+                        throw py::value_error("each connector entry must be a dict");
+                    py::dict d = py::reinterpret_borrow<py::dict>(item);
+                    if (!d.contains("pos"))
+                        throw py::value_error("connector dict must contain 'pos' (x, y, z)");
+                    py::sequence pos_seq = py::cast<py::sequence>(d["pos"]);
+                    if (py::len(pos_seq) != 3)
+                        throw py::value_error("connector 'pos' must be a 3-element sequence");
+                    ConnectorSpec spec;
+                    spec.pos = Vec3d(py::cast<double>(pos_seq[0]), py::cast<double>(pos_seq[1]), py::cast<double>(pos_seq[2]));
+                    if (!spec.pos.allFinite())
+                        throw py::value_error("connector 'pos' coordinates must be finite numbers");
+                    std::string type_str = d.contains("type") ? py::cast<std::string>(d["type"]) : std::string("dowel");
+                    if (type_str == "dowel")
+                        spec.type = CutConnectorType::Dowel;
+                    else if (type_str == "plug")
+                        spec.type = CutConnectorType::Plug;
+                    else
+                        throw py::value_error("connector type must be 'dowel' or 'plug'");
+                    if (d.contains("radius"))
+                        spec.radius = py::cast<double>(d["radius"]);
+                    if (d.contains("depth"))
+                        spec.depth = py::cast<double>(d["depth"]);
+                    if (d.contains("radius_tolerance"))
+                        spec.radius_tolerance = py::cast<double>(d["radius_tolerance"]);
+                    if (d.contains("height_tolerance"))
+                        spec.height_tolerance = py::cast<double>(d["height_tolerance"]);
+                    if (!std::isfinite(spec.radius) || spec.radius <= 0.5 || spec.radius > 25.0)
+                        throw py::value_error("connector radius must be in (0.5, 25.0] mm");
+                    if (!std::isfinite(spec.depth) || spec.depth < 1.5 || spec.depth > 30.0)
+                        throw py::value_error("connector depth must be in [1.5, 30.0] mm");
+                    if (!std::isfinite(spec.radius_tolerance) || spec.radius_tolerance < 0.0 || spec.radius_tolerance > 2.0)
+                        throw py::value_error("connector radius_tolerance must be in [0.0, 2.0] mm");
+                    if (!std::isfinite(spec.height_tolerance) || spec.height_tolerance < 0.0 || spec.height_tolerance > 2.0)
+                        throw py::value_error("connector height_tolerance must be in [0.0, 2.0] mm");
+                    connector_specs.push_back(spec);
+                }
+            }
+
+            std::string error;
+            std::vector<size_t> out_ids;
+            std::vector<size_t> out_main_ids;
+            std::vector<size_t> out_dowel_ids;
+            std::vector<std::string> out_names;
+            bool out_all_inside_plate = true;
+            size_t out_connector_count = 0;
+            {
+                py::gil_scoped_release release;
+                run_on_ui([&] {
+                    try {
+                        GUI::Plater* plater = GUI::wxGetApp().plater();
+                        if (plater == nullptr)
+                            throw std::runtime_error("Plater is not available");
+                        ModelObject* found = nullptr;
+                        size_t found_obj_idx = 0;
+                        const auto& objects = plater->model().objects;
+                        for (size_t i = 0; i < objects.size(); ++i) {
+                            ModelObject* object = objects[i];
+                            if (object != nullptr && object->id().valid() && object->id().id == object_id) {
+                                found = object;
+                                found_obj_idx = i;
+                                break;
+                            }
+                        }
+                        if (found == nullptr)
+                            throw std::runtime_error("That graphic is not on the current plate");
+                        const size_t inst_idx = static_cast<size_t>(instance_index);
+                        if (inst_idx >= found->instances.size() || found->instances[inst_idx] == nullptr)
+                            throw std::out_of_range("instance_index is out of range");
+
+                        GUI::PartPlateList& plate_list = plater->get_partplate_list();
+                        const int plate_idx = plate_list.find_instance(found_obj_idx, inst_idx);
+                        if (plate_idx >= 0 && plate_idx < plate_list.get_plate_count() && plate_list.is_locked(plate_idx))
+                            throw std::runtime_error("This plate is locked");
+
+                        const Vec3d n_unit = normal / norm;
+                        const Eigen::Matrix3d R_cut = Eigen::Quaterniond::FromTwoVectors(Vec3d::UnitZ(), n_unit).toRotationMatrix();
+                        const Transform3d cut_matrix = Geometry::translation_transform(offset * n_unit) * Transform3d(R_cut);
+
+                        // Clone onto a temporary Model so the original object is untouched if anything fails.
+                        Model tmp_model;
+                        ModelObject* cut_src = tmp_model.add_object(*found);
+
+                        int dowels_count = 0;
+                        size_t conn_idx = 0;
+                        if (keep_upper && keep_lower && !connector_specs.empty()) {
+                            for (const ConnectorSpec& spec : connector_specs) {
+                                // Project strictly onto cut plane dot(n_unit, p) == offset
+                                const Vec3d pos_on_plane = spec.pos + (offset - n_unit.dot(spec.pos)) * n_unit;
+                                TriangleMesh cyl_mesh(its_make_cylinder(1.0, 1.0, 2.0 * PI / 48.0));
+                                ModelVolume* vol = cut_src->add_volume(std::move(cyl_mesh), ModelVolumeType::NEGATIVE_VOLUME);
+                                if (spec.type == CutConnectorType::Dowel) {
+                                    vol->set_transformation(
+                                        Geometry::translation_transform(pos_on_plane) *
+                                        Transform3d(R_cut) *
+                                        Geometry::scale_transform(Vec3d(spec.radius, spec.radius, 2.0 * spec.depth)));
+                                    ++dowels_count;
+                                } else {
+                                    const Vec3d pos_plug = pos_on_plane + n_unit * (0.5 * spec.depth);
+                                    vol->set_transformation(
+                                        Geometry::translation_transform(pos_plug) *
+                                        Transform3d(R_cut) *
+                                        Geometry::scale_transform(Vec3d(spec.radius, spec.radius, spec.depth)));
+                                }
+                                vol->cut_info = { spec.type, static_cast<float>(spec.radius_tolerance), static_cast<float>(spec.height_tolerance) };
+                                vol->name = "Pin-" + std::to_string(++conn_idx);
+                            }
+                            out_connector_count = conn_idx;
+                        }
+
+                        const bool has_connectors = (conn_idx > 0);
+                        const ModelObjectCutAttributes attrs =
+                            only_if(keep_upper, ModelObjectCutAttribute::KeepUpper) |
+                            only_if(keep_lower, ModelObjectCutAttribute::KeepLower) |
+                            only_if(place_on_cut && keep_upper, ModelObjectCutAttribute::PlaceOnCutUpper) |
+                            only_if(place_on_cut && keep_lower, ModelObjectCutAttribute::PlaceOnCutLower) |
+                            only_if(dowels_count > 0, ModelObjectCutAttribute::CreateDowels) |
+                            only_if(!has_connectors && cut_src->cut_id.id().invalid(), ModelObjectCutAttribute::InvalidateCutInfo);
+
+                        Cut cut(cut_src, static_cast<int>(inst_idx), cut_matrix, attrs);
+                        const ModelObjectPtrs& new_objects = cut.perform_with_plane();
+                        if (new_objects.empty())
+                            throw std::runtime_error("Cut plane did not produce any geometry");
+
+                        std::unique_ptr<GUI::Plater::TakeSnapshot> snapshot;
+                        if (take_snapshot)
+                            snapshot = std::make_unique<GUI::Plater::TakeSnapshot>(plater, "Cut object by plane");
+
+                        const size_t dowel_objs = static_cast<size_t>(dowels_count);
+                        const size_t main_count = (new_objects.size() > dowel_objs) ? (new_objects.size() - dowel_objs) : new_objects.size();
+                        if (main_count == 2 && new_objects[0] != nullptr && new_objects[1] != nullptr &&
+                            new_objects[0]->name == new_objects[1]->name) {
+                            new_objects[0]->name += "_A";
+                            new_objects[1]->name += "_B";
+                        }
+
+                        for (ModelObject* obj : new_objects) {
+                            if (obj != nullptr) {
+                                obj->invalidate_bounding_box();
+                                obj->ensure_on_bed();
+                            }
+                        }
+
+                        // Compute exact target plate bounding box so parts never drift outside the printable bed.
+                        GUI::PartPlate* target_plate = (plate_idx >= 0 && plate_idx < plate_list.get_plate_count())
+                            ? plate_list.get_plate(plate_idx)
+                            : plate_list.get_curr_plate();
+                        BoundingBoxf3 plate_bb;
+                        std::vector<BoundingBoxf3> exclude_boxes;
+                        if (target_plate != nullptr) {
+                            plate_bb = target_plate->get_bounding_box(false);
+                            exclude_boxes = target_plate->get_exclude_areas();
+                        }
+                        if (!plate_bb.defined || plate_bb.size().x() < 20.0 || plate_bb.size().y() < 20.0) {
+                            plate_bb = BoundingBoxf3(Vec3d(0.0, 0.0, 0.0), Vec3d(250.0, 250.0, 250.0));
+                        }
+
+                        constexpr double kEdgeMargin = 12.0;
+                        constexpr double kGapMm      = 14.0;
+                        const double bed_min_x = plate_bb.min.x() + kEdgeMargin;
+                        const double bed_max_x = plate_bb.max.x() - kEdgeMargin;
+                        const double bed_min_y = plate_bb.min.y() + kEdgeMargin;
+                        const double bed_max_y = plate_bb.max.y() - kEdgeMargin;
+                        const double usable_x  = std::max(10.0, bed_max_x - bed_min_x);
+                        const double usable_y  = std::max(10.0, bed_max_y - bed_min_y);
+                        const double bed_cx    = 0.5 * (bed_min_x + bed_max_x);
+                        const double bed_cy    = 0.5 * (bed_min_y + bed_max_y);
+
+                        auto move_center_xy = [inst_idx](ModelObject* obj, double tx, double ty) {
+                            if (obj == nullptr || inst_idx >= obj->instances.size())
+                                return;
+                            obj->invalidate_bounding_box();
+                            const BoundingBoxf3 bb = obj->instance_bounding_box(inst_idx);
+                            if (!bb.defined)
+                                return;
+                            Vec3d off = obj->instances[inst_idx]->get_offset();
+                            off.x() += (tx - bb.center().x());
+                            off.y() += (ty - bb.center().y());
+                            obj->instances[inst_idx]->set_offset(off);
+                            obj->invalidate_bounding_box();
+                            obj->ensure_on_bed();
+                        };
+
+                        if (fit_to_plate && main_count == 2 &&
+                            new_objects[0] != nullptr && new_objects[1] != nullptr &&
+                            inst_idx < new_objects[0]->instances.size() &&
+                            inst_idx < new_objects[1]->instances.size()) {
+                            ModelObject* obj_a = new_objects[0];
+                            ModelObject* obj_b = new_objects[1];
+                            const BoundingBoxf3 bb_a0 = obj_a->instance_bounding_box(inst_idx);
+                            const BoundingBoxf3 bb_b0 = obj_b->instance_bounding_box(inst_idx);
+                            if (bb_a0.defined && bb_b0.defined) {
+                                // Choose the best (axis, 90-deg Z-rotation) layout that maximizes clearance inside the plate.
+                                double best_score = -1e18;
+                                int best_axis = 0;
+                                bool best_rot_a = false;
+                                bool best_rot_b = false;
+                                for (int rot_a = 0; rot_a <= 1; ++rot_a) {
+                                    const double ax = rot_a ? bb_a0.size().y() : bb_a0.size().x();
+                                    const double ay = rot_a ? bb_a0.size().x() : bb_a0.size().y();
+                                    for (int rot_b = 0; rot_b <= 1; ++rot_b) {
+                                        const double bx = rot_b ? bb_b0.size().y() : bb_b0.size().x();
+                                        const double by = rot_b ? bb_b0.size().x() : bb_b0.size().y();
+                                        for (int axis = 0; axis <= 1; ++axis) {
+                                            const double tot_x = (axis == 0) ? (ax + bx + kGapMm) : std::max(ax, bx);
+                                            const double tot_y = (axis == 1) ? (ay + by + kGapMm) : std::max(ay, by);
+                                            const double clr = std::min(usable_x - tot_x, usable_y - tot_y);
+                                            const double score = clr - 2.0 * (rot_a + rot_b);
+                                            if (score > best_score) {
+                                                best_score = score;
+                                                best_axis  = axis;
+                                                best_rot_a = (rot_a != 0);
+                                                best_rot_b = (rot_b != 0);
+                                            }
+                                        }
+                                    }
+                                }
+                                if (best_rot_a) {
+                                    Vec3d r = obj_a->instances[inst_idx]->get_rotation();
+                                    r.z() += 0.5 * PI;
+                                    obj_a->instances[inst_idx]->set_rotation(r);
+                                    obj_a->invalidate_bounding_box();
+                                    obj_a->ensure_on_bed();
+                                }
+                                if (best_rot_b) {
+                                    Vec3d r = obj_b->instances[inst_idx]->get_rotation();
+                                    r.z() += 0.5 * PI;
+                                    obj_b->instances[inst_idx]->set_rotation(r);
+                                    obj_b->invalidate_bounding_box();
+                                    obj_b->ensure_on_bed();
+                                }
+                                const BoundingBoxf3 bb_a = obj_a->instance_bounding_box(inst_idx);
+                                const BoundingBoxf3 bb_b = obj_b->instance_bounding_box(inst_idx);
+                                if (best_axis == 0) {
+                                    const double tot_x = bb_a.size().x() + bb_b.size().x() + kGapMm;
+                                    move_center_xy(obj_a, bed_cx - 0.5 * tot_x + 0.5 * bb_a.size().x(), bed_cy);
+                                    move_center_xy(obj_b, bed_cx + 0.5 * tot_x - 0.5 * bb_b.size().x(), bed_cy);
+                                } else {
+                                    const double tot_y = bb_a.size().y() + bb_b.size().y() + kGapMm;
+                                    move_center_xy(obj_a, bed_cx, bed_cy - 0.5 * tot_y + 0.5 * bb_a.size().y());
+                                    move_center_xy(obj_b, bed_cx, bed_cy + 0.5 * tot_y - 0.5 * bb_b.size().y());
+                                }
+                            }
+                        } else if (fit_to_plate && main_count == 1 && new_objects[0] != nullptr) {
+                            move_center_xy(new_objects[0], bed_cx, bed_cy);
+                        }
+
+                        // Place any standalone dowel objects in free non-overlapping spots strictly inside the plate.
+                        if (fit_to_plate && new_objects.size() > main_count) {
+                            struct Rect2D { double x0, y0, x1, y1; };
+                            std::vector<Rect2D> occupied;
+                            for (size_t i = 0; i < main_count; ++i) {
+                                if (new_objects[i] != nullptr && inst_idx < new_objects[i]->instances.size()) {
+                                    const BoundingBoxf3 bb = new_objects[i]->instance_bounding_box(inst_idx);
+                                    if (bb.defined)
+                                        occupied.push_back({ bb.min.x(), bb.min.y(), bb.max.x(), bb.max.y() });
+                                }
+                            }
+                            for (const BoundingBoxf3& ex : exclude_boxes) {
+                                if (ex.defined)
+                                    occupied.push_back({ ex.min.x(), ex.min.y(), ex.max.x(), ex.max.y() });
+                            }
+                            auto overlaps = [&](double cx, double cy, double hw, double hh, double pad) {
+                                for (const Rect2D& r : occupied) {
+                                    if ((cx + hw + pad) > r.x0 && (cx - hw - pad) < r.x1 &&
+                                        (cy + hh + pad) > r.y0 && (cy - hh - pad) < r.y1)
+                                        return true;
+                                }
+                                return false;
+                            };
+                            for (size_t i = main_count; i < new_objects.size(); ++i) {
+                                ModelObject* dowel = new_objects[i];
+                                if (dowel == nullptr || inst_idx >= dowel->instances.size())
+                                    continue;
+                                const BoundingBoxf3 dbb = dowel->instance_bounding_box(inst_idx);
+                                const double hw = dbb.defined ? 0.5 * dbb.size().x() : 4.0;
+                                const double hh = dbb.defined ? 0.5 * dbb.size().y() : 4.0;
+                                const double x_lo = bed_min_x + hw;
+                                const double x_hi = bed_max_x - hw;
+                                const double y_lo = bed_min_y + hh;
+                                const double y_hi = bed_max_y - hh;
+                                double chosen_x = std::clamp(bed_cx, x_lo, x_hi);
+                                double chosen_y = std::clamp(y_lo + 4.0, y_lo, y_hi);
+                                double best_dist2 = 1e18;
+                                bool found_free = false;
+                                constexpr int kGrid = 11;
+                                for (int gy = 0; gy < kGrid; ++gy) {
+                                    const double cy = y_lo + (y_hi - y_lo) * (double(gy) / double(kGrid - 1));
+                                    for (int gx = 0; gx < kGrid; ++gx) {
+                                        const double cx = x_lo + (x_hi - x_lo) * (double(gx) / double(kGrid - 1));
+                                        if (!overlaps(cx, cy, hw, hh, 14.0)) {
+                                            const double d2 = (cx - bed_cx) * (cx - bed_cx) + (cy - bed_cy) * (cy - bed_cy);
+                                            if (d2 < best_dist2) {
+                                                best_dist2 = d2;
+                                                chosen_x = cx;
+                                                chosen_y = cy;
+                                                found_free = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                move_center_xy(dowel, chosen_x, chosen_y);
+                                if (found_free)
+                                    occupied.push_back({ chosen_x - hw, chosen_y - hh, chosen_x + hw, chosen_y + hh });
+                            }
+                        }
+
+                        // Final hard clamp inside plate_bb to guarantee zero out-of-plate warnings when individually possible.
+                        if (fit_to_plate) {
+                            constexpr double kClampMargin = 6.0;
+                            const double cmin_x = plate_bb.min.x() + kClampMargin;
+                            const double cmax_x = plate_bb.max.x() - kClampMargin;
+                            const double cmin_y = plate_bb.min.y() + kClampMargin;
+                            const double cmax_y = plate_bb.max.y() - kClampMargin;
+                            for (ModelObject* obj : new_objects) {
+                                if (obj == nullptr || inst_idx >= obj->instances.size())
+                                    continue;
+                                const BoundingBoxf3 bb = obj->instance_bounding_box(inst_idx);
+                                if (!bb.defined)
+                                    continue;
+                                Vec3d off = obj->instances[inst_idx]->get_offset();
+                                bool moved = false;
+                                if (bb.size().x() <= (cmax_x - cmin_x)) {
+                                    if (bb.min.x() < cmin_x) { off.x() += (cmin_x - bb.min.x()); moved = true; }
+                                    else if (bb.max.x() > cmax_x) { off.x() += (cmax_x - bb.max.x()); moved = true; }
+                                }
+                                if (bb.size().y() <= (cmax_y - cmin_y)) {
+                                    if (bb.min.y() < cmin_y) { off.y() += (cmin_y - bb.min.y()); moved = true; }
+                                    else if (bb.max.y() > cmax_y) { off.y() += (cmax_y - bb.max.y()); moved = true; }
+                                }
+                                if (moved) {
+                                    obj->instances[inst_idx]->set_offset(off);
+                                    obj->invalidate_bounding_box();
+                                }
+                                const BoundingBoxf3 final_bb = obj->instance_bounding_box(inst_idx);
+                                if (final_bb.min.x() < plate_bb.min.x() - 0.1 || final_bb.max.x() > plate_bb.max.x() + 0.1 ||
+                                    final_bb.min.y() < plate_bb.min.y() - 0.1 || final_bb.max.y() > plate_bb.max.y() + 0.1)
+                                    out_all_inside_plate = false;
+                            }
+                        }
+
+                        const size_t created_count = new_objects.size();
+                        plater->apply_cut_object_to_model(found_obj_idx, new_objects);
+
+                        const auto& updated_objects = plater->model().objects;
+                        const size_t start_idx = updated_objects.size() >= created_count ? (updated_objects.size() - created_count) : 0;
+                        for (size_t i = start_idx; i < updated_objects.size(); ++i) {
+                            const ModelObject* mo = updated_objects[i];
+                            if (mo != nullptr && mo->id().valid()) {
+                                const size_t rel_i = i - start_idx;
+                                out_ids.push_back(mo->id().id);
+                                out_names.push_back(mo->name);
+                                if (rel_i < main_count)
+                                    out_main_ids.push_back(mo->id().id);
+                                else
+                                    out_dowel_ids.push_back(mo->id().id);
+                            }
+                        }
+                        if (g_locked_object_id == object_id)
+                            g_locked_object_id = out_ids.empty() ? 0 : out_ids.front();
+
+                        LifecycleEventContext ctx;
+                        ctx.code = LifecycleEvtCode::Ok;
+                        ctx.msg  = "cut_object_by_plane";
+                        fire_lifecycle_event(LifecycleEvent::ObjectTransformed, ctx);
+                    } catch (const std::exception& ex) {
+                        error = ex.what();
+                    }
+                });
+            }
+            if (!error.empty())
+                throw std::runtime_error(error);
+
+            py::list ids_list;
+            for (size_t id : out_ids)
+                ids_list.append(id);
+            py::list main_ids_list;
+            for (size_t id : out_main_ids)
+                main_ids_list.append(id);
+            py::list dowel_ids_list;
+            for (size_t id : out_dowel_ids)
+                dowel_ids_list.append(id);
+            py::list names_list;
+            for (const std::string& name : out_names)
+                names_list.append(name);
+
+            py::dict result;
+            result["created_count"]    = out_ids.size();
+            result["object_ids"]       = std::move(ids_list);
+            result["main_object_ids"]  = std::move(main_ids_list);
+            result["dowel_object_ids"] = std::move(dowel_ids_list);
+            result["object_names"]     = std::move(names_list);
+            result["connector_count"]  = out_connector_count;
+            result["all_inside_plate"] = out_all_inside_plate;
+            return result;
+        },
+        py::arg("object_id"), py::arg("nx"), py::arg("ny"), py::arg("nz"), py::arg("offset"),
+        py::arg("instance_index") = 0, py::arg("place_on_cut") = true,
+        py::arg("keep_upper") = true, py::arg("keep_lower") = true, py::arg("take_snapshot") = true,
+        py::arg("connectors") = py::none(), py::arg("fit_to_plate") = true,
+        "Cut one object by plane dot(n_unit, p_inst) == offset in instance-no-offset space, optionally placing "
+        "both halves flat on their cut faces, adding Dowel/Plug alignment connectors, and packing all pieces "
+        "strictly inside the plate bounds. Records an Undo snapshot and returns created_count, object_ids, "
+        "main_object_ids, dowel_object_ids, object_names, connector_count and all_inside_plate.");
+    ui.def(
+        "arrange_plate",
+        []() {
+            std::string error;
+            {
+                py::gil_scoped_release release;
+                run_on_ui([&] {
+                    try {
+                        GUI::Plater* plater = GUI::wxGetApp().plater();
+                        if (plater == nullptr)
+                            throw std::runtime_error("Plater is not available");
+                        plater->arrange();
+                    } catch (const std::exception& ex) {
+                        error = ex.what();
+                    }
+                });
+            }
+            if (!error.empty())
+                throw std::runtime_error(error);
+        },
+        "Trigger Snapmaker Orca's native automatic plate arrangement (exact 2D polygon nesting and multi-plate packing).");
     ui.def("lock_object", [](size_t object_id) {
         const PlateSnapshot plate = read_plate();
         if (object_id == 0) {

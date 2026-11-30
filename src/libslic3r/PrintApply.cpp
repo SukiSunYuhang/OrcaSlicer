@@ -1385,6 +1385,10 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     size_t num_extruders  = m_config.filament_diameter.size();
     bool   num_extruders_changed  = false;
     if (!full_config_diff.empty() || !pipeline_config_diff.empty()) {
+        // Stop any running background slicing worker before mutating m_placeholder_parser,
+        // m_config, m_default_*_config, and m_full_print_config. Calling invalidate_step(psGCodeExport)
+        // alone does not stop earlier slicing stages that may still read m_full_print_config concurrently.
+        this->call_cancel_callback();
         //BBS: add more logs
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: found full_config_diff changed.")%__LINE__;
         update_apply_status(this->invalidate_step(psGCodeExport));
@@ -1828,6 +1832,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         // The following call may stop the background processing.
         update_apply_status(this->invalidate_state_by_config_options(new_full_config, new_changed_keys));
 
+        // Stop any running background slicing worker before replacing m_full_print_config and defaults.
+        this->call_cancel_callback();
         update_apply_status(this->invalidate_step(psGCodeExport));
 
         if (full_config_diff.empty()) {

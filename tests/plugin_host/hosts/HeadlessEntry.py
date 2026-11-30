@@ -29,6 +29,27 @@ expect(lambda: ui.message("hello"), RuntimeError, "The application is not runnin
 expect(lambda: ui.push_notification(ui.NotificationLevel.RegularNotificationLevel, "hello"),
        RuntimeError, "The application is not running")
 expect(lambda: ui.create_progress_dialog("title", "body"), RuntimeError, "The application is not running")
+expect(lambda: ui.set_object_orientation(1, float("nan"), 0.0, 0.0), ValueError,
+       "rotation angles must be finite numbers in radians")
+expect(lambda: ui.set_object_orientation(1, 0.0, 0.0, 0.0, instance_index=-1), ValueError,
+       "instance_index must be >= 0")
+expect(lambda: ui.set_object_orientation(1, 0.0, 0.0, 0.0), RuntimeError, "The application is not running")
+expect(lambda: ui.cut_object_by_plane(1, float("nan"), 0.0, 1.0, 0.0), ValueError,
+       "cut plane normal and offset must be finite numbers")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 0.0, 0.0), ValueError,
+       "cut plane normal must be non-zero")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0, instance_index=-1), ValueError,
+       "instance_index must be >= 0")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0, keep_upper=False, keep_lower=False), ValueError,
+       "at least one of keep_upper or keep_lower must be True")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0, connectors="bad"), ValueError,
+       "connectors must be None or a sequence of dicts")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0, connectors=[{"pos": [0.0, 0.0, 0.0], "type": "glue"}]), ValueError,
+       "connector type must be 'dowel' or 'plug'")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0, connectors=[{"pos": [0.0, 0.0, 0.0], "radius": 0.1}]), ValueError,
+       "connector radius must be in (0.5, 25.0] mm")
+expect(lambda: ui.cut_object_by_plane(1, 0.0, 0.0, 1.0, 0.0), RuntimeError, "The application is not running")
+expect(lambda: ui.arrange_plate(), RuntimeError, "The application is not running")
 
 expect(lambda: orca.host.add_cube(10), RuntimeError, "OrcaSlicer application is not initialized")
 expect(lambda: orca.host.import_model(), RuntimeError, "OrcaSlicer application is not initialized")

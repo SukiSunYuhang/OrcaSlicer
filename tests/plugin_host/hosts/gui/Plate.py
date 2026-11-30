@@ -14,5 +14,8 @@ if objects:
     assert ui.selected_model()["id"] == locked["id"]
     print("print", ui.current_print())
     print("object", ui.selected_print_object())
+    assert hasattr(ui, "set_object_orientation")
+    assert hasattr(ui, "cut_object_by_plane")
+    assert hasattr(ui, "arrange_plate")
 ui.lock_object(0)
 print("ok")
