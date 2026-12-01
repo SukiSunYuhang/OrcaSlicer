@@ -584,6 +584,8 @@ std::string MixedFilamentManager::serialize_custom_entries()
             ss << ",cm" << mf.ui_mode;
         if (mf.gradient_enabled) {
             ss << ",r1/" << format_invariant_decimal(mf.gradient_start, 4) << '/' << format_invariant_decimal(mf.gradient_end, 4);
+            if (mf.gradient_min_stop_gap != MixedFilament::k_default_gradient_min_stop_gap)
+                ss << ",zlg/" << mf.gradient_min_stop_gap;
             if (!mf.gradient_stop_positions.empty()) {
                 ss << ",p";
                 const auto stops = mixed_gradient_stops(mf, kMaxPhysicalFilaments);
@@ -683,11 +685,12 @@ void MixedFilamentManager::load_custom_entries(const std::string&              s
         float              gradient_start             = 0.8f;
         float              gradient_end               = 0.2f;
         int                cm_mode                    = -1;
+        int                gradient_min_stop_gap      = MixedFilament::k_default_gradient_min_stop_gap;
         std::vector<float> gradient_stop_positions, gradient_solid_widths;
-        if (!parse_row_definition(row, a, b, stable_id, enabled, custom, origin_auto, mix, pointillism_all_filaments,
-                                  gradient_component_ids, gradient_component_weights, manual_pattern, distribution_mode,
-                                  local_z_max_sublayers, component_a_surface_offset, component_b_surface_offset, deleted, gradient_enabled,
-                                  gradient_start, gradient_end, cm_mode, gradient_stop_positions, gradient_solid_widths)) {
+        if (!parse_row_definition(row, a, b, stable_id, enabled, custom, origin_auto, mix, pointillism_all_filaments, gradient_component_ids,
+                                  gradient_component_weights, manual_pattern, distribution_mode, local_z_max_sublayers,
+                                  component_a_surface_offset, component_b_surface_offset, deleted, gradient_enabled, gradient_start,
+                                  gradient_end, cm_mode, gradient_stop_positions, gradient_solid_widths, gradient_min_stop_gap)) {
             ++skipped_rows;
             BOOST_LOG_TRIVIAL(warning) << "MixedFilamentManager::load_custom_entries invalid row format: " << row;
             continue;
@@ -752,6 +755,7 @@ void MixedFilamentManager::load_custom_entries(const std::string&              s
             mf.gradient_start          = gradient_start;
             mf.gradient_stop_positions = gradient_stop_positions;
             mf.gradient_solid_widths   = gradient_solid_widths;
+            mf.gradient_min_stop_gap   = gradient_min_stop_gap;
             mf.gradient_end            = gradient_end;
             disable_pointillism_mode(mf);
 
@@ -791,6 +795,7 @@ void MixedFilamentManager::load_custom_entries(const std::string&              s
         mf.gradient_start          = gradient_start;
         mf.gradient_stop_positions = gradient_stop_positions;
         mf.gradient_solid_widths   = gradient_solid_widths;
+        mf.gradient_min_stop_gap   = gradient_min_stop_gap;
         mf.gradient_end            = gradient_end;
         disable_pointillism_mode(mf);
         rebuilt.push_back(std::move(mf));

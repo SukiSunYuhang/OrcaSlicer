@@ -4100,6 +4100,7 @@ void PresetBundle::build_filament_id_remap(const std::vector<MixedFilament> &old
         std::sort(kept_sorted.begin(), kept_sorted.end());
         kept_sorted.erase(std::unique(kept_sorted.begin(), kept_sorted.end()), kept_sorted.end());
     }
+    const bool physical_slots_deleted = deleting_filament || (!kept_sorted.empty() && new_num_filaments < old_num_filaments);
 
     for (unsigned int old_id = 1; old_id <= unsigned(old_num_filaments); ++old_id) {
         unsigned int mapped = 0;
@@ -4177,7 +4178,11 @@ void PresetBundle::build_filament_id_remap(const std::vector<MixedFilament> &old
                     ++stable_id_hits;
                 }
             }
-            if (!mapped_by_stable_id) {
+            // Physical deletion preserves each surviving row's stable ID. A
+            // renumbered survivor can have the same pair as a removed row.
+            if (!mapped_by_stable_id && physical_slots_deleted && mf.stable_id != 0) {
+                ++missing_hits;
+            } else if (!mapped_by_stable_id) {
                 if (deleting_filament && norm.empty()) {
                     if (a > deleted_1based)
                         --a;

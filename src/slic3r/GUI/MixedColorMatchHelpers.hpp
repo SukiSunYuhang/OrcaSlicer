@@ -133,7 +133,8 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
                                                           int                                min_component_percent = 0,
                                                           int                                max_component_percent = 100,
                                                           bool                               check_compatible      = true,
-                                                          const MixedFilamentDisplayContext* context               = nullptr);
+                                                          const MixedFilamentDisplayContext* context               = nullptr,
+                                                          const std::vector<unsigned int>&   exclude_ids           = {});
 
 // Preview-only callers share a published immutable palette. Background recipe
 // searches receive an explicit snapshot through their API instead.
@@ -222,6 +223,18 @@ struct ColorMappingEntry
 };
 
 /// Result of a full batch color-matching operation.
+struct DecomposeSlot
+{
+    std::string preset_name;
+    std::string color_hex;
+    std::string filament_type;
+
+    bool operator==(const DecomposeSlot& rhs) const
+    {
+        return preset_name == rhs.preset_name && color_hex == rhs.color_hex && filament_type == rhs.filament_type;
+    }
+};
+
 struct BatchMatchResult
 {
     std::vector<unsigned int>      selected_physical_ids;
@@ -239,7 +252,13 @@ struct BatchMatchResult
     // launch_background_match worker lambda (value projection -- treat as derived
     // data, do not mutate elsewhere).
     std::vector<std::string>       recommended_physical_family_names;
+    std::vector<DecomposeSlot>     actual_physical_presets;
 };
+
+bool batch_match_recipe_fits_palette(const MixedColorMatchRecipeResult& recipe, size_t physical_count);
+
+bool batch_match_would_exceed_recipe_limit(const BatchMatchResult& result, const MixedFilamentManager& manager,
+                                         size_t source_physical_count, size_t destination_count);
 
 /// Extract all unique colors from a multi-color 3D model.
 /// Uses ModelVolume::get_extruders() → Print::config().filament_colour[].

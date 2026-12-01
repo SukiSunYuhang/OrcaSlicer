@@ -16488,3 +16488,227 @@ msgstr "耗材 %d 混色比例过低，可能会影响混色效果。"
 
 msgid "Filament %d mix ratio is too high and may affect the mixing result."
 msgstr "耗材 %d 混色比例过高，可能会影响混色效果。"
+
+msgid "Add Mixed Filament"
+msgstr "添加混色耗材"
+
+msgid "Custom Mixing"
+msgstr "自定义混色"
+
+msgid "Specified Colors"
+msgstr "指定颜色混色"
+
+msgid "CMYW / CMYG"
+msgstr "CMYW / CMYG 混色"
+
+msgid "Mix filaments by ratio, layer sequence, or gradient."
+msgstr "按比例、循环顺序或渐变方式混合耗材。"
+
+msgid "Replace missing project colors or match a specific color."
+msgstr "近似替换项目中缺少的颜色，或匹配指定颜色。"
+
+msgid "Match project colors with the CMYW or CMYG filament set."
+msgstr "使用 CMYW 或 CMYG 耗材套装匹配项目颜色。"
+
+msgid "Full Spectrum filaments are unavailable for the current nozzle."
+msgstr "当前喷嘴没有可用的 Full Spectrum 耗材预设。"
+
+msgid "Color mixing needs at least two filaments. Add another filament now?"
+msgstr "混色至少需要两根耗材丝。是否添加一根耗材丝？"
+
+msgid "The mixed filament could not be added. Check the selected filaments and the project filament limit."
+msgstr "无法添加混色耗材。请检查所选耗材和项目耗材数量上限。"
+
+msgid "Decompose"
+msgstr "拆解"
+
+msgid "Decompose Now"
+msgstr "立即拆解"
+
+msgid "Match Now"
+msgstr "立即匹配"
+
+msgid "Stop Decomposition"
+msgstr "停止拆解"
+
+msgid "Printing filaments changed. Decompose again to update the results."
+msgstr "用于打印的耗材丝已变更，请重新拆解查看结果。"
+
+msgid "Click Decompose Now to view the results."
+msgstr "点击立即拆解按钮查看拆解结果。"
+
+msgid "Click Match Now to view the results."
+msgstr "点击立即匹配按钮查看匹配结果。"
+
+msgid "Actual Printing Filaments"
+msgstr "实际用于打印的耗材丝"
+
+msgid "Sync Filaments"
+msgstr "同步耗材"
+
+msgid "Choose the filaments you have. The project colors are mapped to those filaments and their mixtures."
+msgstr "选择你实际拥有的耗材。项目颜色将映射到这些耗材或它们的混色配方。"
+
+msgid "Hide Instructions"
+msgstr "收起说明"
+
+msgid "Show Instructions"
+msgstr "展开说明"
+
+msgid "Change filament color"
+msgstr "更改耗材颜色"
+
+msgid "Add at least two filaments to decompose colors."
+msgstr "拆解请添加至少两个耗材。"
+
+msgid "This mode uses only the first four synchronized filaments."
+msgstr "此模式仅使用同步到的前四根耗材。"
+
+msgid "Project Filaments"
+msgstr "项目耗材丝"
+
+msgid "System Presets"
+msgstr "系统预设"
+
+msgid "User Presets"
+msgstr "用户预设"
+
+#, c-format
+msgid "Use filament %d as the target color"
+msgstr "使用 %d 号耗材的颜色作为目标色"
+
+msgid "Proportion of each filament in the mix. Drag the slider to change the ratio."
+msgstr "各耗材在混色中所占的比例，拖动滑块调整。"
+
+msgid "Color Preview"
+msgstr "颜色预览"
+
+msgid "Layer Preview"
+msgstr "层预览"
+
+msgid "Recalculate the recipe for the target color."
+msgstr "按目标颜色重新计算配方。"
+
+msgid "The smallest share any filament can have. Raise it to avoid colors too subtle to print reliably."
+msgstr "单根耗材可占的最小比例。调高可避免比例过低、打印效果不明显的颜色。"
+
+msgid "Calculating closest supported mix..."
+msgstr "正在计算最接近的可用混色……"
+
+msgid "No usable mixing recipe was found."
+msgstr "未找到可用的混色方案。"
+
+msgid "Set the color position in the gradient or the transition midpoint between the surrounding colors."
+msgstr "调整颜色在渐变中的位置，或两种相邻颜色的过渡重心。"
+
+msgid "Restore evenly spaced colors, centered transitions, and the default advanced settings."
+msgstr "恢复等距色标、居中的过渡重心和默认高级参数。"
+
+msgid "Advanced settings"
+msgstr "高级设置"
+
+msgid "Solid-color width:"
+msgstr "纯色带宽度："
+
+msgid "Minimum distance between neighboring colors, as a percentage of the complete gradient."
+msgstr "相邻色标之间的最小距离，以整个渐变长度的百分比表示。"
+
+msgid "Transition midpoint:"
+msgstr "过渡重心："
+
+msgid "The color mapping is incomplete or contains unavailable filaments. Calculate it again before applying."
+msgstr "颜色映射不完整或包含不可用耗材。请重新计算后再应用。"
+
+#, c-format
+msgid "Replace the current %d project filaments with %d selected filaments? Filaments %d through %d and mixes that still use them will be removed. This change cannot be undone."
+msgstr "是否将当前 %d 根项目耗材替换为所选的 %d 根耗材？第 %d 至 %d 号耗材和仍引用它们的混色耗材将被删除。此操作不可撤销。"
+
+msgid "Apply Filament Decomposition"
+msgstr "应用耗材拆解结果"
+
+msgid "A printer filament has no matching compatible preset or valid color. Set it in the printer and try again."
+msgstr "打印机上的耗材缺少兼容预设或有效颜色。请在打印机中设置后重试。"
+
+msgid "Filament decomposition supports up to four printer filaments."
+msgstr "耗材拆解最多支持四根打印机耗材。"
+
+msgid "Enter a filament cycle pattern."
+msgstr "请输入耗材循环列表。"
+
+msgid "This decomposition exceeds the mixed filament limit. Reduce the project's mixed filaments or change the selected printing filaments and try again."
+msgstr "此拆解方案超过混色耗材上限。请减少项目中的混色耗材，或调整选用于打印的耗材后重试。"
+
+msgid "Full Spectrum"
+msgstr "Full Spectrum 混色"
+
+msgid "Learn more"
+msgstr "了解更多"
+
+msgid "Decomposition Results"
+msgstr "耗材拆解结果"
+
+msgid "Matching Results"
+msgstr "匹配结果"
+
+msgid "CMYW Filament Setup"
+msgstr "CMYW 耗材配置"
+
+msgid "CMYG Filament Setup"
+msgstr "CMYG 耗材配置"
+
+msgid "These filaments will be added to the project."
+msgstr "下列耗材将被添加到项目的耗材列表中。"
+
+msgid "Effect Preview"
+msgstr "效果预览"
+
+msgid "Mixing Result"
+msgstr "混色结果"
+
+msgid "Choose a filament above or enter a Hex color. The slicer mixes two or three filaments to match it."
+msgstr "选择上方的耗材，或输入 Hex 色值。切片软件会用两到三根耗材匹配目标色。"
+
+msgid "Recommendations are calculated from the filaments in your list."
+msgstr "根据列表中的耗材计算推荐配方。"
+
+msgid "This match exceeds the mixed filament limit. Reduce the project's mixed filaments and try again."
+msgstr "此匹配方案超过混色耗材上限。请减少项目中的混色耗材后重试。"
+
+msgid "Mix different colors from your filament list to create more colors."
+msgstr "手动混合列表中的耗材，\n调出更多颜色。"
+
+msgid "Choose a color and get a mixing recipe based on your filaments."
+msgstr "选定目标颜色，系统会根据\n您的耗材推荐混色方案。"
+
+msgid "Match 2,000+ colors with the official Snapmaker CMYW filament set."
+msgstr "Snapmaker 官方 CMYW 耗材套装\n可匹配 2000 多种颜色。"
+
+msgid "Select filaments to mix"
+msgstr "选择用于混色的耗材"
+
+msgid "Click a filament above or enter its number below. Use square brackets for filament numbers above 9."
+msgstr "点击上方耗材丝或在下方输入耗材编号加入循环列表，大于 9 的编号用方括号表示。"
+
+msgid "Color mixing needs at least two filaments. There is only one in your list. Add another filament now?"
+msgstr "混色至少需要两根耗材丝。当前列表只有一根耗材丝，是否添加一根？"
+
+msgid "Edit Mixed Filament"
+msgstr "编辑混色耗材"
+
+msgid "Cycle Pattern"
+msgstr "循环列表"
+
+msgid "Decomposition Result"
+msgstr "拆解结果"
+
+msgid "Decompose Mode"
+msgstr "拆解模式"
+
+msgid "CMYW Mixing"
+msgstr "CMYW 混色"
+
+msgid "CMYG Mixing"
+msgstr "CMYG 混色"
+
+msgid "Printer Filaments"
+msgstr "打印机耗材"

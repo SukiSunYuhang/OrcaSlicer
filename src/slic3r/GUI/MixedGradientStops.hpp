@@ -3,12 +3,15 @@
 #include "MixedColorMatchHelpers.hpp"
 #include "I18N.hpp"
 #include "MFDTheme.hpp"
+#include "Widgets/Accordion.hpp"
+#include "Widgets/Button.hpp"
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/Label.hpp"
 #include "Widgets/TextInput.hpp"
 #include "wxExtensions.hpp"
 #include <wx/stattext.h>
 #include <wx/sizer.h>
+#include <wx/scrolwin.h>
 #include <wx/dcbuffer.h>
 #include <wx/panel.h>
 #include <wx/textctrl.h>
@@ -17,6 +20,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace Slic3r::GUI {
 
@@ -137,12 +141,14 @@ class MixedGradientStops : public wxPanel
 public:
     using Recipe = std::function<MixedFilament()>;
     MixedGradientStops(wxWindow*                                      parent,
+                       wxBoxSizer&                                    title_row,
                        Recipe                                         recipe,
                        MixedFilamentDisplayContext                    context,
                        std::function<void(const std::vector<float>&)> changed,
                        std::function<void(const std::vector<float>&)> widths_changed,
                        std::vector<wxString>                          filament_names,
-                       std::function<void(size_t, int)>               filament_changed)
+                       std::function<void(size_t, int)>               filament_changed,
+                       std::function<void(int)>                       gap_changed = {})
         : wxPanel(parent)
         , m_recipe(std::move(recipe))
         , m_context(std::move(context))
@@ -150,6 +156,7 @@ public:
         , m_widths_changed(std::move(widths_changed))
         , m_filament_names(std::move(filament_names))
         , m_filament_changed(std::move(filament_changed))
+        , m_gap_changed(std::move(gap_changed))
     {
         MFDTheme::apply_window(this);
         auto* sizer = new wxBoxSizer(wxVERTICAL);
@@ -177,46 +184,60 @@ public:
             if (m_selected % 2 == 0 && selected != wxNOT_FOUND && m_filament_changed)
                 m_filament_changed(m_selected / 2, selected);
         });
-        // One row for both numbers: position on the left, solid width against the right edge,
-        // directly above the gap field.
         auto* row        = new wxBoxSizer(wxHORIZONTAL);
         m_position_label = label(this, _L("Position:"));
         row->Add(m_position_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
         m_position_box = input(this, "0.0");
         m_position     = m_position_box->GetTextCtrl();
+        m_position_box->SetToolTip(_L("Set the color position in the gradient or the transition midpoint between the surrounding colors."));
         m_position_box->Enable(false);
         row->Add(m_position_box, 0, wxALIGN_CENTER_VERTICAL);
-        row->AddStretchSpacer();
-        m_width_panel = new wxPanel(this);
-        MFDTheme::apply_window(m_width_panel);
-        auto* width_row = new wxBoxSizer(wxHORIZONTAL);
-        // Shortened from "Solid-color width:" so both fields fit one row.
-        width_row->Add(label(m_width_panel, _L("Solid width:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        auto* width_box = input(m_width_panel, "3.0");
-        m_width         = width_box->GetTextCtrl();
-        width_row->Add(width_box, 0, wxALIGN_CENTER_VERTICAL);
-        m_width_panel->SetSizer(width_row);
-        m_width_panel->SetToolTip(
-            _L("Width of this solid color as a percentage of the complete gradient. Drag the square handles below the bar to adjust it."));
-        row->Add(m_width_panel, 0, wxALIGN_CENTER_VERTICAL);
-        m_width_panel->Hide();
+        m_reset = new Button(parent, wxEmptyString, "revert_btn", wxBORDER_NONE, 14);
+        m_reset->SetPaddingSize(FromDIP(wxSize(4, 4)));
+        m_reset->SetBorderWidth(0);
+        m_reset->SetBackgroundColor(StateColor());
+        m_reset->SetName(_L("Reset"));
+        m_reset->SetToolTip(_L("Restore evenly spaced colors, centered transitions, and the default advanced settings."));
+        m_reset->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { reset_recipe(); });
+        title_row.Add(m_reset, 0, wxALIGN_CENTER_VERTICAL);
         sizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, side);
-        // The minimum gap still limits how close two handles can be dragged, at DEFAULT_GAP,
-        // but its row is not shown. SHOW_GAP_ROW brings the controls back.
+
+        auto* advanced       = new Accordion(this, _L("Advanced settings"), true);
+        advanced->Bind(wxEVT_PAINT, [advanced](wxPaintEvent&) {
+            wxPaintDC dc(advanced);
+            dc.SetBackground(wxBrush(MFDTheme::card_background()));
+            dc.Clear();
+        });
+        auto* advanced_body  = advanced->get_body_panel();
+        auto* advanced_sizer = advanced->get_body_sizer();
+        auto* width_panel    = new wxPanel(advanced_body);
+        MFDTheme::apply_window(width_panel);
+        auto* width_row = new wxBoxSizer(wxHORIZONTAL);
+        width_row->Add(label(width_panel, _L("Solid-color width:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_width_box = input(width_panel, "3.0");
+        m_width     = m_width_box->GetTextCtrl();
+        width_row->Add(m_width_box, 0, wxALIGN_CENTER_VERTICAL);
+        width_panel->SetSizer(width_row);
+        width_panel->SetToolTip(_L("Select an interior color stop to adjust its solid band as a percentage of the complete gradient."));
+        advanced_sizer->Add(width_panel, 0, wxEXPAND | wxALL, FromDIP(8));
         auto* gap_row = new wxBoxSizer(wxHORIZONTAL);
-        gap_row->Add(label(this, _L("Min Stop Gap:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-        m_gap_slider = new MixedGradientGapSlider(this, DEFAULT_GAP, 0, 50);
+        gap_row->Add(label(advanced_body, _L("Min Stop Gap:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+        m_gap_slider = new MixedGradientGapSlider(advanced_body, DEFAULT_GAP, 0, MixedFilament::k_max_gradient_min_stop_gap);
+        m_gap_slider->SetToolTip(_L("Minimum distance between neighboring colors, as a percentage of the complete gradient."));
         gap_row->Add(m_gap_slider, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-        auto* gap_box = input(this, wxString::Format("%d", DEFAULT_GAP));
+        auto* gap_box = input(advanced_body, wxString::Format("%d", DEFAULT_GAP));
         m_gap         = gap_box->GetTextCtrl();
+        gap_box->SetToolTip(m_gap_slider->GetToolTipText());
         gap_row->Add(gap_box, 0, wxALIGN_CENTER_VERTICAL);
-        sizer->Add(gap_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, side);
-        sizer->Show(gap_row, SHOW_GAP_ROW, true);
+        advanced_sizer->Add(gap_row, 0, wxEXPAND | wxALL, FromDIP(8));
+        sizer->Add(advanced, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, side);
+        advanced->set_on_toggle([this](bool) { relayout(); });
         SetSizer(sizer);
         auto position_changed = [this](wxEvent& event) {
             double     pct;
             const auto stops = mixed_gradient_stops(m_recipe(), m_context.num_physical);
-            if (m_position->GetValue().ToDouble(&pct) && std::isfinite(pct) && m_selected > 0 && m_selected + 1 < stops.size()) {
+            if (m_position->GetValue().ToDouble(&pct) && std::isfinite(pct) && pct >= 0.0 && pct <= 100.0 && m_selected > 0 &&
+                m_selected + 1 < stops.size()) {
                 double t = pct / 100.0;
                 if (m_selected % 2 != 0)
                     t = stops[m_selected - 1] + t * (stops[m_selected + 1] - stops[m_selected - 1]);
@@ -227,7 +248,7 @@ public:
         };
         auto width_changed = [this](wxEvent& event) {
             double pct;
-            if (m_width->GetValue().ToDouble(&pct) && std::isfinite(pct))
+            if (m_width->GetValue().ToDouble(&pct) && std::isfinite(pct) && pct >= 0.0 && pct <= 100.0)
                 set_width(pct / 100.0);
             sync_position();
             event.Skip();
@@ -239,16 +260,16 @@ public:
         m_position->Bind(wxEVT_TEXT_ENTER, position_changed);
         m_position->Bind(wxEVT_KILL_FOCUS, position_changed);
         m_gap_slider->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) { set_gap(m_gap_slider->GetValue()); });
-        auto gap_changed = [this](wxEvent& event) {
+        auto commit_gap = [this](wxEvent& event) {
             long pct;
-            if (m_gap->GetValue().ToLong(&pct))
-                set_gap(int(std::clamp(pct, 0L, long(m_gap_slider->GetMax()))));
+            if (m_gap->GetValue().ToLong(&pct) && pct >= 0 && pct <= m_gap_slider->GetMax())
+                set_gap(int(pct));
             else
                 m_gap->ChangeValue(wxString::Format("%d", m_gap_slider->GetValue()));
             event.Skip();
         };
-        m_gap->Bind(wxEVT_TEXT_ENTER, gap_changed);
-        m_gap->Bind(wxEVT_KILL_FOCUS, gap_changed);
+        m_gap->Bind(wxEVT_TEXT_ENTER, commit_gap);
+        m_gap->Bind(wxEVT_KILL_FOCUS, commit_gap);
         m_canvas->Bind(wxEVT_PAINT, [this](wxPaintEvent&) { paint(); });
         m_canvas->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
             const auto stops = mixed_gradient_stops(m_recipe(), m_context.num_physical);
@@ -320,21 +341,26 @@ public:
     }
     void refresh_recipe()
     {
-        const auto stops   = mixed_gradient_stops(m_recipe(), m_context.num_physical);
-        const int  max_gap = stops.size() > 1 ? int(100 / (stops.size() - 1)) : 50;
-        // With the row hidden nothing can raise the gap again after more colors lowered it,
-        // so it is taken from the default each time instead of from its last value.
-        const int gap = std::min(SHOW_GAP_ROW ? m_gap_slider->GetValue() : DEFAULT_GAP, max_gap);
+        const auto entry   = m_recipe();
+        const auto stops   = mixed_gradient_stops(entry, m_context.num_physical);
+        const int  max_gap = stops.size() > 1 ? std::min(MixedFilament::k_max_gradient_min_stop_gap, int(200 / (stops.size() - 1))) :
+                                                MixedFilament::k_max_gradient_min_stop_gap;
+        const int  gap     = std::clamp(entry.gradient_min_stop_gap, 0, max_gap);
         m_gap_slider->SetRange(0, max_gap);
-        m_gap_slider->SetValue(gap);
-        m_gap->ChangeValue(wxString::Format("%d", gap));
+        if (gap != entry.gradient_min_stop_gap)
+            set_gap(gap);
+        else {
+            m_gap_slider->SetValue(gap);
+            m_gap->ChangeValue(wxString::Format("%d", gap));
+        }
         sync_position();
         m_canvas->Refresh();
     }
 
 private:
-    static constexpr bool SHOW_GAP_ROW = false; // the "Min Stop Gap" slider and field
-    static constexpr int  DEFAULT_GAP  = 10;    // percent of the gradient
+    static constexpr int   DEFAULT_GAP        = MixedFilament::k_default_gradient_min_stop_gap;
+    static constexpr float DEFAULT_WIDTH      = 0.03f;
+    static constexpr float MIN_HANDLE_SPACING = 0.0001f;
 
     wxStaticText* label(wxWindow* parent, const wxString& text)
     {
@@ -351,12 +377,71 @@ private:
         result->SetMinSize(size);
         return result;
     }
+    void relayout()
+    {
+        for (wxWindow* window = this; window; window = window->GetParent()) {
+            window->Layout();
+            if (auto* scrolled = dynamic_cast<wxScrolledWindow*>(window))
+                scrolled->FitInside();
+            if (window->IsTopLevel())
+                break;
+        }
+    }
+    static double transition_fraction(const std::vector<float>& stops, size_t transition)
+    {
+        const double span = stops[transition + 1] - stops[transition - 1];
+        return span > 0.0 ? (stops[transition] - stops[transition - 1]) / span : 0.5;
+    }
+    static float transition_position(float start, float end, double fraction)
+    {
+        if (end - start <= 2.f * MIN_HANDLE_SPACING)
+            return (start + end) * 0.5f;
+        return std::clamp(float(start + (end - start) * fraction), start + MIN_HANDLE_SPACING, end - MIN_HANDLE_SPACING);
+    }
+    std::pair<float, float> stop_bounds(const std::vector<float>& stops) const
+    {
+        if (m_selected % 2 != 0)
+            return {stops[m_selected - 1] + MIN_HANDLE_SPACING, stops[m_selected + 1] - MIN_HANDLE_SPACING};
+        const float gap = std::max(m_gap_slider->GetValue() / 100.f, 2.f * MIN_HANDLE_SPACING);
+        return {stops[m_selected - 2] + gap, stops[m_selected + 2] - gap};
+    }
+    bool uses_default_settings(const MixedFilament& entry, const std::vector<float>& stops) const
+    {
+        if (entry.gradient_min_stop_gap != DEFAULT_GAP)
+            return false;
+        for (size_t i = 1; i + 1 < stops.size(); ++i)
+            if (std::abs(stops[i] - float(i) / float(stops.size() - 1)) > MIN_HANDLE_SPACING)
+                return false;
+        const auto widths = mixed_gradient_solid_half_widths(entry, m_context.num_physical,
+                                                             m_context.preview_settings.gradient_middle_window);
+        for (size_t i = 1; i + 1 < widths.size(); ++i)
+            if (std::abs(2.f * widths[i] - DEFAULT_WIDTH) > MIN_HANDLE_SPACING)
+                return false;
+        return true;
+    }
+    void reset_recipe()
+    {
+        auto entry = m_recipe();
+        entry.gradient_stop_positions.clear();
+        const auto stops = mixed_gradient_stops(entry, m_context.num_physical);
+        if (stops.size() < 3)
+            return;
+        std::vector<float> widths((stops.size() + 1) / 2, DEFAULT_WIDTH);
+        widths.front() = 0.f;
+        widths.back()  = 0.f;
+        m_changed(stops);
+        m_widths_changed(widths);
+        if (m_gap_changed)
+            m_gap_changed(DEFAULT_GAP);
+        refresh_recipe();
+    }
     void sync_position()
     {
-        const auto stops = mixed_gradient_stops(m_recipe(), m_context.num_physical);
+        const auto entry = m_recipe();
+        const auto stops = mixed_gradient_stops(entry, m_context.num_physical);
         if (m_selected >= stops.size())
             m_selected = 0;
-        const auto ids                = mixed_gradient_components(m_recipe(), m_context.num_physical);
+        const auto ids                = mixed_gradient_components(entry, m_context.num_physical);
         const bool color_stop         = m_selected % 2 == 0 && m_selected / 2 < ids.size();
         bool       changed_visibility = m_filament_combo->IsShown() != color_stop;
         m_filament_combo->Show(color_stop);
@@ -372,27 +457,26 @@ private:
             m_filament_combo->SetIcon(create_scaled_bitmap("drop_down", m_filament_combo, 16));
         }
         double position = stops.empty() ? 0.0 : stops[m_selected];
-        if (m_selected % 2 != 0) {
-            const double range = stops[m_selected + 1] - stops[m_selected - 1];
-            position           = range > 1e-6 ? (position - stops[m_selected - 1]) / range : 0.5;
-        }
-        m_position_label->SetLabel(m_selected % 2 != 0 ? _L("Position (relative):") : _L("Position:"));
+        if (m_selected % 2 != 0)
+            position = transition_fraction(stops, m_selected);
+        m_position_label->SetLabel(m_selected % 2 != 0 ? _L("Transition midpoint:") : _L("Position:"));
         m_position->ChangeValue(wxString::Format("%.1f", position * 100.0));
         m_position_box->Enable(m_selected > 0 && m_selected + 1 < stops.size());
-        const bool interior           = m_selected > 0 && m_selected + 1 < stops.size() && m_selected % 2 == 0;
-        changed_visibility            = changed_visibility || m_width_panel->IsShown() != interior;
-        m_width_panel->Show(interior);
+        const bool interior = m_selected > 0 && m_selected + 1 < stops.size() && color_stop;
+        m_width_box->Enable(interior);
         if (interior) {
-            const auto widths = mixed_gradient_solid_half_widths(m_recipe(), m_context.num_physical,
+            const auto widths = mixed_gradient_solid_half_widths(entry, m_context.num_physical,
                                                                  m_context.preview_settings.gradient_middle_window);
             m_width->ChangeValue(wxString::Format("%.1f", 200.0 * widths[m_selected / 2]));
-        }
-        Layout();
-        if (changed_visibility && GetParent()) {
-            GetParent()->Layout();
-            if (GetParent()->GetParent())
-                GetParent()->GetParent()->Layout();
-        }
+        } else
+            m_width->ChangeValue(wxEmptyString);
+        const bool can_reset = !stops.empty() && !uses_default_settings(entry, stops);
+        changed_visibility   = changed_visibility || m_reset->IsShown() != can_reset;
+        m_reset->Show(can_reset);
+        if (changed_visibility)
+            relayout();
+        else
+            Layout();
     }
     void set_width(double width)
     {
@@ -404,7 +488,10 @@ private:
         for (float& value : widths)
             value *= 2.f;
         const double maximum   = 2.0 * std::min(stops[m_selected] - stops[m_selected - 1], stops[m_selected + 1] - stops[m_selected]);
-        widths[m_selected / 2] = float(std::clamp(width, 0.0, maximum));
+        const auto   adjusted_width = float(std::clamp(width, 0.0, maximum));
+        if (std::abs(widths[m_selected / 2] - adjusted_width) < 1e-6f)
+            return;
+        widths[m_selected / 2] = adjusted_width;
         m_widths_changed(widths);
         sync_position();
         m_canvas->Refresh();
@@ -414,18 +501,26 @@ private:
         pct = std::clamp(pct, 0, m_gap_slider->GetMax());
         m_gap_slider->SetValue(pct);
         m_gap->ChangeValue(wxString::Format("%d", pct));
-        auto stops = mixed_gradient_stops(m_recipe(), m_context.num_physical);
-        if (stops.size() > 1) {
-            const float gap = pct / 100.f;
-            stops.front()   = 0.f;
-            for (size_t i = 1; i < stops.size(); ++i)
-                stops[i] = std::max(stops[i], stops[i - 1] + gap);
-            stops.back() = 1.f;
-            for (size_t i = stops.size() - 1; i > 0; --i)
-                stops[i - 1] = std::min(stops[i - 1], stops[i] - gap);
-            stops.front() = 0.f;
+        const auto entry = m_recipe();
+        if (entry.gradient_min_stop_gap == pct)
+            return;
+
+        const auto  original = mixed_gradient_stops(entry, m_context.num_physical);
+        auto        stops    = original;
+        const float gap      = std::max(pct / 100.f, 2.f * MIN_HANDLE_SPACING);
+        // Anchors are the even-indexed handles. Keep each center at the same
+        // relative position when enforcing the new spacing between anchors.
+        for (size_t i = 2; i + 1 < stops.size(); i += 2)
+            stops[i] = std::max(stops[i], stops[i - 2] + gap);
+        for (size_t i = stops.size(); i > 3; i -= 2)
+            stops[i - 3] = std::min(stops[i - 3], stops[i - 1] - gap);
+        for (size_t i = 1; i + 1 < stops.size(); i += 2)
+            if (stops[i - 1] != original[i - 1] || stops[i + 1] != original[i + 1])
+                stops[i] = transition_position(stops[i - 1], stops[i + 1], transition_fraction(original, i));
+        if (stops != original)
             m_changed(stops);
-        }
+        if (m_gap_changed)
+            m_gap_changed(pct);
         sync_position();
         m_canvas->Refresh();
     }
@@ -438,11 +533,19 @@ private:
         auto stops = mixed_gradient_stops(m_recipe(), m_context.num_physical);
         if (m_selected == 0 || m_selected + 1 >= stops.size())
             return;
-        const float gap = float(m_gap_slider->GetValue() / 100.0);
-        const float lo = stops[m_selected - 1] + gap, hi = stops[m_selected + 1] - gap;
-        if (lo > hi)
+        const auto bounds = stop_bounds(stops);
+        if (bounds.first > bounds.second)
             return;
-        stops[m_selected] = std::clamp(float(t), lo, hi);
+        const float position = std::clamp(float(t), bounds.first, bounds.second);
+        if (std::abs(stops[m_selected] - position) < 1e-6f)
+            return;
+        if (m_selected % 2 == 0) {
+            const double left     = transition_fraction(stops, m_selected - 1);
+            const double right    = transition_fraction(stops, m_selected + 1);
+            stops[m_selected - 1] = transition_position(stops[m_selected - 2], position, left);
+            stops[m_selected + 1] = transition_position(position, stops[m_selected + 2], right);
+        }
+        stops[m_selected] = position;
         m_changed(stops);
         sync_position();
         m_canvas->Refresh();
@@ -481,13 +584,13 @@ private:
         gc->SetPen(wxPen(*wxWHITE, FromDIP(1.5)));
         gc->StrokeLine(margin, cy, margin + width, cy);
 
-        if (m_dragging && m_selected > 0 && m_selected + 1 < stops.size()) {
-            const double gap       = m_gap_slider->GetValue() / 100.0;
+        if (m_dragging && m_width_edge == 0 && m_selected > 0 && m_selected + 1 < stops.size()) {
+            const auto bounds = stop_bounds(stops);
             wxDash       dashes[2] = {4, 4};
             wxPen        pen(*wxWHITE, FromDIP(1.5), wxPENSTYLE_USER_DASH);
             pen.SetDashes(2, dashes);
             gc->SetPen(pen);
-            for (const double limit : {stops[m_selected - 1] + gap, stops[m_selected + 1] - gap}) {
+            for (const double limit : {bounds.first, bounds.second}) {
                 const double x = margin + limit * width;
                 gc->StrokeLine(x, margin, x, margin + height);
             }
@@ -533,9 +636,11 @@ private:
     std::function<void(const std::vector<float>&)> m_widths_changed;
     std::vector<wxString>                          m_filament_names;
     std::function<void(size_t, int)>               m_filament_changed;
+    std::function<void(int)>                       m_gap_changed;
     ComboBox*                                      m_filament_combo{nullptr};
+    Button*                                        m_reset{nullptr};
     TextInput*                                     m_position_box{nullptr};
-    wxPanel*                                       m_width_panel{nullptr};
+    TextInput*                                     m_width_box{nullptr};
     wxTextCtrl*                                    m_width{nullptr};
     int                                            m_width_edge{0};
     wxPanel*                                       m_canvas{nullptr};

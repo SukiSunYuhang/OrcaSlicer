@@ -6,6 +6,7 @@
 #include <ColorSpaceConvert.hpp>
 #include "MixedFilamentColorMapPanel.hpp"
 #include "GUI_App.hpp"
+#include "Plater.hpp"
 #include "PresetBundle.hpp"
 #include <algorithm>
 #include <atomic>
@@ -540,7 +541,8 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
                                                           int                                min_component_percent,
                                                           int                                max_component_percent,
                                                           bool                               check_compatible,
-                                                          const MixedFilamentDisplayContext* context)
+                                                          const MixedFilamentDisplayContext* context,
+                                                          const std::vector<unsigned int>&   exclude_ids)
 {
     MixedColorMatchRecipeResult best;
     if (!target_color.IsOk() || physical_colors.size() < 2)
@@ -561,6 +563,13 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
 
     // ---- Step 1: build palette & pre-convert to Lab ----
     const size_t n = physical_colors.size();
+    std::vector<bool> excluded(n, false);
+    for (const unsigned int id : exclude_ids)
+        if (id >= 1 && id <= n)
+            excluded[id - 1] = true;
+    const size_t eligible = std::count(excluded.begin(), excluded.end(), false);
+    if (eligible < 2)
+        return best;
     std::vector<wxColour> palette;
     std::vector<CIELab>   palette_lab;
     palette.reserve(n);
@@ -634,8 +643,9 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
     std::priority_queue<HeapEntry, std::vector<HeapEntry>, decltype(cmp)> heap(cmp);
 
     for (size_t a = 0; a < n; ++a) {
+        if (excluded[a]) continue;
         for (size_t b = a + 1; b < n; ++b) {
-            if (!compat[a][b]) continue;
+            if (excluded[b] || !compat[a][b]) continue;
             for (int pct = std::max(loop_min_weight, 100 - max_component_percent); pct <= std::min(100 - loop_min_weight, max_component_percent); pct += k_coarse_step) {
                 const CIELab& blended_lab = lut.get(a, b, pct);
                 double de = delta_e_lab(target_lab, blended_lab);
@@ -674,13 +684,14 @@ MixedColorMatchRecipeResult build_best_color_match_recipe(const std::vector<std:
     std::vector<std::pair<double, unsigned int>> ranked_ids;
     ranked_ids.reserve(n);
     for (size_t idx = 0; idx < n; ++idx)
-        ranked_ids.emplace_back(delta_e_lab(target_lab, palette_lab[idx]), unsigned(idx + 1));
+        if (!excluded[idx])
+            ranked_ids.emplace_back(delta_e_lab(target_lab, palette_lab[idx]), unsigned(idx + 1));
     std::sort(ranked_ids.begin(), ranked_ids.end(), [](const auto& x, const auto& y) {
         if (x.first != y.first) return x.first < y.first;
         return x.second < y.second;
     });
 
-    const size_t pool_size = std::min<size_t>(n, 8);
+    const size_t pool_size = std::min<size_t>(ranked_ids.size(), 8);
     std::vector<unsigned int> candidate_pool;
     candidate_pool.reserve(pool_size);
     for (size_t i = 0; i < pool_size; ++i)
@@ -2085,6 +2096,58 @@ void populate_mixed_filaments_from_mappings(
     }
 }
 
+bool batch_match_recipe_fits_palette(const MixedColorMatchRecipeResult& recipe, size_t physical_count)
+{
+    const auto valid_id = [physical_count](unsigned int id) { return id > 0 && id <= physical_count; };
+    if (!recipe.valid || !valid_id(recipe.component_a) || !valid_id(recipe.component_b)
+        || recipe.component_a == recipe.component_b || recipe.mix_b_percent < 0 || recipe.mix_b_percent > 100)
+        return false;
+
+    const auto ids = MixedFilamentManager::decode_gradient_component_ids(recipe.gradient_component_ids);
+    return (recipe.gradient_component_ids.empty() || !ids.empty())
+        && std::all_of(ids.begin(), ids.end(), valid_id);
+}
+
+bool batch_match_would_exceed_recipe_limit(const BatchMatchResult& result, const MixedFilamentManager& manager,
+                                         size_t source_physical_count, size_t destination_count)
+{
+    std::vector<bool> custom_rows;
+    for (const MixedFilament& row : manager.mixed_filament_legacy_rows()) {
+        if (row.enabled && !row.deleted)
+            custom_rows.push_back(row.custom && row.stable_id != 0);
+    }
+
+    size_t new_rows = 0;
+    for (const auto& mapping : result.mappings) {
+        if (mapping.is_pure_recipe || mapping.in_place_edited)
+            continue;
+
+        bool edits_existing = false;
+        if (batch_match_recipe_fits_palette(mapping.recipe, destination_count)) {
+            for (unsigned int source_id : mapping.source_extruder_ids) {
+                if (source_id > source_physical_count && source_id - source_physical_count <= custom_rows.size()) {
+                    // Apply considers only the first mixed source of each mapping.
+                    edits_existing = custom_rows[source_id - source_physical_count - 1];
+                    break;
+                }
+            }
+        }
+        if (!edits_existing)
+            ++new_rows;
+    }
+    if (new_rows == 0)
+        return false;
+    size_t registered = manager.registered_count();
+    if (destination_count > source_physical_count && MixedFilamentManager::auto_generate_enabled()) {
+        // Expansion may register automatic pairs before the batch creates its
+        // custom recipes. Pair registration depends on IDs and row state.
+        MixedFilamentManager expanded = manager;
+        expanded.auto_generate(std::vector<std::string>(destination_count, "#808080"));
+        registered = expanded.registered_count();
+    }
+    return registered + new_rows > MAXIMUM_MIXED_FILAMENT_NUMBER;
+}
+
 void apply_batch_match_to_model(const BatchMatchResult& result)
 {
     if (!result.success || result.mappings.empty()) return;
@@ -2115,7 +2178,7 @@ void apply_batch_match_to_model(const BatchMatchResult& result)
     for (size_t i = 0; i <= MAX_EBT; ++i)
         state_map[i] = static_cast<EnforcerBlockerType>(i);
     for (const auto& [eid, target] : extruder_remap) {
-        if (eid <= static_cast<int>(MAX_EBT) && target <= static_cast<unsigned int>(MAX_EBT)) {
+        if (eid > 0 && eid <= static_cast<int>(MAX_EBT) && target <= static_cast<unsigned int>(MAX_EBT)) {
             state_map[static_cast<size_t>(eid)] = static_cast<EnforcerBlockerType>(target);
         } else if (target > static_cast<unsigned int>(MAX_EBT)) {
             BOOST_LOG_TRIVIAL(warning)
@@ -2124,6 +2187,16 @@ void apply_batch_match_to_model(const BatchMatchResult& result)
                 << MAX_EBT << "), triangle-level remap skipped for this entry";
         }
     }
+
+    // Feature assignments follow the same palette mapping as paint. Explicit
+    // object, part and layer extruders are handled below, where inheritance
+    // and default-filament regions need context from the mesh.
+    const size_t mapped_filaments = std::min(total_filaments, MAX_EBT);
+    std::vector<unsigned int> config_id_map(mapped_filaments + 1);
+    for (size_t id = 1; id <= mapped_filaments; ++id)
+        config_id_map[id] = static_cast<unsigned int>(state_map[id]);
+    if (auto* plater = wxGetApp().plater())
+        plater->remap_filament_references(config_id_map, total_filaments, /*remap_object_extruder=*/false);
 
     // Apply remap at two levels independently:
     //   1) MMU-painted: triangle-level extruder data via remap_extruder_ids

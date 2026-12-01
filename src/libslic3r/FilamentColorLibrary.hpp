@@ -95,7 +95,9 @@ std::vector<FullSpectrumPaletteEntry> BuildFullSpectrumPalette(const std::vector
 // name ("... @U1"), the full preset name ("... @U1 0.4 nozzle"), or the stripped match
 // name. Always returns distinct indices; returns fewer than 4 only when the palette itself
 // has fewer than 4 entries.
-std::vector<int> DefaultFullSpectrumSelections(const std::vector<FullSpectrumPaletteEntry>& palette, const std::string& default_family);
+std::vector<int> DefaultFullSpectrumSelections(const std::vector<FullSpectrumPaletteEntry>& palette,
+                                               const std::string& default_family,
+                                               const char* fourth_color = "white");
 
 class FilamentColorLibrary
 {

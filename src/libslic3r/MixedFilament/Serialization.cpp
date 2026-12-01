@@ -135,6 +135,8 @@ MixedFilamentDefinition read_recipe(const Json& recipe, size_t physical_count)
         }
         if (gradient.contains("solid_widths"))
             target.solid_widths = fractions(gradient.at("solid_widths"), order.size());
+        if (gradient.contains("min_stop_gap_percent"))
+            target.min_stop_gap = integer(gradient.at("min_stop_gap_percent"), 0, MixedFilamentLegacyRow::k_max_gradient_min_stop_gap);
     }
     return result;
 }
@@ -187,6 +189,8 @@ Json write_recipe(const MixedFilamentDefinition& definition)
             recipe["gradient"]["stops"] = gradient.stop_positions;
         if (!gradient.solid_widths.empty())
             recipe["gradient"]["solid_widths"] = gradient.solid_widths;
+        if (gradient.min_stop_gap != MixedFilamentLegacyRow::k_default_gradient_min_stop_gap)
+            recipe["gradient"]["min_stop_gap_percent"] = gradient.min_stop_gap;
     }
     return recipe;
 }

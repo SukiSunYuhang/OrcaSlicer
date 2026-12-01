@@ -99,7 +99,8 @@ bool parse_row_definition(const std::string&  row,
                           float&              gradient_end,
                           int&                cm_mode,
                           std::vector<float>& gradient_stop_positions,
-                          std::vector<float>& gradient_solid_widths);
+                          std::vector<float>& gradient_solid_widths,
+                          int&                gradient_min_stop_gap);
 int  normalize_legacy_distribution_mode(int distribution_mode, const std::string& gradient_component_ids);
 void normalize_legacy_row(MixedFilamentLegacyRow& mf);
 MixedFilamentDistributionMode mixed_filament_distribution_from_legacy_mode(int distribution_mode, const std::string& gradient_component_ids);

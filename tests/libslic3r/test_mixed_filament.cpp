@@ -17,6 +17,7 @@
 
 #include <boost/filesystem.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <clocale>
 #include <cmath>
@@ -1091,6 +1092,9 @@ TEST_CASE("Painted Local-Z pairs keep alternating through the layer 66 transitio
 {
     MixedAutoGenerateGuard    auto_generate(false);
     Model                     model;
+    const auto                backup = boost::filesystem::temp_directory_path()
+        / boost::filesystem::unique_path("mixed-cadence-%%%%-%%%%");
+    model.set_backup_path(backup.string());
     DynamicPrintConfig        config = DynamicPrintConfig::full_print_config();
     ConfigSubstitutionContext substitutions{ForwardCompatibilitySubstitutionRule::Enable};
     PlateDataPtrs             plates;
@@ -1104,6 +1108,7 @@ TEST_CASE("Painted Local-Z pairs keep alternating through the layer 66 transitio
     for (Preset* preset : presets)
         delete preset;
     REQUIRE(model.objects.size() == 1);
+    REQUIRE(config.opt_bool("dithering_local_z_mode"));
     Print print;
     print.set_status_silent();
     print.apply(model, config);
@@ -5101,6 +5106,80 @@ TEST_CASE("batch_remap contiguous head [1,2,3,4] keeps identity (recommended-mod
     CHECK(remap[10] == 0);
 }
 
+TEST_CASE("Decomposition cleanup keeps compact destination filament IDs", "[MixedFilament][batch_remap]")
+{
+    MixedAutoGenerateGuard guard(false);
+    const std::array<std::pair<size_t, size_t>, 2> cases{{{8, 2}, {6, 3}}};
+    for (const auto& [original_count, destination_count] : cases) {
+        CAPTURE(original_count, destination_count);
+        std::vector<unsigned int> selected;
+        for (unsigned int id = 1; id <= destination_count; ++id)
+            selected.push_back(id);
+
+        PresetBundle bundle;
+        bundle.filament_presets.assign(original_count, "Default Filament");
+        const std::vector<std::string> colors(original_count, "#808080");
+        bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values = colors;
+        bundle.update_multi_material_filament_presets();
+        auto& manager = bundle.mixed_filaments;
+        REQUIRE(manager.add_custom_filament(1, static_cast<unsigned int>(original_count), 50, colors));
+        REQUIRE(manager.add_custom_filament(1, 2, 40, colors));
+        bundle.project_config.set("mixed_filament_definitions", manager.serialize_custom_entries());
+        const std::vector<MixedFilament> old_mixed = manager.mixed_filament_legacy_rows();
+        REQUIRE(old_mixed.size() == 2);
+        const auto old_recipe_id = static_cast<unsigned int>(original_count + 2);
+        const auto retained_id = static_cast<unsigned int>(destination_count + 1);
+
+        const auto redundant = compute_redundant_filaments(original_count, selected, {old_recipe_id}, old_mixed);
+        CHECK(redundant.new_num_physical == destination_count);
+        REQUIRE(redundant.redundant_physical.size() == original_count - destination_count);
+        CHECK(redundant.redundant_physical.front() == original_count);
+        CHECK(redundant.redundant_physical.back() == destination_count + 1);
+
+        for (unsigned int deleted : redundant.redundant_physical)
+            bundle.update_num_filaments(deleted - 1);
+        REQUIRE(bundle.filament_presets.size() == destination_count);
+        const auto& remaining = manager.mixed_filament_legacy_rows();
+        REQUIRE(remaining.size() == 1);
+        CHECK(remaining.front().stable_id == old_mixed.back().stable_id);
+
+        bundle.update_mixed_filament_id_remap(old_mixed, original_count, destination_count, size_t(-1), selected);
+        const auto remap = bundle.consume_last_filament_id_remap();
+        REQUIRE(remap.size() > old_recipe_id);
+        for (size_t id = 1; id <= original_count; ++id)
+            CHECK(remap[id] == (id <= destination_count ? id : 0));
+        CHECK(remap[old_recipe_id] == retained_id);
+
+        Model model;
+        auto* object = model.add_object();
+        auto* volume = object->add_volume(make_cube(10., 10., 10.));
+        TriangleSelector selector(volume->mesh());
+        selector.set_facet(0, EnforcerBlockerType(old_recipe_id));
+        REQUIRE(volume->mmu_segmentation_facets.set(selector));
+        EnforcerBlockerStateMap painting_remap{};
+        REQUIRE(remap.size() <= painting_remap.size());
+        for (size_t id = 1; id < remap.size(); ++id)
+            painting_remap[id] = EnforcerBlockerType(remap[id]);
+        volume->remap_extruder_ids(retained_id, painting_remap);
+        CHECK(volume->mmu_segmentation_facets.has_facets(*volume, EnforcerBlockerType(retained_id)));
+
+        object->config.set("extruder", static_cast<int>(old_recipe_id));
+        object->config.set("wall_filament", 2);
+        volume->config.set("extruder", 1);
+        volume->config.set("wall_filament", static_cast<int>(original_count));
+        auto& layer = object->layer_config_ranges[t_layer_height_range{0., 1.}];
+        layer.set("extruder", static_cast<int>(old_recipe_id));
+        remap_model_config_filament_ids(object->config, remap, retained_id);
+        remap_model_config_filament_ids(volume->config, remap, retained_id);
+        remap_model_config_filament_ids(layer, remap, retained_id);
+        CHECK(object->config.extruder() == static_cast<int>(retained_id));
+        CHECK(object->config.opt_int("wall_filament") == 2);
+        CHECK(volume->config.extruder() == 1);
+        CHECK_FALSE(volume->config.has("wall_filament"));
+        CHECK(layer.extruder() == static_cast<int>(retained_id));
+    }
+}
+
 TEST_CASE("batch_remap non-contiguous kept subset [2,6,8,10] produces tail-truncation (CURRENT bug)", "[MixedFilament][batch_remap]")
 {
     // Pins the CURRENT (incorrect) output of build_filament_id_remap's physical
@@ -6323,85 +6402,39 @@ TEST_CASE("build_mixed_deletion_painting_remap: duplicate ids in delete list ded
     CHECK(remap[14] == 12u);
 }
 
-// ============================================================================
-// [MixedFilament][config_extruder_remap] — cascade gap: config "extruder"
-// references are adjusted per-deletion (naive), while the virtual-ID space also
-// contracts by the cascade-removed mixed rows. This test pins the CORRECT
-// cascade-aware result and currently FAILS (CURRENT BUG) — it reproduces the
-// batch-match physical-deletion cascade under-shift in pure libslic3r terms.
-//
-// Scenario: 4 physicals {1,2,3,4}, mixed rows A(1,2)=v5, B(2,3)=v6, C(3,4)=v7.
-// Batch match keeps {1,3,4} → physical 2 is deleted → A and B cascade-removed
-// (both reference physical 2); C survives and its recipe (3,4) renumbers to
-// (2,3). An object pinned to C holds config "extruder" = 7.
-//
-//   CORRECT: C's new virtual id = new_num_physical(3) + position(1) = 4.
-//   ACTUAL : GUI_ObjectList.cpp:857-969 (driven per deletion by
-//            Plater::on_filaments_delete, Plater.cpp:21253) subtracts exactly 1
-//            per deleted physical ("if extruder > deleted_id then -1") → 7 → 6.
-//            The cascade-removed rows ahead of C are never accounted for, so
-//            the config lands on a renumbered survivor (6) or — when out of
-//            range — is reset to default by update_objects_list_filament_column
-//            (GUI_ObjectList.cpp:694-700). The painting path IS cascade-aware
-//            (kept-aware composite remap, PresetBundle.cpp:3850-3854); the
-//            config path is not.
-//
-//   HIDDEN ([.]): this test intentionally FAILS (6 != 4). The `actual` side is
-//   a hand-rolled simulation of the naive decrement INSIDE the test, not a call
-//   into production — so fixing the production cascade config remap will NOT
-//   flip this test green, and [!shouldfail] would never fire its "unexpectedly
-//   succeeded" signal. It is documentation, not a regression sentinel.
-//
-//   PRE-EXISTING: the naive per-deletion config decrement (GUI_ObjectList.cpp:
-//   857-969) predates this PR; the cascade-aware config remap is tracked as a
-//   follow-up (see Plater.cpp remap_config_extruder — it currently skips
-//   out-of-range config references silently). When the follow-up lands, rewrite
-//   the `actual` side to assert the production result == 4 and remove the [.]
-//   tag.
-// ============================================================================
-TEST_CASE("config_extruder cascade: per-deletion decrement under-counts cascade rows (CURRENT BUG)",
-          "[MixedFilament][config_extruder_remap][.]")
+TEST_CASE("Batch physical cleanup remaps config references past cascaded mixed rows", "[MixedFilament][config_extruder_remap]")
 {
-    // --- Correct side: real libslic3r cascade + production kept-aware remap ---
-    MixedAutoGenerateGuard guard(false); // keep add_custom_filament from auto-generating gradient rows
+    MixedAutoGenerateGuard guard(false);
     PresetBundle bundle;
-    bundle.filament_presets = {"F1", "F2", "F3", "F4"};
-    bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values =
-        {"#FF0000", "#00FF00", "#0000FF", "#FFFF00"};
+    bundle.filament_presets.assign(4, "Default Filament");
+    const std::vector<std::string> colors = {"#FF0000", "#00FF00", "#0000FF", "#FFFF00"};
+    bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values = colors;
     bundle.update_multi_material_filament_presets();
-    auto &mgr = bundle.mixed_filaments;
-    const auto &colors = bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values;
-    mgr.add_custom_filament(1, 2, 50, colors); // A → v5
-    mgr.add_custom_filament(2, 3, 50, colors); // B → v6
-    mgr.add_custom_filament(3, 4, 50, colors); // C → v7
-    REQUIRE(mgr.enabled_count() == 3);
 
-    const std::vector<MixedFilament> old_mixed = mgr.mixed_filaments(); // T2 snapshot
+    auto& manager = bundle.mixed_filaments;
+    REQUIRE(manager.add_custom_filament(1, 2, 50, colors));
+    REQUIRE(manager.add_custom_filament(2, 3, 50, colors));
+    REQUIRE(manager.add_custom_filament(3, 4, 50, colors));
+    bundle.project_config.set("mixed_filament_definitions", manager.serialize_custom_entries());
+    const std::vector<MixedFilament> old_mixed = manager.mixed_filament_legacy_rows();
 
-    // Delete physical 2 (kept {1,3,4} → new_num_physical 3). Real cascade.
-    mgr.remove_physical_filament(2);
-    REQUIRE(mgr.enabled_count() == 1); // A, B cascaded away; C survives
-
-    // Production kept-aware remap — the oracle the PAINTING path trusts:
-    // old vid 7 (C) must map to 4.
+    bundle.update_num_filaments(1); // Physical ID 2 removes the first two mixes.
+    REQUIRE(manager.enabled_count() == 1);
     bundle.update_mixed_filament_id_remap(old_mixed, 4, 3, size_t(-1), {1, 3, 4});
-    const std::vector<unsigned int> remap = bundle.consume_last_filament_id_remap();
+    const auto remap = bundle.consume_last_filament_id_remap();
     REQUIRE(remap.size() > 7);
-    CHECK(remap[7] == 4u); // oracle sanity: C → 4
+    CHECK(remap[5] == 0u);
+    CHECK(remap[6] == 0u); // The surviving row now uses the same pair (2,3).
+    CHECK(remap[7] == 4u);
 
-    // --- Actual side: GUI_ObjectList naive decrement for the single deletion ---
-    const int config_ref_before = 7; // object pinned to C (old vid)
-    int actual = config_ref_before;
-    if (actual == 2)
-        actual = -1; // == deleted id → replace (batch cleanup passes -1)
-    else if (actual > 2)
-        actual -= 1; // per-deletion "> deleted_id → -1"
-
-    // The naive adjustment must land on the row the config actually points at.
-    // It does not (6 != 4) — the config keeps a stale virtual id. This CHECK
-    // FAILS until the config path is made cascade-aware (currently only
-    // painting gets the kept-aware composite remap).
-    CHECK(actual == static_cast<int>(remap[7]));
+    ModelConfig config;
+    config.set("extruder", 7);
+    config.set("wall_filament", 6);
+    config.set("solid_infill_filament", 4);
+    remap_model_config_filament_ids(config, remap, 4);
+    CHECK(config.extruder() == 4);
+    CHECK_FALSE(config.has("wall_filament"));
+    CHECK(config.opt_int("solid_infill_filament") == 3);
 }
 
 // ============================================================================
@@ -6649,8 +6682,11 @@ TEST_CASE("Mixed filament config remap shifts object feature overrides", "[Mixed
 
     DynamicPrintConfig global_config = DynamicPrintConfig::full_print_config();
     global_config.set("wall_filament", 5, true);
-    remap_dynamic_config_feature_filament_ids(global_config, id_remap, 5);
+    global_config.set("support_filament", 2, true);
+    remap_dynamic_config_feature_filament_ids(global_config, id_remap, 5, /*keep_defaults=*/true);
     CHECK(global_config.opt_int("wall_filament") == 4);
+    REQUIRE(global_config.has("support_filament"));
+    CHECK(global_config.opt_int("support_filament") == FullPrintConfig::defaults().option("support_filament")->getInt());
 
     ModelConfig object_config;
     object_config.set("extruder", 5);

@@ -60,8 +60,11 @@ bool GatewayDevice::query_machine_info(const std::shared_ptr<GatewayService>& ga
                                        std::string&                           out_model,
                                        std::vector<std::string>&              out_nozzle_diameters,
                                        std::vector<std::string>&              out_nozzle_volume_types,
-                                       std::string&                           device_name)
+                                       std::string&                           device_name,
+                                       std::vector<ConnectMachineInfo>*       out_slots)
 {
+    if (out_slots)
+        out_slots->clear();
     if (gateway == nullptr)
         return false;
 
@@ -123,6 +126,8 @@ bool GatewayDevice::query_machine_info(const std::shared_ptr<GatewayService>& ga
     out_nozzle_diameters    = std::move(nozzles);
     out_nozzle_volume_types = std::move(flows);
     device_name             = std::move(name);
+    if (out_slots && objects != nullptr)
+        parse_machine_slots(*objects, *out_slots);
 
     return true;
 }

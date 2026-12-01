@@ -32,7 +32,8 @@ bool parse_row_definition(const std::string&  row,
                           float&              gradient_end,
                           int&                cm_mode,
                           std::vector<float>& gradient_stop_positions,
-                          std::vector<float>& gradient_solid_widths)
+                          std::vector<float>& gradient_solid_widths,
+                          int&                gradient_min_stop_gap)
 {
     auto trim_copy = [](const std::string& s) {
         size_t lo = 0;
@@ -127,6 +128,7 @@ bool parse_row_definition(const std::string&  row,
     gradient_enabled           = false;
     gradient_start             = MixedFilament::k_default_gradient_dominant;
     gradient_end               = MixedFilament::k_default_gradient_minority;
+    gradient_min_stop_gap      = MixedFilament::k_default_gradient_min_stop_gap;
     cm_mode                    = -1;
 
     size_t token_idx = 5;
@@ -190,6 +192,13 @@ bool parse_row_definition(const std::string&  row,
             int parsed_mode = distribution_mode;
             if (parse_int_token(tok.substr(1), parsed_mode))
                 distribution_mode = clamp_int(parsed_mode, int(MixedFilament::LayerCycle), int(MixedFilament::Simple));
+            continue;
+        }
+        // Older readers ignore the nonnumeric z-parameter without treating it as a pattern.
+        if (tok.compare(0, 4, "zlg/") == 0) {
+            int value = MixedFilament::k_default_gradient_min_stop_gap;
+            if (parse_int_token(tok.substr(4), value) && value >= 0 && value <= MixedFilament::k_max_gradient_min_stop_gap)
+                gradient_min_stop_gap = value;
             continue;
         }
         if (tok[0] == 'z' || tok[0] == 'Z') {

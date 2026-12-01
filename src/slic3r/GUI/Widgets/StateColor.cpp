@@ -47,6 +47,9 @@ static std::map<wxColour, wxColour> gDarkColors{
     {"#BFE1DE", "#223C3C"}, // rgb(191, 225, 222)  Dropdown checked item background color > ORCA color with %25 opacity
     {"#E5F0EE", "#283232"}, // rgb(229, 240, 238)  Combo / Dropdown focused background color > ORCA color with %10 opacity
     // MixedFilamentDialog dark mode
+    {"#ECF3F6", "#363639"}, // Centered mixed-filament dialog caption
+    {"#007C70", "#51D4C5"}, // Selected mixed-filament tab text
+    {"#F5F5F5", "#2B2B30"}, // Mixed-filament content surface
     {"#F8F7F7", "#2A2A2E"}, // rgb(248, 247, 247)  Dialog / scrolled content background
     {"#F0F0F0", "#3F3F46"}, // rgb(240, 240, 240)  Card borders, dividers
     {"#F3F4F6", "#3A3A3F"}, // rgb(243, 244, 246)  Internal card dividers

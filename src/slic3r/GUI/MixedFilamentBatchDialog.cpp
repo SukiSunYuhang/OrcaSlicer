@@ -1,33 +1,44 @@
 #include "MixedFilamentBatchDialog.hpp"
 #include "MixedFilamentBadge.hpp"
 #include "MixedColorMatchHelpers.hpp"
+#include "FilamentDropDown.hpp"
 #include "FilamentColorUtils.hpp"
 #include "GUI_App.hpp"
 #include "I18N.hpp"
+#include "MFDTheme.hpp"
 #include "PresetBundle.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/FilamentColorLibrary.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/libslic3r.h"
+#include "Widgets/Accordion.hpp"
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/StaticBox.hpp"
+#include "Widgets/StaticLine.hpp"
 #include "Widgets/Button.hpp"
 #include "Widgets/Label.hpp"
 #include "wxExtensions.hpp"
 #include "MsgDialog.hpp"
 #include "Plater.hpp"
 #include "PartPlate.hpp"
-#include "BitmapCache.hpp"
 
 #include <set>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <thread>
-#include <unordered_map>
+#include <utility>
 
 #include <wx/scrolwin.h>
+#include <wx/colordlg.h>
+#include <wx/dcclient.h>
+#include <wx/display.h>
+#include <wx/hyperlink.h>
+#include <wx/generic/hyperlink.h>
 #include <wx/dcbuffer.h>
+#include <wx/menu.h>
+#include <wx/treectrl.h>
+#include <wx/weakref.h>
 #include <wx/wupdlock.h>
 #include <boost/log/trivial.hpp>
 
@@ -75,12 +86,66 @@ static constexpr size_t kMaxColors = MAXIMUM_FILAMENT_NUMBER;
 // [kDeltaEGoodMax, kDeltaEFairMax) Fair, ≥kDeltaEFairMax Poor.
 static constexpr double kDeltaEGoodMax = 4.0;  // <4.0 → Good
 static constexpr double kDeltaEFairMax = 8.0;  // <8.0 → Fair, else Poor
+static constexpr const char* kFullSpectrumWhiteWikiUrl =
+    "https://wiki.snapmaker.com/en/FAQ/Modules_Accessories_Materials/PLA_Full_Spectrum_Filament_Bundle_White_Edition";
+static constexpr const char* kFullSpectrumGrayWikiUrl =
+    "https://wiki.snapmaker.com/en/FAQ/Modules_Accessories_Materials/PLA_Full_Spectrum_Filament_Bundle";
 
 // Forward declarations — the dialog ctor (and build_footer's Confirm handler) run before
 // these file-static helpers' definitions further down. Definitions carry the full docs.
 static std::vector<FullSpectrumPaletteEntry> load_recommended_palette();
 static std::string                          default_full_spectrum_family_name();
 static bool                                 full_spectrum_family_preset_selectable(const std::string& family_name);
+static wxString recommended_entry_tooltip(const std::vector<FullSpectrumPaletteEntry>& palette, int palette_idx);
+static wxString localized_color_name(const FullSpectrumPaletteEntry& entry, int position);
+
+std::vector<MixedFilamentBatchDialog::DecomposeSelection>& MixedFilamentBatchDialog::remembered_decompose_slots()
+{
+    static std::vector<DecomposeSelection> slots;
+    return slots;
+}
+
+static bool& decompose_help_expanded()
+{
+    static bool expanded = true;
+    return expanded;
+}
+
+static DecomposeSlot decompose_slot_from_preset(const Preset& preset, const std::string& color = {})
+{
+    DecomposeSlot slot;
+    slot.preset_name = preset.name;
+    slot.color_hex = NormalizeFilamentHexColor(color);
+    if (slot.color_hex.empty()) {
+        if (const auto* preset_color = preset.config.option<ConfigOptionStrings>("default_filament_colour");
+            preset_color && !preset_color->values.empty())
+            slot.color_hex = NormalizeFilamentHexColor(preset_color->values.front());
+    }
+    if (slot.color_hex.empty())
+        slot.color_hex = "#26A69A";
+    if (const auto* type = preset.config.option<ConfigOptionStrings>("filament_type"); type && !type->values.empty())
+        slot.filament_type = type->values.front();
+    return slot;
+}
+
+static void apply_catalog_preview_calibration(MixedFilamentDisplayContext& context, size_t index,
+                                              const std::string& preset_name, const std::string& color)
+{
+    FilamentColorInfo info;
+    if (!FilamentColorLibrary::Instance().FindFilamentByName(preset_name, info))
+        return;
+    const auto hex = NormalizeFilamentHexColor(color);
+    for (const auto& item : info.colors) {
+        if (item.colorData.colors.size() != 1 ||
+            (item.colorData.PrimaryColor() != hex && (hex.empty() || item.legacyPrimaryColor != hex)))
+            continue;
+        if (std::isfinite(item.tdValue) && item.tdValue > 0.0)
+            context.physical_tds[index] = item.tdValue;
+        if (!item.fullSpectrumMaterialId.empty())
+            context.physical_material_ids[index] = item.fullSpectrumMaterialId;
+        return;
+    }
+}
 
 // Effective primary colour of a physical slot for the match. Dual-color slots carry
 // their real colours in filament_multi_colors while filament_colour may stay empty or
@@ -104,13 +169,11 @@ static std::string slot_match_color(const std::string& multi_colors, int color_m
 static constexpr int CARD_WIDTH_DIP        = 459;  // 500 − 2×12 − 17
 static constexpr int FILAMENT_COL_WIDTH_DIP = 207; // (459 − 2×16(padding) − 12(gap)) / 2 = 207.5 → floor
 
-// Preview panel design sizes (DIP), kept in sync with the RoundedPreviewPanel ctor args
-// in build_preview_card. Used as the std::max floor when reading GetClientSize() so an
-// early call (before first Layout) still renders at full panel resolution instead of the
-// old 100/160 floors — those were below the panel size and produced bitmaps that got
-// stretched and looked blurry on first paint.
 static constexpr int ORIG_PREVIEW_DIP = 180;
 static constexpr int MATCH_PREVIEW_DIP = 227;
+static constexpr int HUB_PREVIEW_DIP = 156;
+static constexpr int HUB_MARGIN_DIP = 28;
+static constexpr const char* MISSING_SWATCH_HEX = "#808080";
 
 // ---------------------------------------------------------------------------
 // RoundedPreviewPanel — a fixed-size square panel that draws a rounded-corner
@@ -130,7 +193,7 @@ class RoundedPreviewPanel : public wxPanel
 {
 public:
     RoundedPreviewPanel(wxWindow* parent, int side_dip, int radius_dip, const wxString& badge_label)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxCLIP_CHILDREN)
         , m_side_dip(side_dip)
         , m_radius_dip(radius_dip)
         , m_badge_label(badge_label)
@@ -143,34 +206,59 @@ public:
         // equivalent white (wxColour("#FFFFFF") / *wxWHITE / wxColour(255,255,255))
         // resolves to the same map entry (gDarkColors keys by RGBA value, not string).
         SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
-        SetMinSize(wxSize(FromDIP(side_dip), FromDIP(side_dip)));
+        resize_for_dpi();
         Bind(wxEVT_PAINT, &RoundedPreviewPanel::on_paint, this);
         // DPI change: the placeholder SVG (ScalableBitmap) caches its raster at the
         // DPI in effect when first created.  Reset the loaded flag so on_paint re-
-        // rasterizes it at the new DPI.  The rounded-corner radius is already DIP-
-        // aware (FromDIP in on_paint), so no explicit size rebuild needed.
+        // rasterizes it at the new DPI.
         Bind(wxEVT_DPI_CHANGED, [this](wxDPIChangedEvent& e) {
             m_placeholder_loaded = false;
+            resize_for_dpi();
             Refresh();
             e.Skip();
         });
     }
 
+    void use_hub_layout()
+    {
+        m_side_dip = HUB_PREVIEW_DIP;
+        m_hub_layout = true;
+        resize_for_dpi();
+    }
+
+    void set_caption(const wxString& caption)
+    {
+        m_badge_label = caption;
+        Refresh();
+    }
+
+    wxSize bitmap_size() const
+    {
+        const int side = FromDIP(m_side_dip - (m_hub_layout ? 32 : 16));
+        return {side, side};
+    }
+
     void set_bitmap(const wxBitmap& bmp)
     {
-        m_src_bmp = bmp;
-        m_bmp     = bmp;
+        m_bmp = bmp;
         Refresh();
     }
 
 private:
+    void resize_for_dpi()
+    {
+        const auto size = FromDIP(wxSize(m_side_dip, m_side_dip));
+        SetMinSize(size);
+        SetMaxSize(size);
+    }
+
     int      m_side_dip;
     int      m_radius_dip;
     wxString m_badge_label;
-    wxBitmap m_src_bmp;
     wxBitmap m_bmp;
     ScalableBitmap m_placeholder;
     bool           m_placeholder_loaded = false;
+    bool           m_hub_layout = false;
 
     void on_paint(wxPaintEvent&)
     {
@@ -211,12 +299,12 @@ private:
         dc.DrawRoundedRectangle(wxRect(sz), r);
 
         // Step 4 — thumbnail centered
-        if (!m_bmp.IsOk() && !m_placeholder_loaded) {
+        if (!m_hub_layout && !m_bmp.IsOk() && !m_placeholder_loaded) {
             m_placeholder = ScalableBitmap(this, "mixed_filament_preview_placeholder", 60);
             m_placeholder_loaded = true;
         }
         const wxBitmap& draw_bmp = m_bmp.IsOk() ? m_bmp :
-            (m_placeholder_loaded ? m_placeholder.bmp() : wxNullBitmap);
+            (!m_hub_layout && m_placeholder_loaded ? m_placeholder.bmp() : wxNullBitmap);
         if (draw_bmp.IsOk()) {
             // Center by LOGICAL size. On macOS a ScalableBitmap raster carries a Retina
             // scale factor (physical = logical x2) and DrawBitmap renders it at its
@@ -228,37 +316,101 @@ private:
             const wxSize logical_sz = draw_bmp.GetScaledSize();
             const int bw = logical_sz.x;
             const int bh = logical_sz.y;
-            if (bw > 0 && bh > 0)
-                dc.DrawBitmap(draw_bmp, (sz.x - bw) / 2, (sz.y - bh) / 2, false);
+            if (bw > 0 && bh > 0) {
+                const int caption_offset = m_hub_layout ? FromDIP(7) : 0;
+                dc.DrawBitmap(draw_bmp, (sz.x - bw) / 2, (sz.y - bh) / 2 + caption_offset, false);
+            }
         }
 
-        // Step 5 — badge (white text on gray bg, top-left), drawn inside the rounded
-        // clip so it's hard-bounded to the thumbnail area.
+        // The Hub uses a plain caption inside the preview. The legacy card retains its badge.
         dc.SetFont(Label::Body_12);
-        const wxSize text_sz = dc.GetTextExtent(m_badge_label);
-        const int pad_x = FromDIP(8);
-        const int pad_y = FromDIP(4);
         const int inset = FromDIP(8);
-        wxRect badge(inset, inset, text_sz.x + pad_x * 2, text_sz.y + pad_y * 2);
-        // Inline resolve — not the shared dark map, to avoid the #000000 reverse-lookup collision.
-        dc.SetBrush(wxBrush(wxGetApp().dark_mode() ? *wxBLACK : wxColour(147, 147, 147)));
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(badge);
-        dc.SetTextForeground(*wxWHITE);
-        dc.DrawText(m_badge_label, badge.x + pad_x, badge.y + pad_y);
+        if (m_hub_layout) {
+            dc.SetTextForeground(wxGetApp().dark_mode() ? MFDTheme::primary_text() : MFDTheme::secondary_text());
+            dc.DrawText(m_badge_label, inset, inset);
+        } else {
+            const wxSize text_sz = dc.GetTextExtent(m_badge_label);
+            const int pad_x = FromDIP(8);
+            const int pad_y = FromDIP(4);
+            const wxRect badge(inset, inset, text_sz.x + pad_x * 2, text_sz.y + pad_y * 2);
+            dc.SetBrush(wxBrush(wxGetApp().dark_mode() ? *wxBLACK : wxColour(147, 147, 147)));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(badge);
+            dc.SetTextForeground(*wxWHITE);
+            dc.DrawText(m_badge_label, badge.x + pad_x, badge.y + pad_y);
+        }
 
         dc.DestroyClippingRegion();
     }
 };
 
-// ---------------------------------------------------------------------------
-// Constructor / Destructor
-// ---------------------------------------------------------------------------
+class BatchResultCard : public StaticBox
+{
+public:
+    explicit BatchResultCard(wxWindow* parent)
+        : StaticBox(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE) {}
 
-MixedFilamentBatchDialog::MixedFilamentBatchDialog(wxWindow* parent)
+    void use_hub_border()
+    {
+        m_hub_border = true;
+        SetCornerRadius(FromDIP(14));
+        MFDTheme::apply_window(this);
+    }
+
+protected:
+    void doRender(wxDC& dc) override
+    {
+        if (!m_hub_border) {
+            StaticBox::doRender(dc);
+            return;
+        }
+        const int stroke = FromDIP(1);
+        const wxRect bounds = wxRect(GetSize()).Deflate(stroke);
+        if (bounds.IsEmpty())
+            return;
+        dc.SetBrush(wxBrush(MFDTheme::card_background()));
+        dc.SetPen(wxPen(MFDTheme::input_border(), stroke, wxPENSTYLE_SHORT_DASH));
+        dc.DrawRoundedRectangle(bounds, FromDIP(14));
+    }
+
+private:
+    bool m_hub_border = false;
+};
+
+static ::StaticLine* make_hub_divider(wxWindow* parent)
+{
+    auto* line = new ::StaticLine(parent);
+    line->SetLineColour(MFDTheme::divider());
+    line->SetMinSize(wxSize(-1, parent->FromDIP(1)));
+    return line;
+}
+
+static wxBitmap mapping_arrow_bitmap(wxWindow* parent, bool wide)
+{
+    const bool dark = wxGetApp().dark_mode();
+    const ScalableBitmap arrow(parent, dark ? "mixed_filament_mapping_right_arrow_dark" : "mixed_filament_mapping_right_arrow", 16);
+    if (!wide)
+        return arrow.bmp();
+
+    const auto size = parent->FromDIP(wxSize(58, 16));
+    wxBitmap bitmap(size);
+    wxMemoryDC dc(bitmap);
+    dc.SetBackground(wxBrush(MFDTheme::card_background()));
+    dc.Clear();
+    const auto arrow_size = arrow.bmp().GetScaledSize();
+    const int arrow_x = size.x - arrow_size.x;
+    dc.SetPen(wxPen(dark ? wxColour("#939495") : wxColour("#333333"), parent->FromDIP(1)));
+    dc.DrawLine(0, size.y / 2, arrow_x + parent->FromDIP(2), size.y / 2);
+    dc.DrawBitmap(arrow.bmp(), arrow_x, (size.y - arrow_size.y) / 2, true);
+    dc.SelectObject(wxNullBitmap);
+    return bitmap;
+}
+
+MixedFilamentBatchDialog::MixedFilamentBatchDialog(wxWindow* parent, bool hub)
     : DPIDialog(parent, wxID_ANY, _L("Color Mixing Match"),
                 wxDefaultPosition, wxDefaultSize,
-                wxCAPTION | wxCLOSE_BOX)
+                hub ? wxRESIZE_BORDER : wxCAPTION | wxCLOSE_BOX)
+    , m_use_hub_caption(hub)
 {
     // Initial client size (mirrors the original SetSize(540,680) intent but pins the CLIENT
     // area so OS borders don't eat into the 500px design width). build_ui re-asserts this
@@ -352,14 +504,19 @@ MixedFilamentBatchDialog::MixedFilamentBatchDialog(wxWindow* parent)
         m_recommended_card->Layout();
     }
 
-    // X must signal cancellation like Cancel/Stop Matching — the default close
-    // handler would EndModal(wxID_CANCEL) without setting m_cancel_requested.
-    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) { cancel_batch_match(); EndModal(wxID_CANCEL); });
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
+        if (event.CanVeto())
+            close_or_discard_match();
+        else {
+            cancel_batch_match();
+            event.Skip();
+        }
+    });
 
     // Generate thumbnails for plates that don't have slicing data yet
     wxWeakRef<wxWindow> weak_self(this);
     CallAfter([weak_self]() {
-        if (!weak_self) return;
+        if (!weak_self || !wxGetApp().plater()) return;
         auto* self = static_cast<MixedFilamentBatchDialog*>(weak_self.get());
         // Force thumbnail generation for all plates using the existing 3D canvas
         // (works without slicing — uses offscreen FBO rendering)
@@ -370,15 +527,481 @@ MixedFilamentBatchDialog::MixedFilamentBatchDialog(wxWindow* parent)
 
 MixedFilamentBatchDialog::~MixedFilamentBatchDialog()
 {
+    m_destroyed->store(true);
     m_cancel_requested->store(true);
     if (m_worker_thread.joinable())
         m_worker_thread.join();
-    m_destroyed->store(true);
+}
+
+void MixedFilamentBatchDialog::EnableHubNavigation(std::function<void(MixHubPage)> navigate, bool full_spectrum_available)
+{
+    m_navigate_hub = std::move(navigate);
+    m_full_spectrum_available = full_spectrum_available;
+    if (m_hub_navigation)
+        return;
+
+    SetTitle(_L("Add Mixed Filament"));
+    m_scrolled_content->SetMinSize(wxSize(-1, FromDIP(80)));
+    m_scrolled_content->SetScrollRate(FromDIP(8), FromDIP(8));
+    MFDTheme::apply_window(m_scrolled_content, MFDTheme::dialog_background());
+    m_hub_navigation = new wxPanel(this);
+    MFDTheme::apply_window(m_hub_navigation, MFDTheme::dialog_background());
+    auto* navigation = new wxBoxSizer(wxVERTICAL);
+
+    const auto select_page = [this](MixHubPage page) {
+        if (m_match_running || m_sync_pending)
+            return;
+        if (is_batch_mix_page(page))
+            SetHubPage(page);
+        else if (m_navigate_hub)
+            m_navigate_hub(page);
+    };
+    m_hub_top_tabs = make_mix_hub_top_tabs(m_hub_navigation, full_spectrum_available, [this, select_page](MixHubPage page) {
+        if (page != MixHubPage::Cmyw || m_hub_page != MixHubPage::Cmyg)
+            select_page(page);
+    });
+    navigation->Add(m_hub_top_tabs.panel, 0, wxEXPAND);
+
+    const auto add_tab = [this, select_page](wxWindow* panel, wxBoxSizer* row, MixHubPage page, const wxString& label) {
+        auto* tab = new Button(panel, label);
+        tab->SetStyle(ButtonStyle::Regular, ButtonType::Window);
+        tab->Bind(wxEVT_BUTTON, [select_page, page](wxCommandEvent&) { select_page(page); });
+        if (row->GetItemCount() != 0)
+            row->AddSpacer(FromDIP(24));
+        row->Add(tab, 0);
+        m_hub_tabs.emplace_back(page, tab);
+    };
+
+    m_hub_specified_pages = new wxPanel(m_hub_navigation);
+    MFDTheme::apply_window(m_hub_specified_pages, MFDTheme::dialog_background());
+    auto* specified = new wxBoxSizer(wxHORIZONTAL);
+    add_tab(m_hub_specified_pages, specified, MixHubPage::Decompose, _L("Decompose Mode"));
+    add_tab(m_hub_specified_pages, specified, MixHubPage::Match, _L("Match Mode"));
+    m_hub_specified_pages->SetSizer(specified);
+    navigation->Add(m_hub_specified_pages, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(HUB_MARGIN_DIP));
+
+    m_hub_spectrum_pages = new wxPanel(m_hub_navigation);
+    MFDTheme::apply_window(m_hub_spectrum_pages, MFDTheme::dialog_background());
+    auto* spectrum = new wxBoxSizer(wxHORIZONTAL);
+    add_tab(m_hub_spectrum_pages, spectrum, MixHubPage::Cmyw, _L("CMYW"));
+    add_tab(m_hub_spectrum_pages, spectrum, MixHubPage::Cmyg, _L("CMYG"));
+    m_hub_spectrum_pages->SetSizer(spectrum);
+    navigation->Add(m_hub_spectrum_pages, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(HUB_MARGIN_DIP));
+
+    navigation->Insert(size_t(1), 0, FromDIP(16));
+    m_hub_navigation->SetSizer(navigation);
+    m_root->Insert(size_t(0), m_hub_navigation, 0, wxEXPAND);
+    if (m_use_hub_caption)
+        m_root->Insert(size_t(0), make_mix_hub_caption(this), 0, wxEXPAND);
+    m_root->GetItem(m_scrolled_content)->SetBorder(FromDIP(22));
+    m_method_label->Hide();
+    m_method_combo->Hide();
+    m_btn_rematch->Hide();
+
+    for (int i = 0; i < kFullSpectrumSlotCount; ++i) {
+        auto* combo = m_recommended_combo[i];
+        combo->Hide();
+        auto* panel = static_cast<StaticBox*>(combo->GetParent());
+        panel->SetMinSize(FromDIP(wxSize(125, 30)));
+        panel->SetMaxSize(wxSize(-1, FromDIP(30)));
+        panel->SetCornerRadius(FromDIP(4));
+        panel->SetBorderWidth(FromDIP(1));
+        panel->SetBorderColorNormal(wxColour("#DBDBDB"));
+        auto* row = panel->GetSizer();
+        m_hub_palette_swatches[i] = new wxStaticBitmap(panel, wxID_ANY, wxNullBitmap);
+        row->Add(m_hub_palette_swatches[i], 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
+        m_hub_palette_labels[i] = new wxStaticText(panel, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+        m_hub_palette_labels[i]->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#242424")));
+        row->Add(m_hub_palette_labels[i], 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    }
+    m_hub_spectrum_setup_hint->Show();
+    // Supply the shipped SKU when a short or older color library omits one of the
+    // named colors. Never let one fourth-color variant silently pick the other.
+    static constexpr const char* color_names[] = {"Cyan", "Magenta", "Yellow", "Gray", "White"};
+    const auto default_family = default_full_spectrum_family_name();
+    for (size_t i = 0; i < std::size(color_names); ++i) {
+        const wxString needle = wxString::FromUTF8(color_names[i]).Lower();
+        const auto found = std::any_of(m_recommended_palette.begin(), m_recommended_palette.end(), [&](const auto& entry) {
+            return GetFilamentMatchName(entry.family_name) == default_family
+                && wxString::FromUTF8(entry.en_name).Lower().Contains(needle);
+        });
+        if (!found) {
+            FullSpectrumPaletteEntry entry;
+            entry.family_name = default_family;
+            entry.en_name = color_names[i];
+            entry.hex = i < FULL_SPECTRUM_FALLBACK_COLORS.size() ? FULL_SPECTRUM_FALLBACK_COLORS[i] : "#F5F4F2";
+            m_recommended_palette.push_back(std::move(entry));
+        }
+    }
+
+    restore_decompose_slots();
+    auto* cards = static_cast<wxBoxSizer*>(m_scrolled_content->GetSizer());
+    build_decompose_card(*cards);
+    arrange_hub_cards();
+    if (m_full_spectrum_available) {
+        select_hub_palette(m_hub_page);
+    } else {
+        m_hub_page = MixHubPage::Decompose;
+        m_matching_method = MANUAL;
+    }
+    invalidate_hub_result();
+}
+
+void MixedFilamentBatchDialog::arrange_hub_cards()
+{
+    auto* cards = static_cast<wxBoxSizer*>(m_scrolled_content->GetSizer());
+    cards->Clear(false);
+    auto* columns = new wxBoxSizer(wxHORIZONTAL);
+    auto* left = new wxBoxSizer(wxVERTICAL);
+    auto* right = new wxBoxSizer(wxVERTICAL);
+
+    m_preview_images->SetOrientation(wxVERTICAL);
+    m_preview_images->GetItem(m_preview_orig_panel)->SetFlag(wxALIGN_CENTER_HORIZONTAL | wxBOTTOM);
+    m_preview_images->GetItem(m_preview_orig_panel)->SetBorder(FromDIP(8));
+    m_preview_images->GetItem(m_preview_match_panel)->SetFlag(wxALIGN_CENTER_HORIZONTAL);
+    for (wxPanel* preview : {m_preview_orig_panel, m_preview_match_panel})
+        static_cast<RoundedPreviewPanel*>(preview)->use_hub_layout();
+    static_cast<RoundedPreviewPanel*>(m_preview_orig_panel)->set_caption(_L("Original Model"));
+    m_hub_view_button = new ScalableButton(m_preview_orig_panel, wxID_ANY, "menu_obj_cube", wxEmptyString, wxDefaultSize,
+                                           wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, false, 16);
+    m_hub_view_button->SetName(_L("View"));
+    m_hub_view_button->SetToolTip(_L("View"));
+    m_hub_view_button->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#E7E7E7")));
+    const auto position_view = [preview = m_preview_orig_panel, button = m_hub_view_button] {
+        const int inset = preview->FromDIP(8);
+        const int x = preview->GetClientSize().x - button->GetSize().x - inset;
+        button->Move(std::max(0, x), inset);
+    };
+    position_view();
+    m_hub_view_button->Raise();
+    m_preview_orig_panel->Bind(wxEVT_SIZE, [position_view](wxSizeEvent& event) {
+        position_view();
+        event.Skip();
+    });
+    m_hub_view_button->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        wxMenu views;
+        for (unsigned int i = 0; i < m_view_combo->GetCount(); ++i) {
+            auto* item = views.AppendRadioItem(wxID_ANY, m_view_combo->GetString(i));
+            item->Check(static_cast<int>(i) == m_view_combo->GetSelection());
+            views.Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+                m_view_combo->SetSelection(i);
+                select_view(i);
+            }, item->GetId());
+        }
+        m_hub_view_button->PopupMenu(&views, 0, m_hub_view_button->GetSize().y);
+    });
+    m_preview_controls->SetOrientation(wxVERTICAL);
+    m_preview_controls->GetItem(size_t(0))->SetFlag(wxALIGN_CENTER_HORIZONTAL);
+    m_preview_controls->Hide(size_t(1));
+    auto* preview_sizer = m_preview_card->GetSizer();
+    preview_sizer->Detach(m_preview_images);
+    preview_sizer->Detach(m_preview_controls);
+    preview_sizer->Clear(false);
+    m_preview_divider->Hide();
+    preview_sizer->Add(m_preview_images, 0, wxEXPAND);
+    preview_sizer->Add(m_preview_controls, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP(8));
+    m_preview_card->SetBorderWidth(0);
+    size_hub_preview_column();
+    left->Add(m_preview_card, 0, wxEXPAND | wxBOTTOM, FromDIP(12));
+    left->Add(m_decompose_help_panel, 0, wxEXPAND);
+    left->Add(m_spectrum_help_panel, 0, wxEXPAND);
+
+    for (StaticBox* card : {m_decompose_card, m_recommended_card}) {
+        card->SetCornerRadius(0);
+        card->SetBorderWidth(0);
+        MFDTheme::apply_window(card);
+        card->SetMinSize(wxDefaultSize);
+        card->SetMaxSize(wxDefaultSize);
+    }
+    auto* spectrum_setup = m_recommended_card->GetSizer();
+    spectrum_setup->GetItem(size_t(0))->SetFlag(wxEXPAND | wxTOP);
+    spectrum_setup->GetItem(size_t(0))->SetBorder(FromDIP(4));
+    spectrum_setup->GetItem(size_t(2))->SetBorder(0);
+    static_cast<BatchResultCard*>(m_mapping_card)->use_hub_border();
+    m_mapping_card->SetMaxSize(wxDefaultSize);
+    right->Add(m_decompose_card, 0, wxEXPAND);
+    right->Add(m_recommended_card, 0, wxEXPAND);
+    right->Add(make_hub_divider(m_scrolled_content), 0, wxEXPAND | wxTOP, FromDIP(12));
+    m_btn_start_match->GetContainingSizer()->Detach(m_btn_start_match);
+    m_btn_start_match->Reparent(m_scrolled_content);
+    MFDTheme::apply_window(m_btn_start_match, m_scrolled_content->GetBackgroundColour());
+    right->Add(m_btn_start_match, 0, wxALIGN_RIGHT | wxTOP | wxBOTTOM, FromDIP(16));
+    right->Add(m_mapping_card, 1, wxEXPAND);
+    move_hub_progress(*m_mapping_card->GetSizer());
+    right->AddSpacer(FromDIP(44));
+    m_mode_row_panel->Hide();
+
+    columns->Add(left, 0, wxRIGHT, FromDIP(16));
+    columns->Add(right, 1, wxEXPAND);
+    cards->Add(columns, 1, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(HUB_MARGIN_DIP));
+
+    auto* buttons = m_btn_confirm->GetContainingSizer();
+    buttons->GetItem(m_btn_cancel_match)->SetProportion(0);
+    buttons->GetItem(m_btn_confirm)->SetProportion(0);
+    buttons->PrependStretchSpacer();
+    auto* footer = m_btn_confirm->GetParent()->GetSizer();
+    footer->Hide(size_t(0)); // The Hub's result frame and footer use the same surface.
+    footer->GetItem(buttons)->SetBorder(FromDIP(HUB_MARGIN_DIP));
+    m_btn_cancel_match->SetMinSize(FromDIP(wxSize(128, 36)));
+    m_btn_confirm->SetMinSize(FromDIP(wxSize(128, 36)));
+    m_btn_cancel_match->SetBackgroundColor(StateColor(
+        std::make_pair(wxColour("#F4F4F4"), int(StateColor::Hovered)), std::make_pair(*wxWHITE, int(StateColor::Normal))));
+    m_btn_cancel_match->SetBorderColor(StateColor(std::make_pair(wxColour("#4A4A4A"), int(StateColor::Focused)),
+                                                   std::make_pair(wxColour("#D1D5DC"), int(StateColor::Normal))));
+    fit_hub_to_display();
+    CentreOnParent();
+}
+
+void MixedFilamentBatchDialog::size_hub_preview_column()
+{
+    const auto column_size = wxSize(FromDIP(HUB_PREVIEW_DIP), -1);
+    const std::array<wxWindow*, 3> column{m_preview_card, m_decompose_help_panel, m_spectrum_help_panel};
+    for (auto* panel : column) {
+        panel->SetMinSize(column_size);
+        panel->SetMaxSize(column_size);
+    }
+
+    // Allow for the accordion body inset and description padding. Label's
+    // wrapper can break translations that have no whitespace between words.
+    for (auto* description : {m_decompose_help_description, m_spectrum_help_description})
+        description->Wrap(FromDIP(HUB_PREVIEW_DIP - 24));
+}
+
+void MixedFilamentBatchDialog::fit_hub_to_display()
+{
+    const wxDisplay display(IsShown() ? this : GetParent());
+    const auto available = (display.IsOk() ? display.GetClientArea() : wxDisplay().GetClientArea()).GetSize();
+    const auto preferred = FromDIP(wxSize(MIX_HUB_WIDTH_DIP, MIX_HUB_HEIGHT_DIP));
+    const auto margin = FromDIP(24);
+    const wxSize size(std::min(preferred.x, std::max(1, available.x - margin)),
+                      std::min(preferred.y, std::max(1, available.y - margin)));
+    SetMinSize(wxSize(std::min(FromDIP(660), size.x), std::min(FromDIP(500), size.y)));
+    SetSize(size);
+}
+
+void MixedFilamentBatchDialog::move_hub_progress(wxSizer& parent)
+{
+    auto* footer = m_btn_stop_match->GetParent();
+    footer->GetSizer()->Detach(m_progress_block);
+    auto* row = static_cast<wxBoxSizer*>(m_progress_block->GetItem(size_t(0))->GetSizer());
+    row->SetOrientation(wxVERTICAL);
+    row->Remove(0); // Legacy footer row uses this to reserve a fixed height.
+    auto* gauge = row->GetItem(m_progress_bar);
+    gauge->SetProportion(0);
+    gauge->SetFlag(wxEXPAND);
+    auto* stop = row->GetItem(m_btn_stop_match);
+    stop->SetFlag(wxALIGN_CENTER_HORIZONTAL | wxTOP);
+    stop->SetBorder(FromDIP(6));
+    m_progress_bar->Reparent(m_mapping_card);
+    m_progress_bar->SetMinSize(FromDIP(wxSize(200, 4)));
+    m_progress_bar->SetName(_L("Calculating closest supported mix..."));
+    m_btn_stop_match->Reparent(m_mapping_card);
+    MFDTheme::apply_window(m_btn_stop_match);
+    m_btn_stop_match->SetBorderColor(StateColor(std::make_pair(wxColour("#009688"), int(StateColor::Focused)),
+                                               std::make_pair(*wxWHITE, int(StateColor::Normal))));
+    m_btn_stop_match->SetBackgroundColor(StateColor(*wxWHITE));
+    m_btn_stop_match->SetTextColor(StateColor(wxColour("#242424")));
+    m_progress_block->GetItem(row)->SetBorder(0);
+    m_progress_block->Detach(m_progress_divider);
+    m_progress_divider->Destroy();
+    m_progress_divider = nullptr;
+    auto* centered = new wxBoxSizer(wxHORIZONTAL);
+    centered->Add(m_progress_block, 1, wxALIGN_CENTER_VERTICAL);
+    parent.Add(centered, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(48));
+    m_progress_block->ShowItems(false);
+}
+
+void MixedFilamentBatchDialog::SetHubPage(MixHubPage page)
+{
+    if (!m_hub_navigation || !is_batch_mix_page(page) || page == m_hub_page || m_match_running || m_sync_pending
+        || (!m_full_spectrum_available && page != MixHubPage::Decompose))
+        return;
+    if (m_hub_page == MixHubPage::Decompose)
+        m_decompose_result = std::move(m_result);
+
+    m_hub_page = page;
+    m_matching_method = page == MixHubPage::Decompose ? MANUAL : RECOMMENDED;
+    if (m_matching_method == RECOMMENDED)
+        select_hub_palette(page);
+    invalidate_hub_result();
+
+    if (page == MixHubPage::Decompose && m_decompose_result.success) {
+        m_result = std::exchange(m_decompose_result, BatchMatchResult{});
+        m_match_completed = true;
+        rebuild_match_thumb_cache();
+        refresh_previews();
+        update_mapping_legend();
+        if (!try_show_slot_overflow_advisory())
+            check_manual_recipe_ratio();
+        set_match_buttons_state(false);
+    }
+}
+
+void MixedFilamentBatchDialog::SetHubFilamentSync(std::function<void(std::function<void(std::vector<DecomposeSlot>)>)> request)
+{
+    m_request_filament_sync = std::move(request);
+    update_hub_controls();
+}
+
+void MixedFilamentBatchDialog::select_hub_palette(MixHubPage page)
+{
+    const auto defaults = DefaultFullSpectrumSelections(
+        m_recommended_palette, default_full_spectrum_family_name(), page == MixHubPage::Cmyg ? "gray" : "white");
+    for (int i = 0; i < kFullSpectrumSlotCount; ++i) {
+        if (i >= static_cast<int>(defaults.size()) || defaults[i] < 0)
+            continue;
+        m_recommended_selections[i] = defaults[i];
+        const auto& entry = m_recommended_palette[defaults[i]];
+        const wxBitmap* icon = FilamentColorUtils::GetFilamentColorIcon({}, FilamentColorMode::Segment,
+            entry.hex, std::to_string(i + 1), FromDIP(20), FromDIP(20));
+        if (icon)
+            m_hub_palette_swatches[i]->SetBitmap(*icon);
+        const auto tooltip = recommended_entry_tooltip(m_recommended_palette, defaults[i]);
+        m_hub_palette_swatches[i]->SetToolTip(tooltip);
+        m_hub_palette_labels[i]->SetLabel(from_u8(GetFilamentMatchName(entry.family_name)));
+        m_hub_palette_labels[i]->SetToolTip(tooltip);
+    }
+}
+
+void MixedFilamentBatchDialog::invalidate_hub_result(bool inputs_changed)
+{
+    if (inputs_changed && m_match_completed)
+        m_decompose_changed = true;
+    m_result = BatchMatchResult{};
+    m_match_completed = false;
+    m_hub_result_warning->Hide();
+    m_error_panel->Hide();
+    m_warning_panel->Hide();
+    if (m_pending_color_limit_warning)
+        display_warning(wxString::Format(
+            _L("Filament color limit reached (%d colors). Colors over the limit have been removed."), int(kMaxColors)));
+    reset_match_preview();
+    update_mapping_legend();
+    set_match_buttons_state(false);
+    relayout_scrolled_content();
+}
+
+void MixedFilamentBatchDialog::InvalidateHubResult()
+{
+    if (!m_hub_navigation || m_match_running)
+        return;
+    m_decompose_result = BatchMatchResult{};
+    invalidate_hub_result();
+}
+
+void MixedFilamentBatchDialog::RememberAppliedDecomposeSlots()
+{
+    const auto* bundle = wxGetApp().preset_bundle;
+    const auto* plater = wxGetApp().plater();
+    if (!bundle || !plater || m_hub_page != MixHubPage::Decompose || !m_result.success)
+        return;
+
+    const auto colors = plater->get_extruder_colors_from_plater_config(nullptr, false);
+    const size_t count = std::min({m_decompose_slots.size(), bundle->filament_presets.size(), colors.size()});
+    for (size_t i = 0; i < count; ++i) {
+        auto& selection = m_decompose_slots[i];
+        if (selection.project_source && selection.slot.preset_name == bundle->filament_presets[i]) {
+            selection.project_source = selection.slot;
+            selection.project_source->color_hex = NormalizeFilamentHexColor(colors[i], selection.slot.color_hex);
+        }
+    }
+    remembered_decompose_slots() = m_decompose_slots;
+}
+
+void MixedFilamentBatchDialog::update_hub_controls()
+{
+    if (!m_hub_navigation)
+        return;
+    const bool decompose = m_hub_page == MixHubPage::Decompose;
+    const bool busy = m_match_running || m_sync_pending;
+    m_hub_specified_pages->Show(decompose);
+    m_hub_spectrum_pages->Show(!decompose);
+    m_manual_card->Hide();
+    m_recommended_card->Show(!decompose);
+    if (m_decompose_card)
+        m_decompose_card->Show(decompose);
+    if (m_decompose_help_panel)
+        m_decompose_help_panel->Show(decompose);
+    m_spectrum_help_panel->Show(!decompose);
+    m_decompose_help_panel->Enable(!m_match_running);
+    m_spectrum_help_panel->Enable(!m_match_running);
+    if (!decompose) {
+        const bool gray = m_hub_page == MixHubPage::Cmyg;
+        m_recommended_title->SetLabel(gray ? _L("CMYG Filament Setup") : _L("CMYW Filament Setup"));
+        static_cast<Accordion*>(m_spectrum_help_panel)->set_title(gray ? _L("CMYG Mixing") : _L("CMYW Mixing"));
+        m_spectrum_help_link->SetURL(wxString::FromUTF8(gray ? kFullSpectrumGrayWikiUrl : kFullSpectrumWhiteWikiUrl));
+    }
+    m_hub_top_tabs.update(m_hub_page, !busy);
+    const bool dark = wxGetApp().dark_mode();
+    for (const auto& entry : m_hub_tabs) {
+        Button* const tab = entry.second;
+        const bool selected = entry.first == m_hub_page;
+        const wxColour fill(selected ? "#BFE1DE" : "#F3F3F3");
+        const wxColour accent(dark ? "#FEFEFE" : "#009688");
+        tab->SetBackgroundColor(StateColor(fill));
+        tab->SetTextColor(StateColor(std::make_pair(wxColour("#8F8F8F"), int(StateColor::Disabled)),
+                                     std::make_pair(selected ? accent : wxColour("#4A4A4A"), int(StateColor::Normal))));
+        tab->SetBorderColor(StateColor(std::make_pair(accent, int(StateColor::Focused)),
+                                       std::make_pair(fill, int(StateColor::Normal))));
+        tab->SetMinSize(FromDIP(wxSize(100, 28)));
+        tab->SetCornerRadius(FromDIP(14));
+        tab->Enable(!busy);
+    }
+    m_hub_navigation->Layout();
+    const auto action = decompose ? _L("Decompose Now") : _L("Match Now");
+    m_btn_start_match->SetLabel(action + wxString::FromUTF8("  \u2192"));
+    m_btn_start_match->SetName(action);
+    const bool can_start = !busy && !m_match_completed && !m_model_colors.empty()
+        && (decompose ? m_decompose_slots.size() >= 2 : m_full_spectrum_available);
+    m_btn_start_match->SetStyle(can_start ? ButtonStyle::Confirm : ButtonStyle::Disabled, ButtonType::Choice);
+    m_btn_start_match->Enable(can_start);
+    const bool overflow = m_match_completed && predict_slot_overflow();
+    m_btn_confirm->Enable(!busy && m_match_completed && m_result.success && !overflow);
+    const auto stop = decompose ? _L("Stop Decomposition") : _L("Stop Matching");
+    m_btn_stop_match->SetLabel(wxString::FromUTF8("\u00D7  ") + stop);
+    m_btn_stop_match->SetName(stop);
+    if (!m_decompose_card)
+        return;
+    m_decompose_card->Enable(!busy);
+    m_decompose_sync->Enable(!busy && bool(m_request_filament_sync));
+    m_decompose_add->Enable(!busy && m_decompose_slots.size() < m_decompose_rows.size());
+    m_decompose_remove_last->Enable(!busy && !m_decompose_slots.empty());
+    m_decompose_hint->Show(m_decompose_slots.size() < 2);
+    static_cast<RoundedPreviewPanel*>(m_preview_match_panel)->set_caption(decompose ? _L("Decomposition Result")
+                                                                                   : _L("Mixing Result"));
+    m_mapping_card->SetMinSize(wxSize(-1, FromDIP(decompose ? 225 : 200)));
+    m_mapping_title->SetLabel(decompose ? _L("Decomposition Results") : _L("Matching Results"));
+    if (m_hub_mapping_hint) {
+        if (decompose && m_decompose_changed)
+            m_hub_mapping_hint->SetLabel(_L("Printing filaments changed. Decompose again to update the results."));
+        else
+            m_hub_mapping_hint->SetLabel(decompose ? _L("Click Decompose Now to view the results.")
+                                                 : _L("Click Match Now to view the results."));
+        m_hub_mapping_hint->Wrap(FromDIP(CARD_WIDTH_DIP - 32));
+        m_hub_mapping_hint->Show(!m_match_completed && !m_match_running);
+        m_legend_panel->Show(m_match_completed);
+        m_mapping_card->Layout();
+    }
 }
 
 void MixedFilamentBatchDialog::on_dpi_changed(const wxRect& /*suggested_rect*/)
 {
-    SetClientSize(FromDIP(500), FromDIP(700));
+    if (m_hub_navigation) {
+        fit_hub_to_display();
+        for (wxPanel* preview : {m_preview_orig_panel, m_preview_match_panel})
+            static_cast<RoundedPreviewPanel*>(preview)->use_hub_layout();
+        size_hub_preview_column();
+        static_cast<BatchResultCard*>(m_mapping_card)->use_hub_border();
+        if (m_hub_page != MixHubPage::Decompose)
+            select_hub_palette(m_hub_page);
+        refresh_decompose_slots();
+        update_hub_controls();
+        relayout_scrolled_content();
+    } else {
+        SetClientSize(FromDIP(500), FromDIP(700));
+    }
+    build_preview_panels();
+    update_mapping_legend();
     Layout();
     Refresh();
 }
@@ -447,31 +1070,22 @@ void MixedFilamentBatchDialog::build_preview_panels()
     const int count = plates.get_plate_count();
     if (count < 1) return;
 
-    // Panel sizes from layout (set in build_ui). RoundedPreviewPanel renders its own
-    // thumbnail + badge in a paint handler, so there are no wxStaticBitmap / badge child
-    // windows to create here — we only need the client size to render thumbnails at the
-    // right resolution.
-    const int orig_w = std::max(FromDIP(ORIG_PREVIEW_DIP), m_preview_orig_panel->GetClientSize().GetWidth());
-    const int orig_h = std::max(FromDIP(ORIG_PREVIEW_DIP), m_preview_orig_panel->GetClientSize().GetHeight());
-    const int match_w = std::max(FromDIP(MATCH_PREVIEW_DIP), m_preview_match_panel->GetClientSize().GetWidth());
-    const int match_h = std::max(FromDIP(MATCH_PREVIEW_DIP), m_preview_match_panel->GetClientSize().GetHeight());
+    const auto size = static_cast<RoundedPreviewPanel*>(m_preview_orig_panel)->bitmap_size();
 
     // Pre-render all plate ORIGINAL thumbnails into the Iso bucket. The match buckets
     // start empty — until a match completes (m_match_completed), refresh_previews() leaves
     // the After-Match panel on its placeholder rather than showing the original render.
     // Other viewpoint buckets stay empty and are filled lazily by render_*_thumb_for_plate()
     // on first access (plate->thumbnail_data is itself an iso render, so only Iso is seeded).
-    for (auto& bucket : m_thumb_cache_by_view)  bucket.resize(count);
-    for (auto& bucket : m_match_cache_by_view) bucket.resize(count);
+    for (auto& bucket : m_thumb_cache_by_view)  bucket.assign(count, wxNullBitmap);
+    for (auto& bucket : m_match_cache_by_view) bucket.assign(count, wxNullBitmap);
     auto& iso_orig = m_thumb_cache_by_view[static_cast<size_t>(ThumbnailView::Iso)];
     for (int i = 0; i < count; ++i) {
         const PartPlate* plate = plates.get_plate(i);
         if (!plate) continue;
-        iso_orig[i] = thumbnail_to_bitmap(plate->thumbnail_data, orig_w, orig_h);
+        iso_orig[i] = thumbnail_to_bitmap(plate->thumbnail_data, size.x, size.y);
     }
 
-    // Adjust match preview to use its own panel dimensions
-    // (orig thumbnail is shared cache, displayed at match panel size via wxStaticBitmap stretch)
     refresh_previews();
 }
 
@@ -480,15 +1094,20 @@ void MixedFilamentBatchDialog::refresh_previews()
     const int idx = m_tray_index - 1;
     auto& orig  = orig_cache();
     auto& match = match_cache();
-    if (idx < 0 || idx >= static_cast<int>(orig.size())) return;
+    auto* orig_panel = static_cast<RoundedPreviewPanel*>(m_preview_orig_panel);
+    auto* match_panel = static_cast<RoundedPreviewPanel*>(m_preview_match_panel);
+    if (idx < 0 || idx >= static_cast<int>(orig.size())) {
+        orig_panel->set_bitmap(wxNullBitmap);
+        match_panel->set_bitmap(wxNullBitmap);
+        return;
+    }
 
     // Original side: lazily render the current plate at m_view on first access (every
     // viewpoint other than Iso starts empty in build_preview_panels). The original side
     // follows the user's viewpoint selection (confirmed product behavior).
-    if (idx < static_cast<int>(orig.size()) && !orig[idx].IsOk())
+    if (!orig[idx].IsOk())
         render_original_thumb_for_plate(idx);
-    if (m_preview_orig_panel && idx < static_cast<int>(orig.size()) && orig[idx].IsOk())
-        static_cast<RoundedPreviewPanel*>(m_preview_orig_panel)->set_bitmap(orig[idx]);
+    orig_panel->set_bitmap(orig[idx]);
 
     // Lazy-render match thumbnail for current plate on demand
     if (m_match_completed && !m_match_colors.empty() &&
@@ -500,11 +1119,7 @@ void MixedFilamentBatchDialog::refresh_previews()
     // (initial open, re-match in progress) we leave the rounded bitmap unset so
     // RoundedPreviewPanel renders its placeholder — avoids showing the original render
     // on the After-Match side.
-    if (m_preview_match_panel && m_match_completed &&
-        idx < static_cast<int>(match.size()) && match[idx].IsOk())
-        static_cast<RoundedPreviewPanel*>(m_preview_match_panel)->set_bitmap(match[idx]);
-    else if (m_preview_match_panel && !m_match_completed)
-        static_cast<RoundedPreviewPanel*>(m_preview_match_panel)->set_bitmap(wxNullBitmap);
+    match_panel->set_bitmap(m_match_completed && idx < static_cast<int>(match.size()) ? match[idx] : wxNullBitmap);
 }
 
 void MixedFilamentBatchDialog::reset_match_preview()
@@ -528,47 +1143,7 @@ void MixedFilamentBatchDialog::rebuild_match_thumb_cache()
     auto* plater = wxGetApp().plater();
     if (!plater) return;
 
-    // Build ColorRGBA vector from current filament_colour config (once, reused by lazy renders).
-    // Physical filaments first, then virtual mixed-filament display colors appended
-    // to match the indexing used by update_colors_by_extruder() in the normal 3D view.
-    m_match_colors.clear();
-    {
-        auto* pb = wxGetApp().preset_bundle;
-        if (pb) {
-            auto* co = pb->project_config.option<ConfigOptionStrings>("filament_colour");
-            if (co) {
-                for (size_t i = 0; i < co->values.size(); ++i) {
-                    // Same dual-color derivation as load_palette_colors; prevents an
-                    // empty filament_colour on a dual-color slot rendering black.
-                    const std::string hex = slot_match_color(
-                        i < m_physical_multi_colors.size() ? m_physical_multi_colors[i] : std::string(),
-                        i < m_physical_color_modes.size()  ? m_physical_color_modes[i]  : 0,
-                        co->values[i]);
-                    unsigned char rgba[4] = {};
-                    BitmapCache::parse_color4(hex, rgba);
-                    m_match_colors.push_back({
-                        float(rgba[0]) / 255.f,
-                        float(rgba[1]) / 255.f,
-                        float(rgba[2]) / 255.f,
-                        float(rgba[3]) / 255.f,
-                    });
-                }
-            }
-            // Append virtual mixed-filament display colors so that volumes
-            // with extruder_ids pointing to mixed filaments resolve correctly.
-            for (const std::string& dc : pb->mixed_filaments.display_colors()) {
-                if (dc.empty()) continue;
-                unsigned char rgba[4] = {};
-                BitmapCache::parse_color4(dc, rgba);
-                m_match_colors.push_back({
-                    float(rgba[0]) / 255.f,
-                    float(rgba[1]) / 255.f,
-                    float(rgba[2]) / 255.f,
-                    float(rgba[3]) / 255.f,
-                });
-            }
-        }
-    }
+    m_match_colors = project_preview_colors();
     // Apply match mappings by EXTRUDER ID, mirroring apply_batch_match_to_model's
     // src->target color effect (MixedColorMatchHelpers.cpp:1829-1835). The preview
     // runs BEFORE the model is modified, so the render pipeline still indexes this
@@ -624,8 +1199,7 @@ void MixedFilamentBatchDialog::render_match_thumb_for_plate(int plate_idx)
     auto* canvas = plater->get_view3D_canvas3D();
     if (!canvas) return;
 
-    const int match_w = std::max(FromDIP(MATCH_PREVIEW_DIP), m_preview_match_panel->GetClientSize().GetWidth());
-    const int match_h = std::max(FromDIP(MATCH_PREVIEW_DIP), m_preview_match_panel->GetClientSize().GetHeight());
+    const auto size = static_cast<RoundedPreviewPanel*>(m_preview_match_panel)->bitmap_size();
 
     // Save original volume colors, apply matched colors by extruder_id
     const auto& volumes = canvas->get_volumes();
@@ -660,10 +1234,28 @@ void MixedFilamentBatchDialog::render_match_thumb_for_plate(int plate_idx)
     ThumbnailData td;
     // Named-viewpoint overload (ThumbnailView arg). Original side also follows m_view.
     canvas->render_thumbnail(td,
-        static_cast<unsigned int>(match_w), static_cast<unsigned int>(match_h),
+        static_cast<unsigned int>(size.x), static_cast<unsigned int>(size.y),
         tp, canvas->get_volumes(), m_match_colors,
         Camera::EType::Ortho, m_view, false, false);
-    match[plate_idx] = thumbnail_to_bitmap(td, match_w, match_h);
+    match[plate_idx] = thumbnail_to_bitmap(td, size.x, size.y);
+}
+
+std::vector<ColorRGBA> MixedFilamentBatchDialog::project_preview_colors() const
+{
+    std::vector<ColorRGBA> colors;
+    const auto append_color = [&colors](const std::string& hex) {
+        wxColour parsed;
+        if (!try_parse_color_match_hex(hex, parsed))
+            parsed.Set(MISSING_SWATCH_HEX);
+        colors.push_back({parsed.Red() / 255.f, parsed.Green() / 255.f, parsed.Blue() / 255.f, 1.f});
+    };
+    for (size_t i = 0; i < m_physical_colors.size(); ++i)
+        append_color(slot_match_color(m_physical_multi_colors[i], m_physical_color_modes[i], m_physical_colors[i]));
+    // Keep a position even for a missing display color so subsequent virtual IDs stay aligned.
+    if (const auto* bundle = wxGetApp().preset_bundle)
+        for (const auto& hex : bundle->mixed_filaments.display_colors())
+            append_color(hex);
+    return colors;
 }
 
 void MixedFilamentBatchDialog::render_original_thumb_for_plate(int plate_idx)
@@ -683,47 +1275,18 @@ void MixedFilamentBatchDialog::render_original_thumb_for_plate(int plate_idx)
     auto* canvas = plater->get_view3D_canvas3D();
     if (!canvas) return;
 
-    const int orig_w = std::max(FromDIP(ORIG_PREVIEW_DIP), m_preview_orig_panel->GetClientSize().GetWidth());
-    const int orig_h = std::max(FromDIP(ORIG_PREVIEW_DIP), m_preview_orig_panel->GetClientSize().GetHeight());
-
-    std::vector<ColorRGBA> orig_colors;
-    auto* pb = wxGetApp().preset_bundle;
-    if (pb) {
-        auto* co = pb->project_config.option<ConfigOptionStrings>("filament_colour");
-        if (co) {
-            for (size_t i = 0; i < co->values.size(); ++i) {
-                // Same dual-color derivation as load_palette_colors; prevents an
-                // empty filament_colour on a dual-color slot rendering black.
-                const std::string hex = slot_match_color(
-                    i < m_physical_multi_colors.size() ? m_physical_multi_colors[i] : std::string(),
-                    i < m_physical_color_modes.size()  ? m_physical_color_modes[i]  : 0,
-                    co->values[i]);
-                unsigned char rgba[4] = {};
-                BitmapCache::parse_color4(hex, rgba);
-                orig_colors.push_back({
-                    float(rgba[0]) / 255.f, float(rgba[1]) / 255.f,
-                    float(rgba[2]) / 255.f, float(rgba[3]) / 255.f });
-            }
-        }
-        for (const std::string& dc : pb->mixed_filaments.display_colors()) {
-            if (dc.empty()) continue;
-            unsigned char rgba[4] = {};
-            BitmapCache::parse_color4(dc, rgba);
-            orig_colors.push_back({
-                float(rgba[0]) / 255.f, float(rgba[1]) / 255.f,
-                float(rgba[2]) / 255.f, float(rgba[3]) / 255.f });
-        }
-    }
+    const auto size = static_cast<RoundedPreviewPanel*>(m_preview_orig_panel)->bitmap_size();
+    auto orig_colors = project_preview_colors();
     if (orig_colors.empty()) return;
 
     ThumbnailsParams tp = { {}, false, true, true, true, plate_idx };
     ThumbnailData td;
     // Named-viewpoint overload (ThumbnailView arg) — original side follows m_view.
     canvas->render_thumbnail(td,
-        static_cast<unsigned int>(orig_w), static_cast<unsigned int>(orig_h),
+        static_cast<unsigned int>(size.x), static_cast<unsigned int>(size.y),
         tp, canvas->get_volumes(), orig_colors,
         Camera::EType::Ortho, m_view, false, false);
-    orig[plate_idx] = thumbnail_to_bitmap(td, orig_w, orig_h);
+    orig[plate_idx] = thumbnail_to_bitmap(td, size.x, size.y);
 }
 
 // ---------------------------------------------------------------------------
@@ -881,9 +1444,9 @@ void MixedFilamentBatchDialog::load_palette_colors()
             hex = slot_match_color(m_physical_multi_colors[i],
                                    i < m_physical_color_modes.size() ? m_physical_color_modes[i] : 0,
                                    hex);
-        if (hex.empty()) continue;
         wxColour c;
-        if (!try_parse_color_match_hex(hex, c)) continue;
+        if (!try_parse_color_match_hex(hex, c))
+            hex = MISSING_SWATCH_HEX;
         const wxString hex_norm = normalize_color_match_hex(hex);
 
         auto it = std::find_if(hex_to_eids.begin(), hex_to_eids.end(),
@@ -1103,7 +1666,7 @@ void MixedFilamentBatchDialog::build_ui()
 
     // Page-level scroller (mirrors MixedFilamentDialog): spans full dialog width so the
     // scrollbar sits at the right edge; mode row / progress / footer stay fixed.
-    m_scrolled_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL);
+    m_scrolled_content = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHSCROLL | wxVSCROLL);
     m_scrolled_content->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#F8F7F7")));
     m_scrolled_content->SetScrollRate(0, FromDIP(8));
     m_scrolled_content->Bind(wxEVT_CHILD_FOCUS, [](wxChildFocusEvent&) {});
@@ -1212,6 +1775,7 @@ void MixedFilamentBatchDialog::build_mode_row()
     auto* row = new wxBoxSizer(wxHORIZONTAL);
     {
         auto* lbl = new wxStaticText(m_mode_row_panel, wxID_ANY, _L("Match Mode"));
+        m_method_label = lbl;
         lbl->SetFont(Label::Body_14);
         lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#242424")));
         lbl->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
@@ -1293,7 +1857,7 @@ void MixedFilamentBatchDialog::build_manual_card(wxBoxSizer& parent)
     auto* card = new StaticBox(m_scrolled_content, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
     card->SetCornerRadius(FromDIP(4));
     card->SetBorderWidth(FromDIP(1));
-    card->SetBorderColorNormal(StateColor::darkModeColorFor(wxColour("#F0F0F0")));
+    card->SetBorderColorNormal(wxColour("#F0F0F0"));
     card->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
     // All four cards share the same fixed width + centered alignment so their edges line up
     // with consistent margins — mirrors MixedFilamentDialog's fixed-width (325) cards.
@@ -1435,12 +1999,453 @@ void MixedFilamentBatchDialog::build_manual_card(wxBoxSizer& parent)
     parent.Add(card, 0, wxALIGN_CENTER_HORIZONTAL | wxLEFT | wxRIGHT, FromDIP(12));
 }
 
+void MixedFilamentBatchDialog::restore_decompose_slots()
+{
+    const auto* bundle = wxGetApp().preset_bundle;
+    if (!bundle)
+        return;
+    for (size_t i = 0; i < m_physical_colors.size() && i < bundle->filament_presets.size(); ++i) {
+        if (const auto* preset = bundle->filaments.find_preset(bundle->filament_presets[i]); preset && preset->is_compatible) {
+            const std::string color = slot_match_color(m_physical_multi_colors[i], m_physical_color_modes[i], m_physical_colors[i]);
+            m_project_slots.emplace_back(i + 1, decompose_slot_from_preset(*preset, color));
+        }
+    }
+    for (const auto& selection : remembered_decompose_slots()) {
+        // Project slot numbers can shift after deleting another slot. Keep the original
+        // preset/swatch identity, independent of any color override made in this dialog.
+        if (selection.project_source && std::none_of(m_project_slots.begin(), m_project_slots.end(), [&](const auto& item) {
+                return item.second == *selection.project_source;
+            }))
+            continue;
+        const auto* preset = bundle->filaments.find_preset(selection.slot.preset_name);
+        if (preset && preset->is_compatible)
+            m_decompose_slots.push_back({decompose_slot_from_preset(*preset, selection.slot.color_hex), selection.project_source});
+    }
+    remembered_decompose_slots() = m_decompose_slots;
+}
+
+void MixedFilamentBatchDialog::build_decompose_card(wxBoxSizer& parent)
+{
+    auto* card = new StaticBox(m_scrolled_content, wxID_ANY);
+    m_decompose_card = card;
+    card->SetCornerRadius(FromDIP(4));
+    card->SetBorderWidth(FromDIP(1));
+    card->SetBorderColorNormal(wxColour("#F0F0F0"));
+    card->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
+    card->SetMinSize(wxSize(FromDIP(CARD_WIDTH_DIP), -1));
+    card->SetMaxSize(wxSize(FromDIP(CARD_WIDTH_DIP), -1));
+    auto* contents = new wxBoxSizer(wxVERTICAL);
+
+    auto* title = new wxStaticText(card, wxID_ANY, _L("Actual Printing Filaments"));
+    title->SetFont(Label::Body_14);
+    MFDTheme::apply_text(title);
+    auto* actions = new wxBoxSizer(wxHORIZONTAL);
+    actions->Add(title, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(16));
+    actions->Add(make_hub_divider(card), 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
+    const bool dark = wxGetApp().dark_mode();
+    m_decompose_sync = new ScalableButton(card, wxID_ANY, "ams_fila_sync", wxEmptyString, wxDefaultSize,
+                                         wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, false, 16);
+    m_decompose_sync->SetToolTip(_L("Sync Filaments"));
+    m_decompose_sync->SetName(_L("Sync Filaments"));
+    m_decompose_sync->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (!m_request_filament_sync || m_sync_pending || m_match_running)
+            return;
+        m_sync_pending = true;
+        update_hub_controls();
+        wxWeakRef<wxWindow> dialog(this);
+        m_request_filament_sync([dialog](std::vector<DecomposeSlot> slots) {
+            if (!dialog)
+                return;
+            auto* self = static_cast<MixedFilamentBatchDialog*>(dialog.get());
+            self->m_sync_pending = false;
+            if (!slots.empty()) {
+                self->m_synced_decompose_slots = slots;
+                std::vector<DecomposeSelection> selection;
+                selection.reserve(slots.size());
+                for (auto& slot : slots)
+                    selection.push_back({std::move(slot), std::nullopt});
+                self->replace_decompose_slots(std::move(selection));
+            }
+            self->update_hub_controls();
+        });
+    });
+    actions->Add(m_decompose_sync, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    m_decompose_add = new ScalableButton(card, wxID_ANY, dark ? "icon_plus_light" : "icon_plus");
+    m_decompose_add->SetToolTip(_L("Add Filament"));
+    m_decompose_add->SetName(_L("Add Filament"));
+    m_decompose_add->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (m_decompose_slots.size() >= m_decompose_rows.size())
+            return;
+        if (m_project_slots.empty()) {
+            pick_decompose_slot(m_decompose_slots.size());
+            return;
+        }
+        auto slots = m_decompose_slots;
+        const auto unused = std::find_if(m_project_slots.begin(), m_project_slots.end(), [&](const auto& item) {
+            return std::none_of(slots.begin(), slots.end(), [&](const DecomposeSelection& selection) {
+                return selection.slot == item.second;
+            });
+        });
+        const auto& slot = (unused != m_project_slots.end() ? *unused : m_project_slots.front()).second;
+        slots.push_back({slot, slot});
+        replace_decompose_slots(std::move(slots));
+    });
+    actions->Add(m_decompose_add, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    m_decompose_remove_last = new ScalableButton(card, wxID_ANY, dark ? "icon_minus_light" : "icon_minus");
+    m_decompose_remove_last->SetToolTip(_L("Remove Last"));
+    m_decompose_remove_last->SetName(_L("Remove Last"));
+    m_decompose_remove_last->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (m_decompose_slots.empty())
+            return;
+        auto slots = m_decompose_slots;
+        slots.pop_back();
+        replace_decompose_slots(std::move(slots));
+    });
+    actions->Add(m_decompose_remove_last, 0, wxALIGN_CENTER_VERTICAL);
+    contents->Add(actions, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
+
+    auto* decompose_help = new Accordion(m_scrolled_content, _L("Decompose Mode"), !decompose_help_expanded());
+    m_decompose_help_panel = decompose_help;
+    m_decompose_help_description = new Label(decompose_help->get_body_panel(), Label::Body_11,
+        _L("Choose the filaments you have. The project colors are mapped to those filaments and their mixtures."), LB_AUTO_WRAP);
+    MFDTheme::apply_text(m_decompose_help_description, MFDTheme::secondary_text());
+    decompose_help->get_body_sizer()->Add(m_decompose_help_description, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(4));
+    decompose_help->set_on_toggle([this](bool collapsed) {
+        decompose_help_expanded() = !collapsed;
+        relayout_scrolled_content();
+    });
+
+    auto* spectrum_help = new Accordion(m_scrolled_content, _L("CMYW Mixing"));
+    m_spectrum_help_panel = spectrum_help;
+    m_spectrum_help_description = new Label(spectrum_help->get_body_panel(), Label::Body_11,
+        _L("Match project colors with the CMYW or CMYG filament set."), LB_AUTO_WRAP);
+    MFDTheme::apply_text(m_spectrum_help_description, MFDTheme::secondary_text());
+    spectrum_help->get_body_sizer()->Add(m_spectrum_help_description, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(4));
+    // The generic wx control applies the theme's link colors on Windows too.
+    m_spectrum_help_link = new wxGenericHyperlinkCtrl(spectrum_help->get_body_panel(), wxID_ANY, _L("Learn more"),
+        wxString::FromUTF8(kFullSpectrumWhiteWikiUrl), wxDefaultPosition, wxDefaultSize, wxHL_ALIGN_LEFT);
+    m_spectrum_help_link->SetFont(Label::Body_12.Underlined());
+    m_spectrum_help_link->SetBackgroundColour(spectrum_help->get_body_panel()->GetBackgroundColour());
+    const auto link_color = dark ? wxColour("#79B8FF") : wxColour("#006BB1");
+    m_spectrum_help_link->SetNormalColour(link_color);
+    m_spectrum_help_link->SetVisitedColour(link_color);
+    m_spectrum_help_link->SetHoverColour(link_color);
+    m_spectrum_help_link->Bind(wxEVT_CHAR_HOOK, [link = m_spectrum_help_link](wxKeyEvent& event) {
+        if (event.GetKeyCode() == WXK_RETURN || event.GetKeyCode() == WXK_NUMPAD_ENTER) {
+            link->SetVisited();
+            wxGetApp().open_browser_with_warning_dialog(link->GetURL());
+        } else {
+            event.Skip();
+        }
+    });
+    spectrum_help->get_body_sizer()->Add(m_spectrum_help_link, 0, wxALL, FromDIP(4));
+    spectrum_help->set_on_toggle([this](bool) { relayout_scrolled_content(); });
+
+    auto* slot_grid = new wxFlexGridSizer(2, FromDIP(12), FromDIP(10));
+    slot_grid->AddGrowableCol(0);
+    slot_grid->AddGrowableCol(1);
+    for (size_t i = 0; i < m_decompose_rows.size(); ++i) {
+        auto* panel = new StaticBox(card, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
+        panel->SetCornerRadius(FromDIP(4));
+        panel->SetBorderWidth(FromDIP(1));
+        panel->SetBorderColorNormal(wxColour("#D1D5DC"));
+        panel->SetBackgroundColor(StateColor(*wxWHITE));
+        panel->SetMinSize(FromDIP(wxSize(138, 28)));
+        m_decompose_rows[i] = panel;
+        auto* row = new wxBoxSizer(wxHORIZONTAL);
+        m_decompose_colors[i] = new ScalableButton(panel, wxID_ANY);
+        m_decompose_colors[i]->SetMinSize(FromDIP(wxSize(20, 20)));
+        m_decompose_colors[i]->SetName(_L("Change filament color"));
+        m_decompose_colors[i]->SetToolTip(_L("Change filament color"));
+        m_decompose_colors[i]->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent&) { choose_decompose_color(i); });
+        row->Add(m_decompose_colors[i], 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(8));
+        m_decompose_pickers[i] = new Button(panel, _L("Select Filament"));
+        auto* picker = m_decompose_pickers[i];
+        picker->SetStyle(ButtonStyle::Regular, ButtonType::Choice);
+        picker->SetMinSize(FromDIP(wxSize(0, 24)));
+        picker->SetFont(Label::Body_14);
+        picker->SetCenter(false);
+        picker->SetBackgroundColor(StateColor(*wxWHITE));
+        picker->SetBorderColor(StateColor(std::make_pair(wxColour("#009688"), int(StateColor::Focused)),
+                                          std::make_pair(*wxWHITE, int(StateColor::Normal))));
+        m_decompose_pickers[i]->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent&) { pick_decompose_slot(i); });
+        picker->Bind(wxEVT_KEY_DOWN, [this, i](wxKeyEvent& event) {
+            const int key = event.GetKeyCode();
+            if (!event.AltDown() && (key == WXK_RETURN || key == WXK_SPACE || key == WXK_DOWN))
+                pick_decompose_slot(i, true);
+            else
+                event.Skip();
+        });
+        row->Add(m_decompose_pickers[i], 1, wxALIGN_CENTER_VERTICAL);
+        const ScalableBitmap chevron(panel, "filament_dropdown_arrow", 12);
+        auto* arrow = new wxStaticBitmap(panel, wxID_ANY, chevron.bmp());
+        MFDTheme::apply_window(arrow, MFDTheme::input_background());
+        arrow->SetCursor(wxCursor(wxCURSOR_HAND));
+        arrow->Bind(wxEVT_LEFT_UP, [this, i](wxMouseEvent&) { pick_decompose_slot(i); });
+        row->Add(arrow, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+        m_decompose_removers[i] = new ScalableButton(panel, wxID_ANY, wxGetApp().dark_mode() ? "icon_minus_light" : "icon_minus");
+        m_decompose_removers[i]->SetToolTip(_L("Remove filament"));
+        m_decompose_removers[i]->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent&) {
+            if (i < m_decompose_slots.size()) {
+                auto slots = m_decompose_slots;
+                slots.erase(slots.begin() + i);
+                replace_decompose_slots(std::move(slots));
+            }
+        });
+        auto* remover = m_decompose_removers[i];
+        remover->SetName(_L("Remove filament"));
+        row->Add(remover, 0, wxALIGN_CENTER_VERTICAL | wxRESERVE_SPACE_EVEN_IF_HIDDEN);
+        remover->Hide();
+        const auto hide_remover = [panel, remover](wxWindow* focus) {
+            const bool row_has_focus = focus && (focus == panel || panel->IsDescendant(focus));
+            if (!row_has_focus && !panel->GetScreenRect().Contains(wxGetMousePosition()))
+                remover->Hide();
+        };
+        const std::array<wxWindow*, 5> row_controls{panel, m_decompose_colors[i], m_decompose_pickers[i], arrow, remover};
+        for (auto* control : row_controls) {
+            control->Bind(wxEVT_ENTER_WINDOW, [remover](wxMouseEvent& event) { remover->Show(); event.Skip(); });
+            control->Bind(wxEVT_LEAVE_WINDOW, [hide_remover](wxMouseEvent& event) {
+                hide_remover(wxWindow::FindFocus());
+                event.Skip();
+            });
+            control->Bind(wxEVT_SET_FOCUS, [remover](wxFocusEvent& event) { remover->Show(); event.Skip(); });
+            control->Bind(wxEVT_KILL_FOCUS, [hide_remover](wxFocusEvent& event) {
+                hide_remover(event.GetWindow());
+                event.Skip();
+            });
+        }
+        panel->SetSizer(row);
+        slot_grid->Add(panel, 0, wxEXPAND);
+    }
+    contents->Add(slot_grid, 0, wxEXPAND);
+
+    m_decompose_hint = new wxStaticText(card, wxID_ANY, _L("Add at least two filaments to decompose colors."));
+    m_decompose_hint->SetForegroundColour(wxGetApp().dark_mode() ? wxColour("#FFBF75") : wxColour("#A75400"));
+    contents->Add(m_decompose_hint, 0, wxEXPAND | wxTOP, FromDIP(8));
+    contents->AddSpacer(FromDIP(8));
+    card->SetSizer(contents);
+    parent.Insert(size_t(0), card, 0, wxALIGN_CENTER_HORIZONTAL | wxLEFT | wxRIGHT, FromDIP(12));
+    refresh_decompose_slots();
+}
+
+void MixedFilamentBatchDialog::refresh_decompose_slots()
+{
+    for (size_t i = 0; i < m_decompose_rows.size(); ++i) {
+        const bool present = i < m_decompose_slots.size();
+        m_decompose_rows[i]->Show(present);
+        if (!present)
+            continue;
+        const auto& slot = m_decompose_slots[i].slot;
+        if (auto* swatch = FilamentColorUtils::GetFilamentColorIcon(std::string(), FilamentColorMode::Segment,
+                slot.color_hex, std::to_string(i + 1), FromDIP(20), FromDIP(20)))
+            m_decompose_colors[i]->SetBitmap(*swatch);
+        const wxString label = from_u8(slot.preset_name);
+        auto* picker = m_decompose_pickers[i];
+        picker->SetLabel(label);
+        // Button paints an ellipsis at its actual width. Do not let the measured
+        // preset name become the minimum width of a cell in the two-column grid.
+        picker->wxWindow::SetMinSize(FromDIP(wxSize(0, 24)));
+        picker->SetName(label);
+        picker->SetToolTip(label);
+    }
+}
+
+void MixedFilamentBatchDialog::replace_decompose_slots(std::vector<DecomposeSelection> slots)
+{
+    const bool truncated = slots.size() > m_decompose_rows.size();
+    if (truncated)
+        slots.resize(m_decompose_rows.size());
+    if (slots != m_decompose_slots) {
+        const bool palette_changed = !std::equal(slots.begin(), slots.end(), m_decompose_slots.begin(), m_decompose_slots.end(),
+            [](const DecomposeSelection& first, const DecomposeSelection& second) { return first.slot == second.slot; });
+        m_decompose_slots = std::move(slots);
+        remembered_decompose_slots() = m_decompose_slots;
+        if (palette_changed) {
+            refresh_decompose_slots();
+            invalidate_hub_result(true);
+        }
+    }
+    if (truncated)
+        display_warning(_L("This mode uses only the first four synchronized filaments."));
+}
+
+std::vector<DecomposeSlot> MixedFilamentBatchDialog::decompose_palette() const
+{
+    std::vector<DecomposeSlot> palette;
+    palette.reserve(m_decompose_slots.size());
+    for (const auto& selection : m_decompose_slots)
+        palette.push_back(selection.slot);
+    return palette;
+}
+
+void MixedFilamentBatchDialog::choose_decompose_color(size_t index)
+{
+    if (index >= m_decompose_slots.size())
+        return;
+    const wxColour original(from_u8(m_decompose_slots[index].slot.color_hex));
+    const wxColour color = wxGetColourFromUser(this, original, _L("Filament Color"));
+    if (!color.IsOk() || color == original)
+        return;
+    auto slots = m_decompose_slots;
+    slots[index].slot.color_hex = into_u8(color.GetAsString(wxC2S_HTML_SYNTAX));
+    replace_decompose_slots(std::move(slots));
+}
+
+void MixedFilamentBatchDialog::pick_decompose_slot(size_t index, bool use_tree)
+{
+    const auto* bundle = wxGetApp().preset_bundle;
+    if (!bundle || m_match_running || m_sync_pending || index >= m_decompose_rows.size() || index > m_decompose_slots.size())
+        return;
+
+    const auto project_group = _L("Project Filaments");
+    const auto printer_group = _L("Printer Filaments");
+    const auto system_group = _L("System Presets");
+    const auto user_group = _L("User Presets");
+    struct Choice {
+        DecomposeSelection selection;
+        wxString label;
+        wxString group;
+        wxString vendor;
+        size_t number = 0;
+    };
+    std::vector<Choice> choices;
+    for (const auto& [number, slot] : m_project_slots)
+        choices.push_back({{slot, slot}, from_u8(slot.preset_name), project_group, {}, number});
+    for (size_t i = 0; i < m_synced_decompose_slots.size(); ++i) {
+        const auto& slot = m_synced_decompose_slots[i];
+        choices.push_back({{slot, std::nullopt}, from_u8(slot.preset_name), printer_group, {}, i + 1});
+    }
+    for (const Preset& preset : bundle->filaments) {
+        if (!preset.is_visible || !preset.is_compatible || preset.is_project_embedded)
+            continue;
+        const auto vendor = preset.is_system && preset.vendor ? from_u8(preset.vendor->name) : wxString{};
+        choices.push_back({{decompose_slot_from_preset(preset), std::nullopt}, from_u8(preset.label(false)),
+                           preset.is_system ? system_group : user_group, vendor});
+    }
+    if (choices.empty())
+        return;
+
+    // Reuse the sidebar's anchored selector for pointer input. The tree also exposes
+    // grouped options to keyboard users and covers adding a row without a visible anchor.
+    if (!use_tree && index < m_decompose_slots.size()) {
+        auto*& popup = m_decompose_popups[index];
+        if (popup && popup->IsShown()) {
+            popup->DismissAll();
+            return;
+        }
+        if (popup && !popup->HasDismissLongTime())
+            return;
+
+        if (!popup) {
+            auto dropdown = std::make_unique<FilamentDropDown>(std::vector<FilamentDropDown::Item>{});
+            if (dropdown->Create(m_decompose_rows[index])) {
+                popup = dropdown.release();
+                popup->SetAlignIcon(true);
+                popup->Bind(wxEVT_COMBOBOX, [this, index](wxCommandEvent& event) {
+                    const int chosen = event.GetInt();
+                    if (chosen < 0 || static_cast<size_t>(chosen) >= m_decompose_popup_choices.size())
+                        return;
+                    const wxWeakRef<wxWindow> dialog(this);
+                    CallAfter([dialog, index, selection = m_decompose_popup_choices[chosen]] {
+                        if (dialog)
+                            static_cast<MixedFilamentBatchDialog*>(dialog.get())->select_decompose_slot(index, selection);
+                    });
+                });
+            }
+        }
+        if (popup) {
+            std::vector<FilamentDropDown::Item> items;
+            items.reserve(choices.size());
+            m_decompose_popup_choices.clear();
+            m_decompose_popup_choices.reserve(choices.size());
+            int current = wxNOT_FOUND;
+            for (const auto& choice : choices) {
+                const auto& slot = choice.selection.slot;
+                auto* swatch = FilamentColorUtils::GetFilamentColorIcon(std::string(), FilamentColorMode::Segment, slot.color_hex,
+                    choice.number ? std::to_string(choice.number) : std::string{}, FromDIP(20), FromDIP(20));
+                const auto group = choice.vendor.empty() ? choice.group + " " : choice.vendor;
+                if (current == wxNOT_FOUND && choice.selection == m_decompose_slots[index])
+                    current = static_cast<int>(items.size());
+                items.push_back({choice.label, swatch ? *swatch : wxNullBitmap, group});
+                m_decompose_popup_choices.push_back(choice.selection);
+            }
+            popup->SetItems(items);
+            popup->SetSelection(current);
+            popup->PopupForParent();
+            if (current != wxNOT_FOUND)
+                popup->openSelectionGroup();
+            return;
+        }
+    }
+
+    wxDialog picker(this, wxID_ANY, _L("Select Filament"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* layout = new wxBoxSizer(wxVERTICAL);
+    auto* tree = new wxTreeCtrl(&picker, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(410), FromDIP(320)),
+                                wxTR_HIDE_ROOT | wxTR_HAS_BUTTONS | wxTR_SINGLE);
+    const auto root = tree->AddRoot(wxEmptyString);
+    std::vector<std::pair<wxString, wxTreeItemId>> categories;
+    const auto ensure_tree_group = [&](const wxString& name, const wxTreeItemId& parent) {
+        const auto found = std::find_if(categories.begin(), categories.end(), [&](const auto& category) {
+            return category.first == name && tree->GetItemParent(category.second) == parent;
+        });
+        if (found != categories.end())
+            return found->second;
+        categories.emplace_back(name, tree->AppendItem(parent, name));
+        return categories.back().second;
+    };
+    std::vector<wxTreeItemId> leaves;
+    leaves.reserve(choices.size());
+    for (const auto& choice : choices) {
+        auto group = ensure_tree_group(choice.group, root);
+        if (!choice.vendor.empty())
+            group = ensure_tree_group(choice.vendor, group);
+        const auto label = choice.number ? wxString::Format("%zu. %s", choice.number, choice.label) : choice.label;
+        leaves.push_back(tree->AppendItem(group, label));
+    }
+    if (!m_project_slots.empty())
+        tree->Expand(categories.front().second);
+    layout->Add(tree, 1, wxEXPAND | wxALL, FromDIP(12));
+    layout->Add(picker.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
+    picker.SetSizerAndFit(layout);
+    picker.SetMinSize(picker.GetSize());
+    wxGetApp().UpdateDlgDarkUI(&picker);
+    auto* confirm = picker.FindWindow(wxID_OK);
+    const auto selected_choice = [&] {
+        return std::find(leaves.begin(), leaves.end(), tree->GetSelection());
+    };
+    tree->Bind(wxEVT_TREE_SEL_CHANGED, [&](wxTreeEvent&) { confirm->Enable(selected_choice() != leaves.end()); });
+    tree->Bind(wxEVT_TREE_ITEM_ACTIVATED, [&](wxTreeEvent&) {
+        if (selected_choice() != leaves.end())
+            picker.EndModal(wxID_OK);
+    });
+    confirm->Enable(false);
+    picker.CentreOnParent();
+    if (picker.ShowModal() != wxID_OK)
+        return;
+    const auto chosen = selected_choice();
+    if (chosen != leaves.end())
+        select_decompose_slot(index, choices[chosen - leaves.begin()].selection);
+}
+
+void MixedFilamentBatchDialog::select_decompose_slot(size_t index, DecomposeSelection selection)
+{
+    if (m_hub_page != MixHubPage::Decompose || m_match_running || m_sync_pending ||
+        index >= m_decompose_rows.size() || index > m_decompose_slots.size())
+        return;
+    auto slots = m_decompose_slots;
+    if (index == slots.size())
+        slots.push_back(std::move(selection));
+    else
+        slots[index] = std::move(selection);
+    replace_decompose_slots(std::move(slots));
+}
+
 void MixedFilamentBatchDialog::build_recommended_card(wxBoxSizer& parent)
 {
     auto* card = new StaticBox(m_scrolled_content, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
     card->SetCornerRadius(FromDIP(4));
     card->SetBorderWidth(FromDIP(1));
-    card->SetBorderColorNormal(StateColor::darkModeColorFor(wxColour("#F0F0F0")));
+    card->SetBorderColorNormal(wxColour("#F0F0F0"));
     card->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
     // Same fixed width + centering as the manual card (see build_manual_card).
     card->SetMinSize(wxSize(FromDIP(CARD_WIDTH_DIP), -1));
@@ -1453,6 +2458,7 @@ void MixedFilamentBatchDialog::build_recommended_card(wxBoxSizer& parent)
     // preset.
     {
         auto* lbl = new wxStaticText(card, wxID_ANY, _L("Filament Setup"));
+        m_recommended_title = lbl;
         lbl->SetFont(Label::Body_14);
         // §17/§81: explicit fg+bg so the label matches the card on wxMSW and
         // resists GTK theme override.
@@ -1460,7 +2466,15 @@ void MixedFilamentBatchDialog::build_recommended_card(wxBoxSizer& parent)
         lbl->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
         // Pin the title row height to match the manual card's (avoids a content shift on mode switch).
         lbl->SetMinSize(wxSize(-1, FromDIP(20)));
-        s->Add(lbl, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
+        auto* setup_heading = new wxBoxSizer(wxHORIZONTAL);
+        setup_heading->Add(lbl, 0, wxALIGN_CENTER_VERTICAL);
+        m_hub_spectrum_setup_hint = new wxStaticText(card, wxID_ANY, _L("These filaments will be added to the project."),
+                                                    wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+        MFDTheme::apply_text(m_hub_spectrum_setup_hint, MFDTheme::secondary_text());
+        m_hub_spectrum_setup_hint->SetToolTip(m_hub_spectrum_setup_hint->GetLabel());
+        m_hub_spectrum_setup_hint->Hide();
+        setup_heading->Add(m_hub_spectrum_setup_hint, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(12));
+        s->Add(setup_heading, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
     }
     // No divider between title and grid — matches build_manual_card (Figma spec relies on
     // whitespace alone; the old 1px wxPanel divider showed as a stray dark line on wxMSW,
@@ -1474,14 +2488,11 @@ void MixedFilamentBatchDialog::build_recommended_card(wxBoxSizer& parent)
 
     // 2x2 grid of dropdown rows, same pinned column width as the manual card so slots stay
     // aligned across a mode switch.
-    auto* grid = new wxFlexGridSizer(2, FromDIP(12), FromDIP(12));
-    grid->AddGrowableCol(0, 1);
-    grid->AddGrowableCol(1, 1);
+    auto* grid = new wxGridSizer(2, FromDIP(12), FromDIP(12));
     for (int i = 0; i < kFullSpectrumSlotCount; ++i) {
-        auto* panel = new wxPanel(card, wxID_ANY);
-        // wxPanel doesn't inherit the card's bg — set white explicitly so the row doesn't
-        // show the dialog's #F8F7F7 through (same as build_manual_card rows).
-        panel->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
+        auto* panel = new StaticBox(card, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
+        panel->SetBorderWidth(0);
+        panel->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
         // Pin a fixed column width so the 2×2 slots stay equal regardless of label length
         // (see build_manual_card for the wxFlexGridSizer rationale). Height pinned to 30
         // like the manual card's rows (upstream #735 convention), so mode switching doesn't
@@ -1561,7 +2572,7 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
     m_preview_card = new StaticBox(m_scrolled_content, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
     m_preview_card->SetCornerRadius(FromDIP(4));
     m_preview_card->SetBorderWidth(FromDIP(1));
-    m_preview_card->SetBorderColorNormal(StateColor::darkModeColorFor(wxColour("#F0F0F0")));
+    m_preview_card->SetBorderColorNormal(wxColour("#F0F0F0"));
     m_preview_card->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
     // Same fixed width + centering as the filament-config cards.
     m_preview_card->SetMinSize(wxSize(FromDIP(CARD_WIDTH_DIP), -1));
@@ -1574,11 +2585,12 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
     // for why this replaces the earlier StaticBox + child wxStaticBitmap approach.
     {
         auto* prow = new wxBoxSizer(wxHORIZONTAL);
-        m_preview_orig_panel = new RoundedPreviewPanel(m_preview_card, 180, 8, _L("Original"));
+        m_preview_images = prow;
+        m_preview_orig_panel = new RoundedPreviewPanel(m_preview_card, ORIG_PREVIEW_DIP, 8, _L("Original"));
         // Top-align: the smaller (180h) original lines up with the 227h match panel; 20 DIP gap per Figma.
         prow->Add(m_preview_orig_panel, 0, wxALIGN_TOP | wxRIGHT, FromDIP(20));
 
-        m_preview_match_panel = new RoundedPreviewPanel(m_preview_card, 227, 8, _L("Matched"));
+        m_preview_match_panel = new RoundedPreviewPanel(m_preview_card, MATCH_PREVIEW_DIP, 8, _L("Matched"));
         prow->Add(m_preview_match_panel, 0, wxALIGN_TOP);
         s->Add(prow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(16));
     }
@@ -1597,20 +2609,23 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
     // wxBoxSizer's single border value can't express 8-v / 16-h in one flag.
     s->AddSpacer(FromDIP(8));
     {
-        auto* divider = new wxPanel(m_preview_card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
-        divider->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#F3F4F6")));
-        s->Add(divider, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(16));
+        m_preview_divider = new wxPanel(m_preview_card, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        m_preview_divider->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#F3F4F6")));
+        s->Add(m_preview_divider, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(16));
     }
     s->AddSpacer(FromDIP(8));
 
     // Centered controls: Plate (prev arrow + label + combo + next arrow) | View (label + combo)
     {
         auto* crow = new wxBoxSizer(wxHORIZONTAL);
+        m_preview_controls = crow;
+        auto* plate_row = new wxBoxSizer(wxHORIZONTAL);
+        auto* view_row = new wxBoxSizer(wxHORIZONTAL);
         const bool dark = wxGetApp().dark_mode();
         m_btn_tray_prev = new ScalableButton(m_preview_card, wxID_ANY, dark ? "filament_picker_left_arrow_light" : "filament_picker_left_arrow");
         m_btn_tray_prev->SetBitmapDisabled_(ScalableBitmap(m_preview_card, dark ? "filament_picker_left_arrow" : "filament_picker_left_arrow_light", 16));
         m_btn_tray_prev->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_tray_nav(-1); });
-        crow->Add(m_btn_tray_prev, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
+        plate_row->Add(m_btn_tray_prev, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
         auto* plate_lbl = new wxStaticText(m_preview_card, wxID_ANY, _L("Plate"));
         plate_lbl->SetFont(Label::Body_12);
@@ -1618,7 +2633,7 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
         // wxStaticText doesn't inherit the card's white bg — set it explicitly so the label
         // doesn't show the dialog's #F8F7F7 through (same as the other card labels above).
         plate_lbl->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
-        crow->Add(plate_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        plate_row->Add(plate_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_tray_combo = new ComboBox(m_preview_card, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxSize(FromDIP(56), FromDIP(24)),
@@ -1635,19 +2650,20 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
             update_nav_arrow_state();
             refresh_previews();
         });
-        crow->Add(m_tray_combo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
+        plate_row->Add(m_tray_combo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
 
         m_btn_tray_next = new ScalableButton(m_preview_card, wxID_ANY, dark ? "filament_picker_right_arrow_light" : "filament_picker_right_arrow");
         m_btn_tray_next->SetBitmapDisabled_(ScalableBitmap(m_preview_card, dark ? "filament_picker_right_arrow" : "filament_picker_right_arrow_light", 16));
         m_btn_tray_next->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_tray_nav(1); });
-        crow->Add(m_btn_tray_next, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(48));
+        plate_row->Add(m_btn_tray_next, 0, wxALIGN_CENTER_VERTICAL);
+        crow->Add(plate_row, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(48));
 
         auto* view_lbl = new wxStaticText(m_preview_card, wxID_ANY, _L("View"));
         view_lbl->SetFont(Label::Body_12);
         view_lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#4A4A4A")));
         // Same as plate_lbl above — explicit white bg so the label matches the card.
         view_lbl->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
-        crow->Add(view_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        view_row->Add(view_lbl, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
 
         m_view_combo = new ComboBox(m_preview_card, wxID_ANY, wxEmptyString,
                                      wxDefaultPosition, wxSize(FromDIP(130), FromDIP(24)),
@@ -1663,7 +2679,8 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
         m_view_combo->Append(_L("Rear"));        // 7 -> Rear
         m_view_combo->SetSelection(0);
         m_view_combo->Bind(wxEVT_COMBOBOX, &MixedFilamentBatchDialog::on_view_changed, this);
-        crow->Add(m_view_combo, 0, wxALIGN_CENTER_VERTICAL);
+        view_row->Add(m_view_combo, 0, wxALIGN_CENTER_VERTICAL);
+        crow->Add(view_row, 0, wxALIGN_CENTER_VERTICAL);
 
         // wxTOP dropped: 8 DIP gap to divider is provided by the AddSpacer above.
         s->Add(crow, 0, wxALIGN_CENTER_HORIZONTAL | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(16));
@@ -1676,10 +2693,10 @@ void MixedFilamentBatchDialog::build_preview_card(wxBoxSizer& parent)
 
 void MixedFilamentBatchDialog::build_mapping_card(wxBoxSizer& parent)
 {
-    m_mapping_card = new StaticBox(m_scrolled_content, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
+    m_mapping_card = new BatchResultCard(m_scrolled_content);
     m_mapping_card->SetCornerRadius(FromDIP(4));
     m_mapping_card->SetBorderWidth(FromDIP(1));
-    m_mapping_card->SetBorderColorNormal(StateColor::darkModeColorFor(wxColour("#F0F0F0")));
+    m_mapping_card->SetBorderColorNormal(wxColour("#F0F0F0"));
     m_mapping_card->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
     // Same fixed width + centering as the filament-config cards.
     m_mapping_card->SetMinSize(wxSize(FromDIP(CARD_WIDTH_DIP), -1));
@@ -1690,6 +2707,7 @@ void MixedFilamentBatchDialog::build_mapping_card(wxBoxSizer& parent)
     {
         auto* tr = new wxBoxSizer(wxHORIZONTAL);
         auto* lbl = new wxStaticText(m_mapping_card, wxID_ANY, _L("Color Mapping"));
+        m_mapping_title = lbl;
         lbl->SetFont(Label::Body_14);
         lbl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#242424")));
         lbl->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
@@ -1698,6 +2716,16 @@ void MixedFilamentBatchDialog::build_mapping_card(wxBoxSizer& parent)
     }
     // 10px gap between the title row and the legend grid (no divider — see commit history).
     cs->AddSpacer(FromDIP(10));
+    m_hub_mapping_hint = new wxStaticText(m_mapping_card, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER);
+    MFDTheme::apply_text(m_hub_mapping_hint, MFDTheme::secondary_text());
+    m_hub_mapping_hint->Hide();
+    auto* hint_sizer = new wxBoxSizer(wxHORIZONTAL);
+    hint_sizer->Add(m_hub_mapping_hint, 1, wxALIGN_CENTER_VERTICAL);
+    cs->Add(hint_sizer, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(16));
+    m_hub_result_warning = new Label(m_mapping_card, Label::Body_12, wxEmptyString, LB_AUTO_WRAP);
+    MFDTheme::apply_text(m_hub_result_warning, wxGetApp().dark_mode() ? wxColour("#FFBF75") : wxColour("#A75400"));
+    m_hub_result_warning->Hide();
+    cs->Add(m_hub_result_warning, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(16));
     // Grid host (populated by update_mapping_legend). Fixed-col wxGridSizer is Mac-safe;
     // wxWrapSizer miscomputes its height on macOS (same rationale as MixedFilamentDialog).
     m_legend_panel = new wxPanel(m_mapping_card, wxID_ANY);
@@ -1790,42 +2818,12 @@ void MixedFilamentBatchDialog::build_footer()
     // Cancel shows a "Discard Match" confirmation before closing — but only when there's an
     // actual match result to lose. The PRD (6.6) secondary check exists so the user doesn't
     // discard a completed match by accident; "No" returns to the dialog with the current
-    // state (results, preview, legend) intact. When there's no result yet (idle / matching /
-    // failed), closing is lossless, so we skip the prompt and close directly. The gate mirrors
-    // the Confirm-button enable condition (set_match_buttons_state): a discardable result
-    // exists iff m_match_completed && m_result.success.
-    m_btn_cancel_match->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        // Idempotent: align Cancel with Stop Matching. join() in the destructor
-        // still waits for the worker's next checkpoint (per-combo/per-color).
-        cancel_batch_match();
-        if (!m_match_completed || !m_result.success) {
-            EndModal(wxID_CANCEL);
-            return;
-        }
-        RichMessageDialog confirm(this,
-            _L("Are you sure you want to discard this match? The current configuration will not be saved."),
-            _L("Discard Matching"),
-            wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
-        confirm.SetYesNoLabels(_L("Discard"), _L("Cancel"));
-        auto result = confirm.ShowModal();
-        if (result == wxID_YES) {
-            EndModal(wxID_CANCEL);
-        } else {
-            // The confirm dialog is a modal child: while it ran, Cancel never lost
-            // keyboard focus (mouseDown did SetFocus on click). After dismissal the
-            // focus stays on Cancel, which on Windows renders as a focus indicator
-            // that looks like a stuck "pressed" state. Hand focus to Confirm — it is
-            // enabled in this branch (m_match_completed && m_result.success) — so the
-            // dialog returns to a clean visual.
-            if (m_btn_confirm && m_btn_confirm->IsEnabled()) m_btn_confirm->SetFocus();
-        }
-    });
+    // state (results, preview, legend) intact. This includes a Decompose result
+    // temporarily cached while the user is on a Spectrum page.
+    m_btn_cancel_match->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { close_or_discard_match(); });
     m_btn_confirm->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        // The slot-overflow advisory is already shown as a red banner at match completion
-        // (see handle_batch_match_result), so there is nothing to re-check here — Confirm
-        // proceeds directly. Overflow, if any, is dropped silently at apply time by
-        // add_batch_custom_filaments.
-        //
+        if (m_hub_navigation && try_show_slot_overflow_advisory())
+            return;
         // Phase-2 note (spec §5.1): in recommended mode, when any Full Spectrum family the
         // user picked has no selectable preset (not configured for this printer — the same
         // is_visible && is_compatible gate the Plater apply path uses when deciding whether
@@ -1861,11 +2859,14 @@ void MixedFilamentBatchDialog::build_footer()
 
 void MixedFilamentBatchDialog::on_view_changed(wxCommandEvent&)
 {
-    // Map the combo selection to a ThumbnailView via kComboToView (review item 3: decouple
-    // from Append order). Guard against invalid indices defensively.
-    const int sel = m_view_combo ? m_view_combo->GetSelection() : 0;
-    if (sel >= 0 && static_cast<size_t>(sel) < sizeof(kComboToView) / sizeof(kComboToView[0]))
-        m_view = kComboToView[sel];
+    select_view(m_view_combo->GetSelection());
+}
+
+void MixedFilamentBatchDialog::select_view(int selection)
+{
+    if (selection < 0 || static_cast<size_t>(selection) >= std::size(kComboToView))
+        return;
+    m_view = kComboToView[selection];
     update_view();
 }
 
@@ -1956,6 +2957,7 @@ void MixedFilamentBatchDialog::set_match_buttons_state(bool matching)
     if (m_method_combo) m_method_combo->Enable(!matching);
     if (m_tray_combo)   m_tray_combo->Enable(!matching);
     if (m_view_combo)   m_view_combo->Enable(!matching);
+    if (m_hub_view_button) m_hub_view_button->Enable(!matching);
     for (int i = 0; i < 4; ++i) {
         if (m_filament_combo[i])     m_filament_combo[i]->Enable(!matching);
         if (m_recommended_combo[i])  m_recommended_combo[i]->Enable(!matching);
@@ -1992,7 +2994,10 @@ void MixedFilamentBatchDialog::set_match_buttons_state(bool matching)
     }
     // Footer height changes with the progress row visibility — re-layout so Cancel/Confirm
     // stay pinned to the bottom edge and there's no stale gap or clipping.
+    update_hub_controls();
     Layout();
+    if (m_hub_navigation)
+        relayout_scrolled_content();
 }
 
 void MixedFilamentBatchDialog::on_method_changed(wxCommandEvent&)
@@ -2089,6 +3094,7 @@ void MixedFilamentBatchDialog::check_manual_recipe_ratio()
     // looks for the row labelled "5" in the mapping list, which is the target id. Reporting
     // the underlying component id instead would point at a label the list never displays.
     if (m_warning_panel) m_warning_panel->Hide();
+    m_hub_result_warning->Hide();
     if (m_matching_method != MANUAL) return;
     if (!m_match_completed || m_result.mappings.empty()) return;
 
@@ -2123,14 +3129,9 @@ void MixedFilamentBatchDialog::check_manual_recipe_ratio()
         }
     }
 
-    // Collect EVERY out-of-range occurrence (target_filament_id — legend badge). No dedup
-    // needed: is_pure_recipe mappings are skipped below, and the rest get unique ascending
-    // ids from next_virtual_id++ (assign_batch_virtual_filament_ids), preserved through
-    // merge_duplicate_recipe_mappings — so each reported id is already unique & in order.
-    // Skip target_filament_id == 0 (unmapped/invisible row — no badge to report).
     wxString id_list;
     bool first = true;
-    for (const ColorMappingEntry& e : m_result.mappings) {
+    for (const auto& e : m_result.mappings) {
         if (e.is_pure_recipe) continue;
         if (!e.recipe.valid) continue;
         if (e.target_filament_id == 0) continue;
@@ -2160,9 +3161,16 @@ void MixedFilamentBatchDialog::check_manual_recipe_ratio()
     }
     if (id_list.empty()) return;
 
-    display_warning(wxString::Format(
+    const auto message = wxString::Format(
         _L("The mix ratios for %s in the Color Mapping list are outside the recommended ranges. Adjust the mix ratios manually for better results."),
-        id_list));
+        id_list);
+    if (m_hub_navigation) {
+        m_hub_result_warning->SetLabel(message);
+        m_hub_result_warning->Show();
+        relayout_scrolled_content();
+    } else {
+        display_warning(message);
+    }
 }
 
 void MixedFilamentBatchDialog::set_manual_combo_icon(int row, int filament_idx)
@@ -2330,46 +3338,13 @@ bool MixedFilamentBatchDialog::predict_slot_overflow() const
     if (!bundle)
         return false;
 
-    // Confirm rewrites a mapping onto an existing custom mixed row when one of the mapping's
-    // source slots IS that row, and allocates a new row only otherwise (the in-place block of
-    // the Color Mixing Match handler in Plater.cpp). Mirror that decision here: the palette
-    // lists every existing recipe as a source color, so counting each of them as a new row
-    // would report an overflow for any project that already holds many recipes.
-    // Source ids are dialog-time virtual ids: enabled rows numbered after the physical slots.
-    const size_t num_physical = m_physical_colors.size();
-    std::unordered_map<unsigned int, bool> custom_row_by_vid;
-    {
-        unsigned int vid = static_cast<unsigned int>(num_physical) + 1;
-        for (const MixedFilament& row : bundle->mixed_filaments.mixed_filament_legacy_rows()) {
-            if (!row.enabled || row.deleted)
-                continue;
-            custom_row_by_vid.emplace(vid++, row.custom);
-        }
-    }
-    // Physical slot count the recipes are validated against at apply time.
-    const size_t apply_physical = m_result.is_recommended_mode && m_result.recommended_physical_colors.size() >= 4 ?
-                                      std::max<size_t>(4, num_physical) :
-                                      num_physical;
-    auto edits_existing_row = [&custom_row_by_vid, apply_physical](const ColorMappingEntry& mapping) {
-        const MixedColorMatchRecipeResult& recipe = mapping.recipe;
-        if (!recipe.valid || recipe.component_a < 1 || recipe.component_a > apply_physical || recipe.component_b < 1 ||
-            recipe.component_b > apply_physical || recipe.component_a == recipe.component_b)
-            return false;
-        // The first source that is a mixed row decides, as at Confirm; auto rows are never rewritten.
-        for (unsigned int source_id : mapping.source_extruder_ids) {
-            const auto it = custom_row_by_vid.find(source_id);
-            if (it != custom_row_by_vid.end())
-                return it->second;
-        }
-        return false;
-    };
-
-    size_t new_mixed_rows = 0;
-    for (const auto& mapping : m_result.mappings)
-        if (!mapping.is_pure_recipe && !mapping.in_place_edited && !edits_existing_row(mapping))
-            ++new_mixed_rows;
-    // Batch insertion precedes cleanup; count disabled saved recipes as well.
-    return new_mixed_rows > 0 && bundle->mixed_filaments.registered_count() + new_mixed_rows > MAXIMUM_MIXED_FILAMENT_NUMBER;
+    const size_t source_physical = m_physical_colors.size();
+    size_t destination_physical = source_physical;
+    if (!m_result.actual_physical_presets.empty())
+        destination_physical = m_result.actual_physical_presets.size();
+    else if (m_result.is_recommended_mode && m_result.recommended_physical_colors.size() >= kFullSpectrumSlotCount)
+        destination_physical = kFullSpectrumSlotCount;
+    return batch_match_would_exceed_recipe_limit(m_result, bundle->mixed_filaments, source_physical, destination_physical);
 }
 
 bool MixedFilamentBatchDialog::try_show_slot_overflow_advisory()
@@ -2379,6 +3354,13 @@ bool MixedFilamentBatchDialog::try_show_slot_overflow_advisory()
     // exceed the saved recipe limit; otherwise returns false and leaves the banners as they are
     // so the caller is free to surface the lower-priority ratio hint.
     if (!predict_slot_overflow()) return false;
+    if (m_hub_navigation) {
+        set_error(m_hub_page == MixHubPage::Decompose
+            ? _L("This decomposition exceeds the mixed filament limit. Reduce the project's mixed filaments "
+                 "or change the selected printing filaments and try again.")
+            : _L("This match exceeds the mixed filament limit. Reduce the project's mixed filaments and try again."));
+        return true;
+    }
     display_error_advisory(wxString::Format(_L("Mixed filament limit reached (%u recipes). Excess mixed colors will be removed."),
                                             static_cast<unsigned>(MAXIMUM_MIXED_FILAMENT_NUMBER)));
     return true;
@@ -2390,7 +3372,9 @@ bool MixedFilamentBatchDialog::try_show_slot_overflow_advisory()
 
 void MixedFilamentBatchDialog::start_batch_match()
 {
-    if (m_match_running) return;
+    if (m_match_running || m_sync_pending) return;
+    if (m_hub_navigation && m_hub_page == MixHubPage::Decompose && m_decompose_slots.size() < 2)
+        return;
     if (m_model_colors.empty()) {
         set_error(_L("No model detected. Import a multi-color model to continue."));
         return;
@@ -2417,6 +3401,7 @@ void MixedFilamentBatchDialog::start_batch_match()
     m_match_running = true;
     m_error_panel->Hide();
     m_warning_panel->Hide();
+    m_hub_result_warning->Hide();
     // Don't clear m_result — preserve it across failed/cancelled matches so the user can
     // retry without losing context. Only the success branch in handle_batch_match_result
     // overwrites m_result.
@@ -2424,6 +3409,25 @@ void MixedFilamentBatchDialog::start_batch_match()
     reset_match_preview();
     set_match_buttons_state(true);
     launch_background_match();
+}
+
+void MixedFilamentBatchDialog::close_or_discard_match()
+{
+    cancel_batch_match();
+    const bool has_current_result = m_match_completed && m_result.success;
+    if (has_current_result || m_decompose_result.success) {
+        RichMessageDialog confirm(this,
+            _L("Are you sure you want to discard this match? The current configuration will not be saved."),
+            _L("Discard Matching"),
+            wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+        confirm.SetYesNoLabels(_L("Discard"), _L("Cancel"));
+        if (confirm.ShowModal() != wxID_YES) {
+            if (m_btn_confirm->IsEnabled())
+                m_btn_confirm->SetFocus();
+            return;
+        }
+    }
+    EndModal(wxID_CANCEL);
 }
 
 void MixedFilamentBatchDialog::cancel_batch_match()
@@ -2437,9 +3441,14 @@ void MixedFilamentBatchDialog::launch_background_match()
     m_cancel_requested->store(false);
 
     const auto model_colors = m_model_colors;
+    const auto decompose_slots = m_hub_navigation && m_hub_page == MixHubPage::Decompose
+        ? decompose_palette() : std::vector<DecomposeSlot>{};
     std::vector<std::string> active_colors;
     std::vector<unsigned int> manual_full_ids; // 1-based indices into m_physical_colors
-    if (m_matching_method == MANUAL) {
+    if (!decompose_slots.empty()) {
+        for (const auto& slot : decompose_slots)
+            active_colors.push_back(slot.color_hex);
+    } else if (m_matching_method == MANUAL) {
         for (int i = 0; i < m_manual_filament_count; ++i) {
             int sel = m_filament_combo[i] ? m_filament_combo[i]->GetSelection() : i;
             if (sel >= 0 && sel < static_cast<int>(m_physical_colors.size())) {
@@ -2510,23 +3519,28 @@ void MixedFilamentBatchDialog::launch_background_match()
     auto progress_bar = m_progress_bar;
 
     auto context = build_mixed_filament_display_context(matching_method == MANUAL ? manual_colors : preset_colors);
-    if (matching_method == RECOMMENDED) {
+    if (!decompose_slots.empty()) {
+        context.physical_tds.assign(decompose_slots.size(), 0.0);
+        context.physical_material_ids.assign(decompose_slots.size(), "");
+        const auto* bundle = wxGetApp().preset_bundle;
+        for (size_t i = 0; i < decompose_slots.size(); ++i) {
+            const auto& slot = decompose_slots[i];
+            const auto* preset = bundle ? bundle->filaments.find_preset(slot.preset_name) : nullptr;
+            const auto* td = preset ? preset->config.option<ConfigOptionFloats>("filament_transmission_distance") : nullptr;
+            if (td && !td->values.empty() && std::isfinite(td->values.front()) && td->values.front() > 0.0)
+                context.physical_tds[i] = td->values.front();
+            apply_catalog_preview_calibration(context, i, slot.preset_name, slot.color_hex);
+            const auto* id = preset ? preset->config.option<ConfigOptionStrings>("filament_full_spectrum_material_id") : nullptr;
+            if (id && !id->values.empty() && !id->values.front().empty())
+                context.physical_material_ids[i] = id->values.front();
+        }
+    } else if (matching_method == RECOMMENDED) {
         context.physical_tds.assign(preset_colors.size(), 0.0);
         context.physical_material_ids.assign(preset_colors.size(), "");
-        for (size_t i = 0; i < preset_colors.size() && i < preset_family_names.size(); ++i) {
-            FilamentColorInfo info;
-            if (!FilamentColorLibrary::Instance().FindFilamentByName(preset_family_names[i], info))
-                continue;
-            for (const auto& item : info.colors) {
-                if (item.colorData.colors.size() == 1 && item.colorData.PrimaryColor() == NormalizeFilamentHexColor(preset_colors[i])) {
-                    context.physical_tds[i]          = item.tdValue;
-                    context.physical_material_ids[i] = item.fullSpectrumMaterialId;
-                    break;
-                }
-            }
-        }
+        for (size_t i = 0; i < preset_colors.size() && i < preset_family_names.size(); ++i)
+            apply_catalog_preview_calibration(context, i, preset_family_names[i], preset_colors[i]);
     }
-    m_worker_thread = std::thread([this, model_colors, manual_colors, all_physical, context, preset_colors, preset_family_names,
+    m_worker_thread = std::thread([this, model_colors, manual_colors, all_physical, context, preset_colors, preset_family_names, decompose_slots,
                                    matching_method, existing_mixed_count, destroyed, cancel_token, progress_bar,
                                    manual_full_ids = std::move(manual_full_ids_c)]() {
         std::vector<std::string> physical_colors;
@@ -2570,6 +3584,8 @@ void MixedFilamentBatchDialog::launch_background_match()
         // filament preferred over a mix) — strict <1 matches the product spec.
         constexpr double K_REUSE_THRESHOLD = 1.0;
         for (const auto& mc : model_colors) {
+            if (cancel_token->load())
+                break;
             double best_de = std::numeric_limits<double>::max();
             size_t best_idx = 0;
             for (size_t j = 0; j < existing_palette.size(); ++j) {
@@ -2624,7 +3640,10 @@ void MixedFilamentBatchDialog::launch_background_match()
         const int match_max = matching_method == MANUAL
                                   ? 100
                                   : kAutoMaxPairComponentPercent;
-        if (!unmatched_colors.empty()) {
+        if (cancel_token->load()) {
+            result.success = false;
+            result.error_code = 2;
+        } else if (!unmatched_colors.empty()) {
             auto sub_result = batch_match_model_colors(
                 unmatched_colors, physical_colors, match_min, match_max, cancel_token,
                 [progress_bar, destroyed](int done, int total) {
@@ -2745,10 +3764,19 @@ void MixedFilamentBatchDialog::launch_background_match()
                 if (physical_colors.size() == preset_family_names.size())
                     result.recommended_physical_family_names = preset_family_names;
             }
+            result.actual_physical_presets = decompose_slots;
         }
 
-        wxGetApp().CallAfter([this, destroyed, result = std::move(result)]() mutable {
-            if (destroyed->load()) return;
+        if (destroyed->load())
+            return;
+        wxGetApp().CallAfter([this, destroyed, cancel_token, result = std::move(result)]() mutable {
+            if (destroyed->load())
+                return;
+            // Stop can be pressed after the worker posts completion and before the UI handles it.
+            if (cancel_token->load()) {
+                result.success = false;
+                result.error_code = 2;
+            }
             handle_batch_match_result(result);
         });
     });
@@ -2773,7 +3801,9 @@ void MixedFilamentBatchDialog::handle_batch_match_result(const BatchMatchResult&
         // for a different input — e.g. after toggling Recommended↔Manual or changing a combo
         // selection. m_result itself is preserved across failed matches (start_batch_match
         // no longer clears it), so this gate is what prevents a stale result from being shown.
-        const bool input_intact = (m_matching_method == m_last_result_method
+        const bool input_intact = m_hub_navigation && m_hub_page == MixHubPage::Decompose
+            ? m_result.actual_physical_presets == decompose_palette()
+            : (m_matching_method == m_last_result_method
             && (m_matching_method == MANUAL
                 ? (m_manual_filament_count == m_last_result_manual_count
                     && std::equal(m_filament_selections,
@@ -2796,6 +3826,8 @@ void MixedFilamentBatchDialog::handle_batch_match_result(const BatchMatchResult&
 
     m_match_completed = false;
     m_result = result;
+    if (!result.actual_physical_presets.empty())
+        m_decompose_changed = false;
     // Record the user-facing input that produced this result, so a later failed/cancelled
     // re-match can tell whether the prior preview is still valid to restore.
     m_last_result_method = m_matching_method;
@@ -2812,9 +3844,8 @@ void MixedFilamentBatchDialog::handle_batch_match_result(const BatchMatchResult&
     refresh_previews();
     // Post-match advisories — both run here so the relevant banner is in place when
     // Confirm lights up:
-    //   • Slot overflow (data-loss): surfaced as a non-blocking red error banner. Runs at
-    //     match completion (not at confirm time) so the user sees the risk before deciding
-    //     to Confirm. Confirm stays enabled; overflow is dropped silently at apply time.
+    //   • Slot overflow: show a red error banner at completion. Hub pages
+    //     block Confirm because only complete palettes may be applied.
     //   • Ratio hint ("single component > 70%", gap doc case 13): warning banner.
     // The two banners are mutually exclusive and overflow is the more serious condition, so
     // it wins — try_show_slot_overflow_advisory centralizes that priority (also honoured by
@@ -2852,6 +3883,10 @@ void MixedFilamentBatchDialog::update_mapping_legend()
     m_legend_sizer->Clear(true);
 
     if (!m_result.mappings.empty()) {
+        const bool hub = m_hub_navigation != nullptr;
+        const bool number_source = hub && m_result.is_recommended_mode;
+        const int swatch = FromDIP(20);
+        const auto arrow_bmp = mapping_arrow_bitmap(m_legend_panel, hub);
         for (const auto& mapping : m_result.mappings) {
             // Source colours for this mapping's legend rows. A pure recipe maps one model
             // colour 1:1 onto a physical filament — always a single row. A mixed recipe
@@ -2862,48 +3897,43 @@ void MixedFilamentBatchDialog::update_mapping_legend()
             // merged colours via merged_model_indices -> m_model_colors; indices are
             // sorted+unique after a merge and m_model_colors is hex-deduped, so colours
             // here are already distinct — the find-dedup below is belt-and-suspenders.
-            std::vector<wxColour> src_colors;
+            std::vector<std::pair<wxColour, unsigned int>> sources;
+            const auto fallback_color = mapping.source_color.IsOk() ? mapping.source_color : wxColour(128, 128, 128);
+            const auto fallback_id = mapping.source_extruder_ids.empty() ? 0 : mapping.source_extruder_ids.front();
             if (mapping.is_pure_recipe) {
-                src_colors.push_back(mapping.source_color.IsOk() ? mapping.source_color : wxColour(128, 128, 128));
+                sources.emplace_back(fallback_color, fallback_id);
             } else {
                 for (unsigned int ci : mapping.merged_model_indices) {
                     if (ci < 1 || ci > static_cast<unsigned int>(m_model_colors.size()))
                         continue;
-                    const wxColour& c = m_model_colors[ci - 1].color;
-                    if (!c.IsOk() || std::find(src_colors.begin(), src_colors.end(), c) != src_colors.end())
+                    const auto& model_color = m_model_colors[ci - 1];
+                    if (!model_color.color.IsOk() || std::any_of(sources.begin(), sources.end(), [&](const auto& source) {
+                            return source.first == model_color.color;
+                        }))
                         continue;
-                    src_colors.push_back(c);
+                    sources.emplace_back(model_color.color, model_color.extruder_ids.empty() ? fallback_id
+                                                                                              : model_color.extruder_ids.front());
                 }
-                if (src_colors.empty())
-                    src_colors.push_back(mapping.source_color.IsOk() ? mapping.source_color : wxColour(128, 128, 128));
+                if (sources.empty())
+                    sources.emplace_back(fallback_color, fallback_id);
             }
-            for (const wxColour& row_color : src_colors) {
-                // Bordered item box (white bg, #dbdbdb border) holding
-                // [source swatch 20] -> [arrow icon] -> [target swatch 28 with filament number].
-                // One row per source colour: merged mappings render each merged colour as its
-                // own row (all pointing at the same shared target slot), which keeps every
-                // matched colour visible in the legend. Per-row ΔE is hover-only (native
-                // tooltip) to keep the row clean.
-                // Figma (node 27590:61488 light / 27646:130023 dark): square corners (no radius),
-                // 4px internal padding, justify-between layout (source left, target right, arrow
-                // centered in the remaining space), plain ams_arrow (no circle frame).
+            for (const auto& [row_color, source_id] : sources) {
+                const wxString source_label = number_source && source_id ? wxString::Format("%u", source_id) : wxString{};
                 auto* item = new StaticBox(m_legend_panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE);
-                item->SetCornerRadius(FromDIP(0));
+                item->SetCornerRadius(FromDIP(hub ? 4 : 0));
                 item->SetBorderWidth(FromDIP(1));
-                item->SetBorderColorNormal(StateColor::darkModeColorFor(wxColour("#DBDBDB")));
+                item->SetBorderColorNormal(wxColour("#DBDBDB"));
                 item->SetBackgroundColor(StateColor(std::pair(wxColour("#FFFFFF"), static_cast<int>(StateColor::Normal))));
                 auto* s = new wxBoxSizer(wxHORIZONTAL);
 
                 // Source swatch (20x20, square corners)
-                // For pure-recipe mappings that target a single physical filament,
-                // render the source as a dual-color segment swatch when the physical
-                // filament has multi-color data — so a bicolor filament row shows
-                // its two colors side-by-side instead of a single averaged swatch.
+                // Keep a bicolor swatch when exactly one physical slot supplied the source color.
+                // A recipe component instead identifies a destination slot in the selected palette.
                 wxBitmap* src_bmp = nullptr;
                 {
-                    const unsigned int phy_id  = mapping.recipe.component_a;
-                    const bool         is_pure = mapping.is_pure_recipe && phy_id >= 1 && phy_id <= m_physical_multi_colors.size();
-                    const std::string& multi   = is_pure ? m_physical_multi_colors[phy_id - 1] : std::string();
+                    const unsigned int phy_id = mapping.source_extruder_ids.size() == 1 ? mapping.source_extruder_ids.front() : 0;
+                    const bool physical_source = mapping.is_pure_recipe && phy_id >= 1 && phy_id <= m_physical_multi_colors.size();
+                    const std::string& multi = physical_source ? m_physical_multi_colors[phy_id - 1] : std::string();
                     const auto         parts   = FilamentColorUtils::SplitMultiColors(multi);
                     if (parts.size() > 1) {
                         std::vector<wxColour> dual_colors;
@@ -2919,8 +3949,8 @@ void MixedFilamentBatchDialog::update_mapping_legend()
                                                         m_physical_color_modes[phy_id - 1] :
                                                         0;
                             const FilamentColorMode colorMode = FilamentColorModeFromConfig(mode_val);
-                            src_bmp = get_color_block_bitmap_cached(dual_colors, colorMode, FromDIP(20), FromDIP(20),
-                                                                    wxEmptyString, wxNullColour);
+                            src_bmp = get_color_block_bitmap_cached(dual_colors, colorMode, swatch, swatch,
+                                                                    source_label, wxNullColour);
                         }
                     }
                     if (!src_bmp) {
@@ -2930,8 +3960,9 @@ void MixedFilamentBatchDialog::update_mapping_legend()
                         ColorBlockParams src_params;
                         src_params.mode        = ColorBlockParams::Solid;
                         src_params.solid_color = row_color.IsOk() ? row_color : wxColour(128, 128, 128);
-                        src_params.width       = FromDIP(20);
-                        src_params.height      = FromDIP(20);
+                        src_params.width       = swatch;
+                        src_params.height      = swatch;
+                        src_params.label       = source_label;
                         src_bmp                = get_color_block_bitmap_cached(src_params);
                     }
                 }
@@ -2942,31 +3973,17 @@ void MixedFilamentBatchDialog::update_mapping_legend()
                 // (Figma's justify-between with the arrow as the middle flex item).
                 s->AddStretchSpacer(1);
 
-                // Arrow icon — plain right arrow (line + chevron, no circle frame), matching
-                // Figma's stroke-only arrow between the swatches. Two theme variants:
-                //   mixed_filament_mapping_right_arrow.svg       (#333333, light mode)
-                //   mixed_filament_mapping_right_arrow_dark.svg  (#939495, dark mode)
-                // Selected at build time via wxGetApp().dark_mode() — same pattern as
-                // AmsMappingPopup's mode_string switch. NOTE: legend rows are rebuilt on every
-                // match, so a theme switch while the dialog is open won't recolor existing rows
-                // until the next refresh_previews/match cycle.
-                const bool        is_dark    = wxGetApp().dark_mode();
-                const std::string arrow_name = is_dark ? "mixed_filament_mapping_right_arrow_dark" : "mixed_filament_mapping_right_arrow";
-                ScalableBitmap    arrow_bmp(item, arrow_name, 16);
-                auto*             arrow = new wxStaticBitmap(item, wxID_ANY, arrow_bmp.bmp());
-                // §17: stroke-only arrow SVG has transparent pixels; without matching the item's
-                // white bg they would render with the system color on wxMSW.
-                arrow->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
+                auto* arrow = new wxStaticBitmap(item, wxID_ANY, arrow_bmp);
+                MFDTheme::apply_window(arrow);
                 s->Add(arrow, 0, wxALIGN_CENTER_VERTICAL);
 
                 s->AddStretchSpacer(1);
 
-                // Target swatch with filament number (28x28, square corners)
                 ColorBlockParams badge;
                 badge.mode        = ColorBlockParams::Solid;
                 badge.solid_color = mapping.matched_color.IsOk() ? mapping.matched_color : wxColour(128, 128, 128);
-                badge.width       = FromDIP(28);
-                badge.height      = FromDIP(28);
+                badge.width       = hub ? swatch : FromDIP(28);
+                badge.height      = badge.width;
                 badge.label       = wxString::Format("%u", mapping.target_filament_id);
                 auto* tgt_bmp     = new wxStaticBitmap(item, wxID_ANY, *get_color_block_bitmap_cached(badge));
                 s->Add(tgt_bmp, 0, wxALIGN_CENTER_VERTICAL);
@@ -3001,7 +4018,7 @@ void MixedFilamentBatchDialog::update_mapping_legend()
                 src_bmp_ctrl->SetToolTip(tip);
                 arrow->SetToolTip(tip);
                 tgt_bmp->SetToolTip(tip);
-                m_legend_sizer->Add(item, 0, wxEXPAND | wxALL, FromDIP(3));
+                m_legend_sizer->Add(item, 0, hub ? wxEXPAND : wxEXPAND | wxALL, hub ? 0 : FromDIP(3));
             } // one legend row per source colour (merged mappings render N rows)
         }
     }

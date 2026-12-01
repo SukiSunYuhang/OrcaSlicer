@@ -348,6 +348,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/OAuthDialog.hpp
     GUI/MixedFilamentDialog.cpp
     GUI/MixedFilamentDialog.hpp
+    GUI/MixedFilamentHubPage.cpp
+    GUI/MixedFilamentHubPage.hpp
     GUI/MixedFilamentBatchDialog.cpp
     GUI/MixedFilamentBatchDialog.hpp
     GUI/MixedFilamentManageDialog.cpp

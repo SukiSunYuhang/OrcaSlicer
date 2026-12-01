@@ -232,7 +232,15 @@ public:
     const std::vector<std::string>& get_bed_type_combo_enum_values() const { return m_bed_type_combo_enum_values; }
 
 private:
-    void continue_sync_filament_dialog(bool got_machine_info, const std::string& machine_type);
+    bool add_physical_filament();
+    void show_mixed_filament_hub();
+    void edit_mixed_filament(size_t index);
+    enum class BatchMatchApplyStatus { Applied, Cancelled, Invalid };
+    BatchMatchApplyStatus apply_batch_match_result(const BatchMatchResult& result);
+    void request_decompose_filaments(wxDialog* dialog, std::function<void(std::vector<DecomposeSlot>)> receive);
+    void continue_sync_filament_dialog(bool got_machine_info, const std::string& machine_type,
+                                       std::function<void(std::vector<DecomposeSlot>)> receive = {},
+                                       const std::vector<ConnectMachineInfo>* reported_slots = nullptr);
 
     // Applies a nozzle sync query result on the UI thread (async sync-button path).
     void apply_nozzle_sync_result(bool got_machine_info, std::string machine_type,
@@ -580,6 +588,8 @@ public:
     bool leave_gizmos_stack();
 
     void on_filaments_change(size_t extruders_count, bool mixed_edit = false);
+    void remap_filament_references(const std::vector<unsigned int>& id_remap, size_t total_filaments,
+                                  bool remap_object_extruder = true);
     void on_filaments_delete(size_t extruders_count, size_t filament_id, int replace_filament_id = -1, const std::vector<unsigned char>& is_mixed_snapshot = {});
     bool confirm_auto_generated_gradients(size_t num_physical);
     void set_auto_generated_gradient_decision(size_t num_physical, bool create_auto_gradients);

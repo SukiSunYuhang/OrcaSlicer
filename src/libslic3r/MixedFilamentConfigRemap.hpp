@@ -37,6 +37,31 @@ inline unsigned int remap_filament_config_id(int old_id,
     return static_cast<size_t>(mapped_id) > total_filaments ? 0 : mapped_id;
 }
 
+template<class Config>
+inline void remap_filament_feature_config_ids(Config &config,
+                                              const std::vector<unsigned int> &id_remap,
+                                              size_t total_filaments,
+                                              bool keep_defaults = false)
+{
+    for (const std::string &key : mixed_filament_feature_keys()) {
+        if (!config.has(key))
+            continue;
+
+        const int old_id = config.opt_int(key);
+        const unsigned int mapped_id = remap_filament_config_id(old_id, id_remap, total_filaments);
+        if (mapped_id == 0) {
+            if (old_id > 0) {
+                if (keep_defaults)
+                    config.set(key, FullPrintConfig::defaults().option(key)->getInt());
+                else
+                    config.erase(key);
+            }
+        } else {
+            config.set(key, static_cast<int>(mapped_id));
+        }
+    }
+}
+
 /// Remap object/volume config-level filament references after a deletion.
 ///
 /// `extruder` uses explicit zero for the default filament, matching the existing
@@ -57,39 +82,16 @@ inline void remap_model_config_filament_ids(ModelConfig &config,
         }
     }
 
-    for (const std::string &key : mixed_filament_feature_keys()) {
-        if (!config.has(key))
-            continue;
-
-        const int old_id = config.opt_int(key);
-        const unsigned int mapped_id = remap_filament_config_id(old_id, id_remap, total_filaments);
-        if (mapped_id == 0) {
-            if (old_id > 0)
-                config.erase(key);
-        } else {
-            config.set(key, static_cast<int>(mapped_id));
-        }
-    }
+    remap_filament_feature_config_ids(config, id_remap, total_filaments);
 }
 
 /// Remap feature-filament keys in a global DynamicPrintConfig after a deletion.
 inline void remap_dynamic_config_feature_filament_ids(DynamicPrintConfig &config,
                                                        const std::vector<unsigned int> &id_remap,
-                                                       size_t total_filaments)
+                                                       size_t total_filaments,
+                                                       bool keep_defaults = false)
 {
-    for (const std::string &key : mixed_filament_feature_keys()) {
-        if (!config.has(key))
-            continue;
-
-        const int old_id = config.opt_int(key);
-        const unsigned int mapped_id = remap_filament_config_id(old_id, id_remap, total_filaments);
-        if (mapped_id == 0) {
-            if (old_id > 0)
-                config.erase(key);
-        } else {
-            config.set(key, static_cast<int>(mapped_id));
-        }
-    }
+    remap_filament_feature_config_ids(config, id_remap, total_filaments, keep_defaults);
 }
 
 } // namespace Slic3r

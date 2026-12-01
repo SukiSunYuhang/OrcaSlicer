@@ -52,6 +52,12 @@ public:
         Refresh();
     }
 
+    void restore_value(int value_percent)
+    {
+        m_value = std::clamp(value_percent, 0, 100);
+        Refresh();
+    }
+
     void set_colors(const wxColour &left, const wxColour &right)
     {
         m_left  = left;

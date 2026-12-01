@@ -29,7 +29,8 @@ public:
                                    std::string&                           out_model,
                                    std::vector<std::string>&              out_nozzle_diameters,
                                    std::vector<std::string>&              out_nozzle_volume_types,
-                                   std::string&                           device_name);
+                                   std::string&                           device_name,
+                                   std::vector<ConnectMachineInfo>*       out_slots = nullptr);
 
     static bool parse_machine_slots(const nlohmann::json& result, std::vector<ConnectMachineInfo>& slots);
     static bool delta_affects_machine_slots(const nlohmann::json& delta);

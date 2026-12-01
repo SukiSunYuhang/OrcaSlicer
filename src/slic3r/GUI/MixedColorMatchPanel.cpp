@@ -137,9 +137,11 @@ private:
 
 MixedColorMatchPanel::MixedColorMatchPanel(wxWindow *parent,
                                            const std::vector<std::string> &physical_colors,
-                                           const wxColour &initial_color)
+                                           const wxColour &initial_color,
+                                           bool exclude_target_color)
     : wxPanel(parent, wxID_ANY)
     , m_physical_colors(physical_colors)
+    , m_exclude_target_color(exclude_target_color)
 {
     m_recipe_timer.SetOwner(this);
     m_loading_timer.SetOwner(this);
@@ -347,7 +349,7 @@ void MixedColorMatchPanel::set_target_color(const wxColour &target)
     request_recipe_match(target, true, _L("Calculating closest supported mix..."));
 }
 
-void MixedColorMatchPanel::set_min_component_percent(int pct)
+void MixedColorMatchPanel::set_min_component_percent(int pct, bool recompute)
 {
     pct = std::clamp(pct, 0, 50);
     if (pct == m_min_component_percent) return;
@@ -357,7 +359,8 @@ void MixedColorMatchPanel::set_min_component_percent(int pct)
     if (m_color_map)
         m_color_map->set_min_component_percent(m_min_component_percent);
     rebuild_presets_ui();
-    request_recipe_match(m_requested_target, true, _L("Matching closest supported mix..."));
+    if (recompute)
+        request_recipe_match(m_requested_target, true, _L("Matching closest supported mix..."));
 }
 
 void MixedColorMatchPanel::sync_recipe_preview(MixedColorMatchRecipeResult &recipe, const wxColour *requested)
@@ -495,10 +498,19 @@ void MixedColorMatchPanel::launch_recipe_match(size_t request_token, const wxCol
 {
     const std::vector<std::string> physical_colors = m_physical_colors;
     const int min_pct = m_min_component_percent;
+    std::vector<unsigned int> exclude_ids;
+    if (m_exclude_target_color) {
+        for (size_t i = 0; i < physical_colors.size(); ++i) {
+            wxColour color;
+            if (try_parse_color_match_hex(physical_colors[i], color) && color == target)
+                exclude_ids.push_back(static_cast<unsigned int>(i + 1));
+        }
+    }
     auto destroyed = m_destroyed;
     const auto                     context         = build_mixed_filament_display_context(physical_colors);
-    std::thread([this, destroyed, physical_colors, target, request_token, min_pct, context]() {
-        MixedColorMatchRecipeResult recipe = build_best_color_match_recipe(physical_colors, target, min_pct, 100, true, &context);
+    std::thread([this, destroyed, physical_colors, target, request_token, min_pct, context, exclude_ids = std::move(exclude_ids)]() {
+        MixedColorMatchRecipeResult recipe = build_best_color_match_recipe(physical_colors, target, min_pct, 100, true, &context,
+                                                                           exclude_ids);
         wxGetApp().CallAfter([this, destroyed, target, recipe = std::move(recipe), request_token]() mutable {
             if (destroyed->load()) return;
             handle_recipe_result(request_token, target, std::move(recipe));

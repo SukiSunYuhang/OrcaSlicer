@@ -24,7 +24,8 @@ class MixedColorMatchPanel : public wxPanel
 public:
     MixedColorMatchPanel(wxWindow                        *parent,
                          const std::vector<std::string>  &physical_colors,
-                         const wxColour                  &initial_color);
+                         const wxColour                  &initial_color,
+                         bool                             exclude_target_color = false);
     ~MixedColorMatchPanel() override;
 
     // Start the initial async recipe search (call after the panel is shown).
@@ -32,10 +33,11 @@ public:
 
     // Set target color from external UI and trigger recipe search.
     void set_target_color(const wxColour &target);
-    void set_min_component_percent(int pct);
+    void set_min_component_percent(int pct, bool recompute = true);
 
     MixedColorMatchRecipeResult selected_recipe() const { return m_selected_recipe; }
     bool                        has_valid_recipe()  const { return m_selected_recipe.valid && !m_recipe_loading; }
+    bool                        recipe_loading()   const { return m_recipe_loading; }
 
 private:
     // ---- helpers ----
@@ -59,6 +61,7 @@ private:
 
     // ---- data ----
     std::vector<std::string>                 m_physical_colors;
+    bool                                     m_exclude_target_color;
     MixedFilamentDisplayContext              m_display_context;
     std::vector<wxColour>                    m_palette;
     std::vector<MixedColorMatchRecipeResult> m_presets;

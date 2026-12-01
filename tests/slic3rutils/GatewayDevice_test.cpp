@@ -172,6 +172,28 @@ TEST_CASE("GatewayDevice query_machine_info parses the device snapshot", "[gatew
     REQUIRE(flows == std::vector<std::string>{"high_flow", "standard", "high_flow", "standard"});
 }
 
+TEST_CASE("GatewayDevice returns printing slots from the same device snapshot", "[gateway][device][machine-slots]")
+{
+    ServiceFixture fixture;
+    auto snapshot = valid_device_snapshot;
+    const auto objects = machine_objects();
+    snapshot["data"]["objects"] = objects;
+    fixture.http->device_response = snapshot.dump();
+
+    std::string model, name;
+    std::vector<std::string> nozzles, flows;
+    std::vector<ConnectMachineInfo> slots;
+    REQUIRE(GatewayDevice::query_machine_info(fixture.service, model, nozzles, flows, name, &slots));
+    REQUIRE(model == "Snapmaker U1");
+    std::vector<ConnectMachineInfo> expected;
+    REQUIRE(GatewayDevice::parse_machine_slots(objects, expected));
+    REQUIRE_FALSE(expected.empty());
+    REQUIRE(GatewayDevice::machine_slots_equal(slots, expected));
+
+    REQUIRE_FALSE(GatewayDevice::query_machine_info(nullptr, model, nozzles, flows, name, &slots));
+    REQUIRE(slots.empty());
+}
+
 TEST_CASE("GatewayDevice parse_machine_slots parses the complete object query", "[gateway][device][machine-slots]")
 {
     std::vector<ConnectMachineInfo> slots;

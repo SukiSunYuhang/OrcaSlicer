@@ -92,6 +92,10 @@ struct MixedFilamentLegacyRow
     // Full solid-color widths, aligned with the ordered gradient colors.
     // Empty means inherit the legacy process value; endpoints have zero width.
     std::vector<float> gradient_solid_widths;
+    static constexpr int k_default_gradient_min_stop_gap = 10;
+    static constexpr int k_max_gradient_min_stop_gap     = 50;
+    // Editor constraint in percent of the whole gradient. Slicing uses the saved stops.
+    int gradient_min_stop_gap = k_default_gradient_min_stop_gap;
 
     // Additional XY surface offsets, in mm, applied when this mixed row
     // resolves to component A or B for an entire layer. Positive values
@@ -134,7 +138,7 @@ struct MixedFilamentLegacyRow
                std::abs(component_a_surface_offset - rhs.component_a_surface_offset) <= k_surface_offset_epsilon &&
                std::abs(component_b_surface_offset - rhs.component_b_surface_offset) <= k_surface_offset_epsilon &&
                enabled == rhs.enabled && deleted == rhs.deleted && custom == rhs.custom && origin_auto == rhs.origin_auto &&
-               ui_mode == rhs.ui_mode;
+               ui_mode == rhs.ui_mode && gradient_min_stop_gap == rhs.gradient_min_stop_gap;
     }
     bool operator!=(const MixedFilamentLegacyRow& rhs) const { return !(*this == rhs); }
 };
@@ -260,6 +264,7 @@ struct MixedFilamentGradientBehavior
     std::vector<float> solid_widths;
     // Gradient traversal order is independent of the blend's legacy A/B projection.
     std::vector<unsigned int> color_order;
+    int                       min_stop_gap = MixedFilamentLegacyRow::k_default_gradient_min_stop_gap;
 };
 
 struct MixedFilamentSurfaceBias

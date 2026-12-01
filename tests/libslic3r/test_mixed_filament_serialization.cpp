@@ -192,10 +192,38 @@ TEST_CASE("Mixed JSON validates numbers identities and references before publica
     SECTION("Bad gradient order") { document["recipes"][1]["gradient"]["order"] = {1, 2, 2}; }
     SECTION("Bad gradient stops") { document["recipes"][1]["gradient"]["stops"] = {0, .8, .5, .2, 1}; }
     SECTION("Bad gradient widths") { document["recipes"][1]["gradient"]["solid_widths"] = {0, .03}; }
+    SECTION("Out of range gradient stop gap") { document["recipes"][1]["gradient"]["min_stop_gap_percent"] = 51; }
     SECTION("Invalid surface bias") { recipe["surface_bias"] = {{"a_mm", 3}, {"b_mm", 0}}; }
     SECTION("Unsupported distribution") { recipe["distribution"] = "unknown"; }
     SECTION("Unsupported state") { recipe["state"] = "unknown"; }
     REQUIRE_THROWS_AS(deserialize_mixed_filaments_json(document.dump(), 12), std::runtime_error);
+}
+
+TEST_CASE("Gradient editing gap survives legacy and JSON persistence without changing stops", "[MixedFilamentJSON][Persistence]")
+{
+    auto  definitions = mixed_filaments_from_project_config(recipe_config(), 12);
+    auto& gradient    = definitions.at(1).behavior.gradient;
+    CHECK(gradient.min_stop_gap == MixedFilamentLegacyRow::k_default_gradient_min_stop_gap);
+    const auto original_stops  = gradient.stop_positions;
+    const auto original_widths = gradient.solid_widths;
+    gradient.min_stop_gap      = 18;
+
+    const auto json     = serialize_mixed_filaments_json(definitions, 12);
+    const auto restored = deserialize_mixed_filaments_json(json, 12);
+    CHECK(restored.at(1).behavior.gradient.min_stop_gap == 18);
+    CHECK(restored.at(1).behavior.gradient.stop_positions == original_stops);
+    CHECK(restored.at(1).behavior.gradient.solid_widths == original_widths);
+
+    const auto legacy = mixed_filaments_to_legacy(restored);
+    REQUIRE(legacy.find(",zlg/18") != std::string::npos);
+    const std::vector<std::string> colors(12, "#808080");
+    MixedFilamentManager           manager;
+    manager.load_custom_entries(legacy, colors, MixedFilamentManager::LoadMode::Exact);
+    const auto rows = manager.mixed_filament_legacy_rows();
+    CHECK(rows.at(1).gradient_min_stop_gap == 18);
+    CHECK(rows.at(1).gradient_stop_positions == original_stops);
+    CHECK(rows.at(1).gradient_solid_widths == original_widths);
+    CHECK(rows.at(1).local_z_max_sublayers == 4);
 }
 
 TEST_CASE("Removing an unused slot keeps a manual pattern printable and saveable", "[MixedFilamentJSON][Remediation]")

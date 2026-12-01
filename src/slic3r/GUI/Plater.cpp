@@ -1,6 +1,7 @@
 #include "Plater.hpp"
 #include "MixedFilamentDialog.hpp"
 #include "MixedFilamentBatchDialog.hpp"
+#include "MixedFilamentHubPage.hpp"
 #include "MixedFilamentManageDialog.hpp"
 #include "MixedGradientSelector.hpp"
 #include "MixedColorMatchPanel.hpp"
@@ -837,12 +838,9 @@ void build_design_filament_list(PresetBundle* preset_bundle, std::vector<Filamen
     }
 }
 
-void build_machine_filament_list(PresetBundle* preset_bundle, std::vector<FilamentData>& out_list)
+void build_machine_filament_list(const std::vector<ConnectMachineInfo>& slots, std::vector<FilamentData>& out_list)
 {
-    if (!preset_bundle)
-        return;
-
-    for (const auto& info : preset_bundle->m_connect_machine_info_list) {
+    for (const auto& info : slots) {
         FilamentData fd;
         fd.m_index = info.index;
         fd.m_name  = info.filament_info;
@@ -1301,10 +1299,21 @@ struct NozzleSyncState
     Sidebar*          sidebar{nullptr};
 };
 
+class DecomposeSyncTimer final : public wxTimer
+{
+public:
+    explicit DecomposeSyncTimer(std::function<void()> poll) : m_poll(std::move(poll)) {}
+    void Notify() override { m_poll(); }
+
+private:
+    std::function<void()> m_poll;
+};
+
 struct Sidebar::priv
 {
     Plater *plater;
     std::shared_ptr<NozzleSyncState> nozzle_sync_state = std::make_shared<NozzleSyncState>();
+    std::unique_ptr<DecomposeSyncTimer> decompose_sync_timer;
 
     wxPanel *scrolled;
     PlaterPresetComboBox *combo_print;
@@ -1370,6 +1379,7 @@ struct Sidebar::priv
     wxScrolledWindow* m_scrolled_color_mix    = nullptr;
     ScalableButton* m_color_mix_icon          = nullptr;
     ScalableButton* m_btn_add_color_mix       = nullptr;
+    Button*         m_btn_add_first_mix       = nullptr;
     ScalableButton* m_btn_del_color_mix       = nullptr;
     Button*           m_btn_manage_color_mix           = nullptr;
 
@@ -1377,7 +1387,6 @@ struct Sidebar::priv
     wxPanel* m_panel_project_title;
     ScalableButton* m_filament_icon = nullptr;
     Button * m_flushing_volume_btn = nullptr;
-    Button*  m_btn_batch_match      = nullptr;              // Batch color-match mapping
     TextInput* m_search_item = nullptr;
     StaticBox* m_search_bar = nullptr;
     Search::SearchObjectDialog* dia = nullptr;
@@ -2544,469 +2553,6 @@ Sidebar::Sidebar(Plater *parent)
     bSizer39->Add(p->m_flushing_volume_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(5));
     bSizer39->Hide(p->m_flushing_volume_btn);
 
-    // Batch color-match mapping button
-    p->m_btn_batch_match = new Button(p->m_panel_filament_title, _L("Color Mixing Match"));
-    p->m_btn_batch_match->SetStyle(ButtonStyle::Confirm, ButtonType::Compact);
-    p->m_btn_batch_match->SetToolTip(_L("Automatically calculate the color mixing scheme that best matches the original model colors and complete color mapping.\n"
-                                        "Note:\n"
-                                        "1. Color mixing match is based on the official recommended filaments. The matched colors may differ from the original model.\n"
-                                        "2. The order of the Color Mapping list may differ from that of the Color Mixing list."));
-    p->m_btn_batch_match->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (!wxGetApp().preset_bundle) return;
-        // No loaded model → batch match has nothing to map. Surface as a confirmation
-        // dialog (not an error — these are "please do X first" hints, not failures)
-        // BEFORE opening the dialog, using the same RichMessageDialog style as the
-        // filament-sync prompts (caption "Color Mixing Match", "Got it" button, screen-centred).
-        if (p->plater->model().objects.empty()) {
-            RichMessageDialog dlg(this,
-                _L("No model detected. Import a multi-color model to continue."),
-                _L("Color Mixing Match"), wxOK);
-            dlg.SetOKLabel(_L("Got it"));
-            dlg.CentreOnScreen();
-            dlg.ShowModal();
-            return;
-        }
-        ConfigOptionStrings* co = wxGetApp().preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
-        const std::vector<std::string> colors = co ? co->values : std::vector<std::string>{};
-        if (colors.size() < 2) {
-            RichMessageDialog dlg(this,
-                _L("Color Mixing Match is unavailable when only one filament is added to Filament Management."),
-                _L("Color Mixing Match"), wxOK);
-            dlg.SetOKLabel(_L("Got it"));
-            dlg.CentreOnScreen();
-            dlg.ShowModal();
-            return;
-        }
-        MixedFilamentBatchDialog dlg(this);
-        if (dlg.ShowModal() != wxID_OK) return;
-        const BatchMatchResult& result = dlg.GetResult();
-        if (!result.success) return;
-
-        // Applying batch-match results involves palette rewrite, mixed-filament
-        // creation, painting remap and cleanup — all synchronous on the main
-        // thread. Show a determinate progress dialog so the user sees real
-        // progress instead of "not responding". Profiling showed ~96% of apply
-        // time is the physical-filament deletion loop inside cleanup_unused_, so
-        // the bar is mapped by time share: quick pre-steps → 0..5, the deletion
-        // loop → 5..95 (reported back per-deletion via on_progress), the final UI
-        // refresh → 95..100. wxWidgets pitfall (§70): Update() pumps the event
-        // loop and its return value reflects skip/close state; there is no abort
-        // button here so it's consumed but not acted on. wxPD_APP_MODAL blocks
-        // interaction with the main window while the apply runs.
-        ProgressDialog progress(_L("Loading"),
-                                _L("Updating the Filaments and Color Mixing list..."),
-                                100, find_toplevel_parent(this),
-                                wxPD_APP_MODAL | wxPD_AUTO_HIDE);
-        const wxString kMsg = _L("Updating the Filaments and Color Mixing list...");
-        auto set_progress = [&](int pct) {
-            // Return value intentionally not acted on (no wxPD_CAN_ABORT button),
-            // but consumed to satisfy §70 ("check the return value of Update()").
-            (void) progress.Update(pct, kMsg);
-        };
-        set_progress(1);
-
-        auto& mgr = wxGetApp().preset_bundle->mixed_filaments;
-
-        // Snapshot the dialog-time virtual-id -> stable_id mapping BEFORE any
-        // palette or filament-count change.  The dialog captured each mapping's
-        // source_extruder_ids ({slot index + 1}) against exactly this
-        // enumeration; stable_ids survive the auto_generate rebuild that
-        // set_num_filaments runs in recommended mode, so this table lets the
-        // in-place / translate steps below re-find existing mixed rows by
-        // IDENTITY.  (Display colors are refreshed to the NEW palette before
-        // those steps run, so a color key would silently never match there.)
-        std::unordered_map<unsigned int, uint64_t> dialog_vid_to_sid;
-        const size_t dialog_num_physical = wxGetApp().preset_bundle->filament_presets.size();
-        {
-            unsigned int vid = static_cast<unsigned int>(dialog_num_physical) + 1;
-            for (const MixedFilament& mf : mgr.mixed_filament_legacy_rows()) {
-                if (!mf.enabled || mf.deleted) continue;
-                dialog_vid_to_sid[vid++] = mf.stable_id;
-            }
-        }
-
-        // NOTE: deliberately NO take_snapshot() here. The UndoRedo stack only
-        // captures the Model (object painting), not the preset_bundle palette
-        // or mixed_filaments. Snapshotting batch match would make Ctrl+Z revert
-        // painting while leaving the expanded recommended palette in place → silent
-        // wrong colors. Re-enable only after UndoRedo covers preset_bundle.
-        // For recommended mode, apply the matched palette colors to the first 4 physical slots.
-        // < 4 filaments: expand to 4.  >= 4 filaments: keep every slot THROUGH
-        // this stage (virtual ids / add_batch compute over the full slot
-        // space).  The batch match is a project-wide re-plan of the filament
-        // system, so cleanup_unused_filaments_after_batch_match below removes
-        // whichever physical slots the match did not select
-        // (result.selected_physical_ids = {1..4} in recommended mode).
-        std::vector<std::string> colors_vec;
-        if (result.is_recommended_mode && result.recommended_physical_colors.size() >= 4) {
-            const auto& cm = result.recommended_physical_colors;
-            auto* pb = wxGetApp().preset_bundle;
-            auto* fc = pb->project_config.option<ConfigOptionStrings>("filament_colour");
-
-            const size_t current_count = pb->filament_presets.size();
-            const size_t target_count  = std::max<size_t>(4, current_count);
-
-            // Build full palette: matched colors in slots 1-4, original in 5+.
-            colors_vec = fc ? fc->values : std::vector<std::string>{};
-            colors_vec.resize(target_count);
-
-            // Recommended-mode colors are plain single-color filaments.
-            // Clear any left-over dual-color / gradient metadata on the
-            // first 4 slots so the UI renders the new palette instead of
-            // the old multi-color swatches.  (filament_multi_colors is
-            // indexed the same as filament_colour; a non-empty entry
-            // takes precedence over the single-color value.)
-            auto* multi_colors = pb->project_config.option<ConfigOptionStrings>("filament_multi_colors");
-            auto* color_modes  = pb->project_config.option<ConfigOptionInts>("filament_colour_mode");
-            if (multi_colors)
-                multi_colors->values.resize(target_count);
-            if (color_modes)
-                color_modes->values.resize(target_count);
-            for (size_t i = 0; i < 4 && i < cm.size(); ++i) {
-                colors_vec[i] = cm[i];
-                if (multi_colors)
-                    multi_colors->values[i].clear();
-                if (color_modes)
-                    color_modes->values[i] = 0;
-            }
-
-            // Write before set_num_filaments so auto_generate sees the matched palette.
-            if (fc) fc->values = colors_vec;
-
-            // Snapshot the old mixed list BEFORE set_num_filaments clears
-            // custom entries, so we can build a proper old→new remap that
-            // covers the existing painted virtual IDs (review item R3).
-            const std::vector<MixedFilament> old_mixed_snapshot = pb->mixed_filaments.mixed_filament_legacy_rows();
-
-            pb->set_num_filaments(static_cast<unsigned int>(target_count), std::vector<std::string>{});
-
-            // Restore custom entries that were wiped by clear_custom_entries
-            // in update_multi_material_filament_presets.  add_batch_custom_
-            // filaments below will manage the batch-matched rows; we just
-            // need to keep the pre-existing custom rows alive so their
-            // stable_ids survive into the in-place edit block above and the
-            // translation step below.
-            {
-                const std::string saved = pb->project_config.opt_string("mixed_filament_definitions");
-                if (!saved.empty())
-                    pb->mixed_filaments.load_custom_entries(saved, colors_vec);
-            }
-
-            // Build a remap from old→new virtual IDs so on_filaments_change
-            // correctly remaps existing painted mixed-IDs before
-            // apply_batch_match_to_model runs.  A physical-count change shifts
-            // every mixed row's virtual id even when the rows are structurally
-            // identical (operator== ignores display_color), so run the remap
-            // whenever the count changes, not only when the row list differs.
-            if (current_count != target_count || old_mixed_snapshot != pb->mixed_filaments.mixed_filament_legacy_rows()) {
-                pb->update_mixed_filament_id_remap(
-                    old_mixed_snapshot, current_count, target_count);
-            }
-
-            // Remap config-level extruder references (object/volume/layer) with
-            // the remap just built: the triangle remap inside on_filaments_change
-            // only touches mmu_segmentation_facets, so without this a config
-            // entry on a mixed row would stay on its stale pre-expansion id
-            // (e.g. vid 3 → 5 on a 2→4 physical-count expansion). Scoped to this
-            // batch-match branch only — other paths that build a remap (row
-            // delete/enable, manual add/remove) are intentionally left unchanged.
-            // Copy, don't borrow: last_filament_id_remap() returns a reference
-            // into PresetBundle's buffer, which on_filaments_change below
-            // consumes (moves + clears). A copy keeps this block independent
-            // of that consume ordering.
-            const std::vector<unsigned int> batch_remap = pb->last_filament_id_remap();
-            if (!batch_remap.empty()) {
-                const size_t total_filaments = target_count + pb->mixed_filaments.enabled_count();
-                // NONE is the default: a stale id NOT in the remap must not
-                // stay identity, because after a 2-to-4 renumbering the old
-                // mixed id 3 would alias onto physical slot 3 and silently
-                // reassign the object.  The loop overlays the actual remap on
-                // top of the NONE-filled baseline.
-                EnforcerBlockerStateMap batch_state_map;
-                batch_state_map.fill(EnforcerBlockerType::NONE);
-                for (size_t i = 1; i < batch_state_map.size(); ++i) {
-                    const unsigned int mapped = i < batch_remap.size() ? batch_remap[i] : 0;
-                    if (mapped == 0 || mapped >= batch_state_map.size() || mapped > total_filaments)
-                        continue;  // stays NONE: deleted/expired row, config falls back to default
-                    batch_state_map[i] = EnforcerBlockerType(mapped);
-                }
-                auto remap_config_extruder = [&batch_state_map](ModelConfig& cfg) {
-                    if (!cfg.has("extruder"))
-                        return;
-                    const int eid = cfg.extruder();
-                    if (eid <= 0 || static_cast<size_t>(eid) >= batch_state_map.size())
-                        return;
-                    const unsigned int mapped = static_cast<unsigned int>(batch_state_map[static_cast<size_t>(eid)]);
-                    if (mapped == 0) {
-                        // Deleted/expired row: revert to default.  Set the key to
-                        // 0 rather than erasing it — a missing "extruder" would
-                        // make cfg.extruder() (opt_int, nullptr on absent key) a
-                        // dangling dereference for any unprotected reader, and an
-                        // explicit 0 matches the out-of-range normalization in
-                        // update_filament_values_for_items (GUI_ObjectList.cpp).
-                        // Objects/volumes with extruder 0 resolve to "default"
-                        // via ModelVolume::extruder_id()'s inherit-from-object
-                        // fallback, so inheriting children stay "default" too.
-                        cfg.set("extruder", 0);
-                    } else if (mapped != static_cast<unsigned int>(eid)) {
-                        cfg.set_key_value("extruder", new ConfigOptionInt(static_cast<int>(mapped)));
-                    }
-                };
-                for (ModelObject* mo : wxGetApp().model().objects) {
-                    remap_config_extruder(mo->config);
-                    for (ModelVolume* mv : mo->volumes)
-                        remap_config_extruder(mv->config);
-                    for (auto& lr : mo->layer_config_ranges)
-                        remap_config_extruder(lr.second);
-                }
-            }
-
-            // Write a Full Spectrum preset into each of slots 1-4, per the FAMILY the
-            // user selected in that slot's palette dropdown (phase 2 multi-family:
-            // e.g. PLA in slots 1-2, PETG in 3-4). When a slot's family has no
-            // selectable preset, the slot KEEPS its current preset — per spec §5.1
-            // ("Configured filaments will be used instead", the same promise the
-            // Confirm-time note in MixedFilamentBatchDialog makes). The
-            // default-family single preset is only used for legacy results that
-            // carry no per-slot family info (pre-phase-2 behavior).
-            for (size_t i = 0; i < std::min<size_t>(static_cast<size_t>(kFullSpectrumSlotCount), target_count); ++i) {
-                std::string preset_name;
-                if (i < result.recommended_physical_family_names.size()) {
-                    preset_name = find_selectable_full_spectrum_family_preset(result.recommended_physical_family_names[i]);
-                    // Family not selectable: leave empty on purpose — the slot keeps
-                    // the user's configured preset (§5.1). Do NOT substitute the
-                    // default family here: the user explicitly chose this family.
-                } else {
-                    // Legacy result without per-slot family info: the pre-phase-2
-                    // single default-family preset, all-or-nothing per slot.
-                    const Preset* fs_preset = pb->filaments.find_preset(full_spectrum_preset_name());
-                    if (fs_preset != nullptr && fs_preset->is_visible && fs_preset->is_compatible)
-                        preset_name = fs_preset->name;
-                }
-                if (!preset_name.empty())
-                    pb->set_filament_preset(i, preset_name);
-            }
-
-            wxGetApp().plater()->on_filaments_change(static_cast<int>(target_count));
-        } else {
-            ConfigOptionStrings* co = wxGetApp().preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
-            colors_vec = co ? co->values : std::vector<std::string>{};
-        }
-
-        BatchMatchResult model_result = result; // mutable copy — used for in-place edits + apply/cleanup
-
-        // In-place recipe update for EXISTING custom mixed filaments: overwrite
-        // the row's recipe with the new-palette match (mapping.recipe is already
-        // the best new-palette approximation of that model color), keeping
-        // stable_id / virtual id / painting.  This avoids creating a duplicate
-        // new mixed for colors the user already has and — because the virtual id
-        // and painting are untouched — sidesteps the cascade/erase that would
-        // otherwise lose painting when a component physical is dropped.  Rows
-        // are matched by IDENTITY (dialog-time source id -> stable_id -> current
-        // row), NOT by display color: recommended mode refreshes display colors
-        // before this block runs.  Auto rows never match (their vids resolve to
-        // rows with custom == false; auto_generate owns them).
-        {
-            const size_t cur_num_physical = colors_vec.size();
-            bool any_in_place = false;
-            for (auto& mapping : model_result.mappings) {
-                if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
-                const MixedColorMatchRecipeResult& r = mapping.recipe;
-                // Only write recipes add_batch would accept: valid, in-range,
-                // distinct components.  Anything else falls through to the
-                // add_batch path, which clamps and validates on its own.
-                if (!r.valid) continue;
-                if (r.component_a < 1 || r.component_a > cur_num_physical
-                    || r.component_b < 1 || r.component_b > cur_num_physical
-                    || r.component_a == r.component_b) continue;
-                // Resolve the dialog-time source id to an existing row identity.
-                uint64_t sid = 0;
-                for (unsigned int src : mapping.source_extruder_ids) {
-                    auto it = dialog_vid_to_sid.find(src);
-                    if (it != dialog_vid_to_sid.end() && it->second != 0) {
-                        sid = it->second;
-                        break;
-                    }
-                }
-                if (sid == 0) continue; // no existing mixed row behind this color
-                // Locate that row in the CURRENT mixed list; record its vid.
-                MixedFilament* target     = nullptr;
-                unsigned int   target_vid = 0;
-                unsigned int   vid        = static_cast<unsigned int>(cur_num_physical) + 1;
-                auto           editable_rows = mgr.mixed_filament_legacy_rows();
-                for (MixedFilament& mf : editable_rows) {
-                    if (!mf.enabled || mf.deleted) continue;
-                    if (mf.stable_id == sid) { target = &mf; target_vid = vid; break; }
-                    ++vid;
-                }
-                // Only custom rows can be rewritten in place.  Auto rows are
-                // owned by auto_generate; in this project auto mixed filaments
-                // are off by default and not painted, so they never reach here.
-                // If auto painting is ever enabled, revisit the R3 invariant
-                // documented in cleanup_unused_filaments_after_batch_match.
-                if (target == nullptr || !target->custom) continue;
-                target->component_a                = r.component_a;
-                target->component_b                = r.component_b;
-                target->mix_b_percent              = r.mix_b_percent;
-                target->gradient_component_ids     = r.gradient_component_ids;
-                target->gradient_component_weights = r.gradient_component_weights;
-                target->distribution_mode          = r.gradient_component_ids.empty()
-                    ? int(MixedFilament::Simple) : int(MixedFilament::LayerCycle);
-                target->gradient_enabled           = !r.gradient_component_ids.empty();
-                target->manual_pattern.clear();   // MATCH recipes carry no manual pattern
-                target->ratio_a = 1;              // MATCH recipes are 1:1 (equal-ratio blend)
-                target->ratio_b = 1;
-                target->ui_mode = 2;              // MATCH
-                mgr.set_mixed_filament_legacy_row(size_t(target - editable_rows.data()), *target);
-                // Keep the mapping in the list, flagged: batch_entries and the
-                // assigned-id fixup skip it, apply no-ops on it (source ==
-                // target after translation below), and extract_batch_kept_sets
-                // keeps the row via target_filament_id — so the edited row is
-                // not deleted by the cleanup, regardless of whether it is painted.
-                mapping.in_place_edited    = true;
-                mapping.target_filament_id = target_vid;
-                any_in_place = true;
-            }
-            // Refresh swatches so they reflect the new recipes even when the
-            // batch below ends up empty (add_batch skips refresh in that case).
-            if (any_in_place)
-                mgr.refresh_display_colors(colors_vec);
-        }
-
-        // Translate mixed-slot source ids from the dialog epoch to the CURRENT
-        // epoch.
-        {
-            const unsigned int cur_num_physical = static_cast<unsigned int>(colors_vec.size());
-            for (auto& mapping : model_result.mappings) {
-                std::vector<unsigned int> translated;
-                translated.reserve(mapping.source_extruder_ids.size());
-                for (unsigned int src : mapping.source_extruder_ids) {
-                    if (src <= static_cast<unsigned int>(dialog_num_physical)) {
-                        translated.push_back(src); // physical slot: identity
-                        continue;
-                    }
-                    auto it = dialog_vid_to_sid.find(src);
-                    if (it == dialog_vid_to_sid.end() || it->second == 0) continue;
-                    unsigned int cur_vid = 0;
-                    unsigned int vid     = cur_num_physical + 1;
-                    for (const MixedFilament& mf : mgr.mixed_filament_legacy_rows()) {
-                        if (!mf.enabled || mf.deleted) continue;
-                        if (mf.stable_id == it->second) { cur_vid = vid; break; }
-                        ++vid;
-                    }
-                    if (cur_vid != 0) translated.push_back(cur_vid);
-                }
-                mapping.source_extruder_ids = std::move(translated);
-            }
-        }
-
-        std::vector<MixedFilamentBatchEntry> batch_entries;
-        batch_entries.reserve(model_result.mappings.size());
-        for (const auto& mapping : model_result.mappings) {
-            // Skip condition MUST stay identical to the assigned-id fixup below —
-            // `k` aligns mappings to assigned_ids by construction order.
-            if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
-            MixedFilamentBatchEntry entry;
-            entry.component_a     = mapping.recipe.component_a;
-            entry.component_b     = mapping.recipe.component_b;
-            entry.mix_b_percent   = mapping.recipe.mix_b_percent;
-            entry.manual_pattern  = mapping.recipe.manual_pattern;
-            entry.gradient_component_ids     = mapping.recipe.gradient_component_ids;
-            entry.gradient_component_weights = mapping.recipe.gradient_component_weights;
-            entry.distribution_mode = mapping.recipe.gradient_component_ids.empty()
-                ? int(MixedFilament::Simple) : int(MixedFilament::LayerCycle);
-            entry.display_color = mapping.matched_color.GetAsString(wxC2S_HTML_SYNTAX).ToStdString();
-            batch_entries.push_back(std::move(entry));
-        }
-        std::vector<unsigned int> assigned_ids;
-        set_progress(3);
-        mgr.add_batch_custom_filaments(batch_entries, colors_vec, &assigned_ids);
-
-        // Replace dialog-computed target ids with the actual virtual ids assigned by
-        // add_batch_custom_filaments.
-        {
-            size_t k = 0;
-            size_t dropped = 0;
-            for (auto& mapping : model_result.mappings) {
-                // MUST mirror the batch_entries skip condition above (k-alignment).
-                if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
-                const unsigned int vid = (k < assigned_ids.size()) ? assigned_ids[k] : 0u;
-                ++k;
-                if (vid != 0u) {
-                    mapping.target_filament_id = vid;
-                } else {
-                    mapping.target_filament_id = 0;
-                    mapping.source_extruder_ids.clear();
-                    ++dropped;
-                }
-            }
-            if (dropped > 0)
-                BOOST_LOG_TRIVIAL(warning)
-                    << "Batch match: " << dropped << " recipe(s) dropped (cap "
-                    << "or invalid components); regions left on original filament.";
-        }
-        // Apply matched recipes to model painting data
-        set_progress(5);
-        apply_batch_match_to_model(model_result);
-
-        // Remove physical/mixed filaments left unreferenced by the match. This is
-        // ~96% of apply time (per-deletion combo rebuild). Map the deletion loop's
-        // (current, total) onto 5..95 so the bar advances steadily and reflects
-        // real remaining work, not just a spinner.
-        cleanup_unused_filaments_after_batch_match(
-            model_result,
-            [&set_progress](int current, int total) {
-                // Map current/total ∈ [1,total] to 5..95. total==0 can't happen
-                // here (the loop only runs when redundant_physical is non-empty),
-                // but guard anyway to avoid divide-by-zero if the contract changes.
-                const int span = (total > 0) ? (90 * current / total) : 0;
-                set_progress(5 + span);
-            });
-
-        // The painting gizmo keeps an in-memory editing copy of the painting
-        // (m_triangle_selectors) and data_changed() only reloads it when the
-        // extruder count changes; a same-count palette rewrite leaves it stale.
-        // The match just rewrote mmu_segmentation_facets in the model, so force a
-        // re-deserialize on every canvas where the gizmo is active (each canvas
-        // owns its own gizmo manager). A stale copy would keep rendering the old
-        // mapping and its next update_model_object() would write that stale copy
-        // back over the applied match.
-        {
-            Plater* batch_plater = wxGetApp().plater();
-            for (GLCanvas3D* cnv : { batch_plater->get_view3D_canvas3D(), batch_plater->get_assmeble_canvas3D() }) {
-                if (cnv == nullptr) continue;
-                GLGizmosManager& gizmos_mgr = cnv->get_gizmos_manager();
-                if (gizmos_mgr.get_current_type() != GLGizmosManager::EType::MmSegmentation) continue;
-                if (auto* mmu_gizmo = dynamic_cast<GLGizmoMmuSegmentation*>(gizmos_mgr.get_gizmo(GLGizmosManager::EType::MmSegmentation)))
-                    mmu_gizmo->refresh_from_model();
-            }
-        }
-
-        // cleanup already serializes; only panel refresh needed.
-        set_progress(95);
-        update_mixed_filament_panel(false);
-        update_ui_from_settings();
-        update_dynamic_filament_list();
-        // Refresh the object list filament column so every row shows the
-        // post-remap extruder ID.  Without this the list still displays the
-        // old physical-slot IDs because the earlier on_filaments_change
-        // refresh ran BEFORE apply_batch_match_to_model.
-        obj_list()->update_objects_list_filament_column(colors_vec.size());
-        // Force-refresh combo swatches in case filament count stayed the same
-        // (Sidebar::on_filaments_change early-returns in that case).
-        std::vector<PlaterPresetComboBox*>& fcombos = combos_filament();
-        for (size_t i = 0; i < fcombos.size(); ++i) {
-            if (fcombos[i]) fcombos[i]->update();
-        }
-        // No undo snapshot in this apply path: mark dirty so close-without-save prompts
-        // instead of silently dropping the match result.
-        wxGetApp().plater()->update_project_dirty_from_presets();
-        // §70: wxPD_AUTO_HIDE only fires at 100%, so reach 100 here for a clean
-        // dismiss (otherwise the bar visibly aborts when the dialog leaves scope).
-        set_progress(100);
-    });
-    bSizer39->Add(p->m_btn_batch_match, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(5));
-
     ams_btn = new ScalableButton(p->m_panel_filament_title, wxID_ANY, "ams_fila_sync", wxEmptyString, wxDefaultSize, wxDefaultPosition,
                                                  wxBU_EXACTFIT | wxNO_BORDER, false, 16); // ORCA match icon size with other icons as 16x16
     ams_btn->SetToolTip(_L("Synchronize filament list from AMS"));
@@ -3133,22 +2679,7 @@ Sidebar::Sidebar(Plater *parent)
     // Add filament button
     ScalableButton* add_btn = new ScalableButton(p->m_panel_physical_filaments_title, wxID_ANY, "add_filament");
     add_btn->SetToolTip(_L("Add one filament"));
-    add_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& e){
-        if (p->combos_filament.size() >= MAXIMUM_PHYSICAL_FILAMENT_NUMBER)
-            return;
-        PresetBundle* pb = wxGetApp().preset_bundle;
-        if (!pb || pb->mixed_filaments.total_filaments(p->combos_filament.size()) >= MAXIMUM_FILAMENT_NUMBER)
-            return;
-        int filament_count = p->combos_filament.size() + 1;
-        wxGetApp().plater()->confirm_auto_generated_gradients(filament_count);
-        wxColour new_col = Plater::get_next_color_for_filament();
-        std::string new_color = new_col.GetAsString(wxC2S_HTML_SYNTAX).ToStdString();
-        pb->set_num_filaments(filament_count, new_color);
-        wxGetApp().plater()->on_filaments_change(filament_count);
-        wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
-        pb->export_selections(*wxGetApp().app_config);
-        auto_calc_flushing_volumes(filament_count - 1);
-    });
+    add_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { add_physical_filament(); });
     p->m_bpButton_add_filament = add_btn;
 
     h_physical_title->Add(sync_filament_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
@@ -3168,7 +2699,10 @@ Sidebar::Sidebar(Plater *parent)
     sizer_filaments2->AddSpacer(FromDIP(8));
     sizer_filaments2->Add(p->m_scrolled_filaments, 0, wxEXPAND, 0);
     sizer_filaments2->AddSpacer(FromDIP(8));
-    // --- Color Mix Panel (inside filament content, same level as filaments) ---
+    p->m_btn_add_first_mix = new Button(p->m_panel_filament_content, _L("Add Mixed Filament"), "icon_plus", wxBORDER_NONE, 14);
+    p->m_btn_add_first_mix->SetStyle(ButtonStyle::Regular, ButtonType::Choice);
+    p->m_btn_add_first_mix->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { show_mixed_filament_hub(); });
+    sizer_filaments2->Add(p->m_btn_add_first_mix, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(8));
     init_color_mix_panel(p->m_panel_filament_content, sizer_filaments2);
     p->m_panel_filament_content->SetSizer(sizer_filaments2);
     p->m_panel_filament_content->Layout();
@@ -3932,6 +3466,8 @@ void Sidebar::msw_rescale()
     p->m_color_mix_icon->msw_rescale();
     if (p->m_btn_manage_color_mix)
         p->m_btn_manage_color_mix->Rescale();
+    if (p->m_btn_add_first_mix)
+        p->m_btn_add_first_mix->Rescale();
     p->m_bpButton_add_filament->msw_rescale();
     p->m_bpButton_del_filament->msw_rescale();
     p->m_bpButton_ams_filament->msw_rescale();
@@ -3941,7 +3477,6 @@ void Sidebar::msw_rescale()
     // Rescale() the cached size goes stale after a per-monitor DPI change (e.g. moving
     // the window to a 150% 4K screen), so render() centers the auto-rescaled font with
     // the old-DPI metrics and the label drifts/clips.
-    p->m_btn_batch_match->Rescale();
     //BBS
     m_bed_type_list->Rescale();
     m_bed_type_list->SetMinSize({-1, 3 * wxGetApp().em_unit()});
@@ -4012,13 +3547,14 @@ void Sidebar::sys_color_changed()
     p->m_color_mix_icon->msw_rescale();
     if (p->m_btn_manage_color_mix)
         p->m_btn_manage_color_mix->Rescale();
+    if (p->m_btn_add_first_mix)
+        p->m_btn_add_first_mix->Rescale();
     p->m_bpButton_add_filament->msw_rescale();
     p->m_bpButton_del_filament->msw_rescale();
     p->m_bpButton_ams_filament->msw_rescale();
     p->m_bpButton_set_filament->msw_rescale();
     p->m_flushing_volume_btn->Rescale();
     // Keep the cached text extent in sync with the new DPI, same as above.
-    p->m_btn_batch_match->Rescale();
 
     // BBS
 #if 0
@@ -4196,8 +3732,6 @@ void Sidebar::on_filaments_change(size_t num_filaments, bool sync_mixed)
                              pb->mixed_filaments.total_filaments(combos_filament().size()) < MAXIMUM_FILAMENT_NUMBER;
         if (p->m_bpButton_add_filament)
             p->m_bpButton_add_filament->Enable(can_add);
-        if (p->m_btn_add_color_mix)
-            p->m_btn_add_color_mix->Enable(pb->mixed_filaments.registered_count() < MAXIMUM_MIXED_FILAMENT_NUMBER);
     }
 }
 
@@ -6253,6 +5787,183 @@ static std::vector<size_t> build_mixed_filament_ui_indices(const std::vector<Mix
     return ordered_indices;
 }
 
+bool Sidebar::add_physical_filament()
+{
+    auto* bundle = wxGetApp().preset_bundle;
+    const size_t count = p->combos_filament.size();
+    if (!bundle || count >= MAXIMUM_PHYSICAL_FILAMENT_NUMBER ||
+        bundle->mixed_filaments.total_filaments(count) >= MAXIMUM_FILAMENT_NUMBER)
+        return false;
+
+    const int new_count = static_cast<int>(count + 1);
+    p->plater->confirm_auto_generated_gradients(new_count);
+    const wxColour color = Plater::get_next_color_for_filament();
+    bundle->set_num_filaments(new_count, into_u8(color.GetAsString(wxC2S_HTML_SYNTAX)));
+    p->plater->remap_filament_references(bundle->last_filament_id_remap(), bundle->mixed_filaments.total_filaments(new_count));
+    p->plater->on_filaments_change(new_count);
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->update();
+    bundle->export_selections(*wxGetApp().app_config);
+    auto_calc_flushing_volumes(new_count - 1);
+    return true;
+}
+
+void Sidebar::show_mixed_filament_hub()
+{
+    auto* bundle = wxGetApp().preset_bundle;
+    if (!bundle)
+        return;
+    const auto* filament_colors = bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    if (!filament_colors || filament_colors->values.empty())
+        return;
+    auto* parent = wxGetApp().mainframe;
+    if (filament_colors->values.size() == 1) {
+        if (!confirm_add_second_mix_filament(parent) || !add_physical_filament())
+            return;
+        filament_colors = bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+        if (!filament_colors || filament_colors->values.size() < 2)
+            return;
+    }
+
+    static bool opened_create = false;
+    static MixHubPage last_page = MixHubPage::Ratio;
+    const bool full_spectrum_available = full_spectrum_preset_exists_for_current_nozzle();
+    MixHubPage page = last_page;
+    if (!opened_create) {
+        const auto selected = choose_initial_mix_page(parent, full_spectrum_available);
+        if (!selected)
+            return;
+        opened_create = true;
+        page = *selected;
+    } else if (!full_spectrum_available && (page == MixHubPage::Cmyw || page == MixHubPage::Cmyg)) {
+        page = MixHubPage::Ratio;
+    }
+
+    const auto colors = filament_colors->values;
+    std::unique_ptr<MixedFilamentDialog> single;
+    std::unique_ptr<MixedFilamentBatchDialog> batch;
+    std::optional<wxPoint> previous_centre;
+    const auto show_page = [&previous_centre](wxDialog& dialog) {
+        const wxSize size = dialog.GetSize();
+        if (previous_centre.has_value())
+            dialog.Move(*previous_centre - wxPoint(size.x / 2, size.y / 2));
+        const int code = dialog.ShowModal();
+        const wxSize final_size = dialog.GetSize();
+        previous_centre = dialog.GetPosition() + wxPoint(final_size.x / 2, final_size.y / 2);
+        return code;
+    };
+    while (true) {
+        if (is_batch_mix_page(page)) {
+            if (!batch) {
+                batch = std::make_unique<MixedFilamentBatchDialog>(parent, /*hub=*/true);
+                batch->SetTitle(_L("Add Mixed Filament"));
+                batch->EnableHubNavigation([&](MixHubPage target) {
+                    page = target;
+                    batch->EndModal(wxID_APPLY);
+                }, full_spectrum_available);
+                batch->SetHubFilamentSync([this, dialog = batch.get()](std::function<void(std::vector<DecomposeSlot>)> receive) {
+                    request_decompose_filaments(dialog, std::move(receive));
+                });
+            }
+            batch->SetHubPage(page);
+            const int code = show_page(*batch);
+            if (code == wxID_APPLY)
+                continue;
+            last_page = batch->GetHubPage();
+            if (code == wxID_OK) {
+                const auto status = apply_batch_match_result(batch->GetResult());
+                if (status != BatchMatchApplyStatus::Applied) {
+                    if (status == BatchMatchApplyStatus::Invalid)
+                        batch->InvalidateHubResult();
+                    page = last_page;
+                    continue;
+                }
+                batch->RememberAppliedDecomposeSlots();
+            }
+            return;
+        }
+
+        if (!single) {
+            single = std::make_unique<MixedFilamentDialog>(parent, colors);
+            single->SetTitle(_L("Add Mixed Filament"));
+            single->EnableHubNavigation([&](MixHubPage target) {
+                page = target;
+                single->EndModal(wxID_APPLY);
+            }, full_spectrum_available);
+        }
+        single->SetHubPage(page);
+        const int code = show_page(*single);
+        if (code == wxID_APPLY)
+            continue;
+        last_page = single->GetHubPage();
+        if (code != wxID_OK)
+            return;
+
+        auto& manager = bundle->mixed_filaments;
+        auto result = single->GetResult();
+        if (!manager.add_custom_filament(result.component_a, result.component_b, result.mix_b_percent, colors)) {
+            show_error(this, _L("The mixed filament could not be added. Check the selected filaments and the project filament limit."));
+            return;
+        }
+        const auto& rows = manager.mixed_filament_legacy_rows();
+        result.stable_id = rows.back().stable_id;
+        result.custom = true;
+        manager.set_mixed_filament_legacy_row(rows.size() - 1, result);
+        if (auto* option = bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
+            option->value = manager.serialize_custom_entries();
+        p->plater->post_slice_state_change_update();
+        p->plater->on_filaments_change(p->combos_filament.size());
+        p->plater->update_project_dirty_from_presets();
+        update_color_mix_panel();
+        m_scrolled_sizer->Layout();
+        return;
+    }
+}
+
+void Sidebar::edit_mixed_filament(size_t index)
+{
+    auto* bundle = wxGetApp().preset_bundle;
+    if (!bundle)
+        return;
+    const auto* colors = bundle->project_config.option<ConfigOptionStrings>("filament_colour");
+    auto& manager = bundle->mixed_filaments;
+    const auto& rows = manager.mixed_filament_legacy_rows();
+    if (!colors || colors->values.size() < 2 || index >= rows.size() || rows[index].deleted)
+        return;
+
+    const MixedFilament original = rows[index];
+    MixedFilamentDialog dialog(wxGetApp().mainframe, colors->values, original);
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+
+    const auto& current_rows = manager.mixed_filament_legacy_rows();
+    const auto row = std::find_if(current_rows.begin(), current_rows.end(),
+                                  [&original](const MixedFilament& mix) { return mix.stable_id == original.stable_id; });
+    if (row == current_rows.end() || row->deleted)
+        return;
+    auto result = dialog.GetResult();
+    result.stable_id = row->stable_id;
+    result.enabled = row->enabled;
+    result.deleted = row->deleted;
+    result.origin_auto = row->origin_auto;
+    result.custom = true; // Editing an auto-generated mix promotes it to a custom recipe.
+    result.component_a_surface_offset = row->component_a_surface_offset;
+    result.component_b_surface_offset = row->component_b_surface_offset;
+    result.pointillism_all_filaments = row->pointillism_all_filaments;
+    manager.set_mixed_filament_legacy_row(static_cast<size_t>(row - current_rows.begin()), result);
+    if (auto* option = bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
+        option->value = manager.serialize_custom_entries();
+    p->plater->post_slice_state_change_update();
+    p->plater->on_filaments_change(p->combos_filament.size());
+    p->plater->update_project_dirty_from_presets();
+    wxWeakRef<Sidebar> weak_this(this);
+    wxTheApp->CallAfter([weak_this]() {
+        if (auto* sidebar = weak_this.get()) {
+            sidebar->update_color_mix_panel();
+            sidebar->m_scrolled_sizer->Layout();
+        }
+    });
+}
+
 void Sidebar::init_color_mix_panel(wxWindow* parent, wxSizer* sizer)
 {
     // Title bar
@@ -6308,48 +6019,8 @@ void Sidebar::init_color_mix_panel(wxWindow* parent, wxSizer* sizer)
     sizer->Add(p->m_panel_color_mix_title, 0, wxEXPAND, 0);
     sizer->Add(p->m_scrolled_color_mix, 0, wxEXPAND, 0);
 
-    // Add button: open dialog to create new mix
-    p->m_btn_add_color_mix->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        PresetBundle* pb = wxGetApp().preset_bundle;
-        if (!pb) return;
-
-        auto* co = pb->project_config.option<ConfigOptionStrings>("filament_colour");
-        const std::vector<std::string> colors = co ? co->values : std::vector<std::string>{};
-        if (colors.size() < 2) return;
-
-        MixedFilamentDialog dlg(wxGetApp().mainframe, colors);
-        if (dlg.ShowModal() != wxID_OK) return;
-
-        auto& mgr = pb->mixed_filaments;
-        const MixedFilament& r = dlg.GetResult();
-        if (!mgr.add_custom_filament(r.component_a, r.component_b, r.mix_b_percent, colors))
-            return;
-        auto mfs = mgr.mixed_filament_legacy_rows();
-        if (!mfs.empty()) {
-            mfs.back().distribution_mode       = r.distribution_mode;
-            mfs.back().manual_pattern          = r.manual_pattern;
-            mfs.back().gradient_component_ids      = r.gradient_component_ids;
-            mfs.back().gradient_component_weights  = r.gradient_component_weights;
-            mfs.back().ratio_a                     = r.ratio_a;
-            mfs.back().ratio_b                     = r.ratio_b;
-            mfs.back().local_z_max_sublayers       = r.local_z_max_sublayers;
-            mfs.back().gradient_enabled            = r.gradient_enabled;
-            mfs.back().gradient_start              = r.gradient_start;
-            mfs.back().gradient_end                  = r.gradient_end;
-            mfs.back().gradient_stop_positions       = r.gradient_stop_positions;
-            mfs.back().gradient_solid_widths       = r.gradient_solid_widths;
-            mfs.back().display_color             = r.display_color;
-            mfs.back().ui_mode                       = r.ui_mode;
-            mfs.back().custom                  = true;
-            mgr.set_mixed_filament_legacy_row(mfs.size() - 1, mfs.back());
-        }
-        if (auto* opt = pb->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
-            opt->value = mgr.serialize_custom_entries();
-        wxGetApp().plater()->post_slice_state_change_update();
-        wxGetApp().plater()->on_filaments_change(p->combos_filament.size());
-        update_color_mix_panel();
-        m_scrolled_sizer->Layout();
-    });
+    p->m_btn_add_color_mix->SetToolTip(_L("Add Mixed Filament"));
+    p->m_btn_add_color_mix->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { show_mixed_filament_hub(); });
 
     // Delete button: remove last custom entry
     p->m_btn_del_color_mix->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -6373,7 +6044,6 @@ void Sidebar::init_color_mix_panel(wxWindow* parent, wxSizer* sizer)
         m_scrolled_sizer->Layout();
     });
 
-    // Initial visibility: hide if fewer than 2 physical filaments
     update_color_mix_panel();
 }
 
@@ -6386,9 +6056,12 @@ void Sidebar::update_color_mix_panel()
                    : nullptr;
     const int n_physical = co ? static_cast<int>(co->values.size()) : 0;
     const bool show = (n_physical >= 2);
+    if (p->m_btn_add_first_mix)
+        p->m_btn_add_first_mix->Show(n_physical == 1);
     p->m_panel_color_mix_title->Show(show);
     p->m_scrolled_color_mix->Show(show);
     if (!show) {
+        p->m_panel_filament_content->Layout();
         return;
     }
 
@@ -6430,16 +6103,19 @@ void Sidebar::update_color_mix_panel()
     for (const MixedFilament& mf : mfs)
         if (!mf.deleted) { any_visible = true; break; }
 
+    p->m_btn_add_first_mix->Show(!any_visible);
+    p->m_btn_add_color_mix->Show(any_visible);
     if (!any_visible) {
         p->m_scrolled_color_mix->Hide();
         p->m_btn_del_color_mix->Hide();
-        p->m_btn_add_color_mix->SetBitmap_("icon_add_circle");
+        p->m_panel_color_mix_title->Layout();
+        p->m_panel_filament_content->Layout();
         m_scrolled_sizer->Layout();
         return;
     }
     p->m_scrolled_color_mix->Show();
     p->m_btn_del_color_mix->Show();
-    p->m_btn_add_color_mix->SetBitmap_("add_filament");
+    p->m_panel_color_mix_title->Layout();
 
     // 2-column grid matching the physical filament panel layout
     auto* grid_sizer = new wxBoxSizer(wxHORIZONTAL);
@@ -6566,48 +6242,7 @@ void Sidebar::update_color_mix_panel()
         });
 
         name_btn->SetToolTip(lbl);
-        name_btn->Bind(wxEVT_LEFT_DOWN, [this, i](wxMouseEvent&) {
-            auto* co = wxGetApp().preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
-            const std::vector<std::string> colors = co ? co->values : std::vector<std::string>{};
-            if (colors.size() < 2) return;
-            auto& mgr = wxGetApp().preset_bundle->mixed_filaments;
-            auto  mfs2 = mgr.mixed_filament_legacy_rows();
-            if (i >= mfs2.size()) return;
-            MixedFilamentDialog dlg(wxGetApp().mainframe, colors, mfs2[i]);
-            if (dlg.ShowModal() != wxID_OK) return;
-            const MixedFilament& r = dlg.GetResult();
-            mfs2[i].component_a                = r.component_a;
-            mfs2[i].component_b                = r.component_b;
-            mfs2[i].mix_b_percent              = r.mix_b_percent;
-            mfs2[i].distribution_mode          = r.distribution_mode;
-            mfs2[i].manual_pattern             = r.manual_pattern;
-            mfs2[i].gradient_component_ids     = r.gradient_component_ids;
-            mfs2[i].gradient_component_weights = r.gradient_component_weights;
-            mfs2[i].ratio_a                    = r.ratio_a;
-            mfs2[i].ratio_b                    = r.ratio_b;
-            mfs2[i].local_z_max_sublayers      = r.local_z_max_sublayers;
-            mfs2[i].gradient_enabled           = r.gradient_enabled;
-            mfs2[i].gradient_start             = r.gradient_start;
-            mfs2[i].gradient_end                  = r.gradient_end;
-            mfs2[i].gradient_stop_positions       = r.gradient_stop_positions;
-            mfs2[i].gradient_solid_widths       = r.gradient_solid_widths;
-            mfs2[i].display_color               = r.display_color;
-            mfs2[i].ui_mode                       = r.ui_mode;
-            mfs2[i].custom                      = true;
-            mgr.set_mixed_filament_legacy_row(i, mfs2[i]);
-            if (auto* opt = wxGetApp().preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
-                opt->value = mgr.serialize_custom_entries();
-            wxGetApp().plater()->post_slice_state_change_update();
-            wxGetApp().plater()->on_filaments_change(p->combos_filament.size());
-            wxWeakRef<Sidebar> weak_this(this);
-            wxTheApp->CallAfter([weak_this]() {
-                Sidebar* sidebar = weak_this.get();
-                if (sidebar) {
-                    sidebar->update_color_mix_panel();
-                    sidebar->m_scrolled_sizer->Layout();
-                }
-            });
-        });
+        name_btn->Bind(wxEVT_LEFT_DOWN, [this, i](wxMouseEvent&) { edit_mixed_filament(i); });
 
         auto* menu_btn = new ScalableButton(p->m_panel_color_mix_content, wxID_ANY, "menu_filament");
         menu_btn->SetToolTip(_L("Options"));
@@ -6618,47 +6253,7 @@ void Sidebar::update_color_mix_panel()
             const int merge_to_id = wxWindow::NewControlId();
             
             menu.Append(edit_id, _L("Edit"));
-            menu.Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
-                auto* co = wxGetApp().preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour");
-                const std::vector<std::string> colors = co ? co->values : std::vector<std::string>{};
-                if (colors.size() < 2) return;
-                auto& mgr = wxGetApp().preset_bundle->mixed_filaments;
-                auto  mfs2 = mgr.mixed_filament_legacy_rows();
-                if (i >= mfs2.size()) return;
-                MixedFilamentDialog dlg(wxGetApp().mainframe, colors, mfs2[i]);
-                if (dlg.ShowModal() != wxID_OK) return;
-                const MixedFilament& r = dlg.GetResult();
-                mfs2[i].component_a                = r.component_a;
-                mfs2[i].component_b                = r.component_b;
-                mfs2[i].mix_b_percent              = r.mix_b_percent;
-                mfs2[i].distribution_mode          = r.distribution_mode;
-                mfs2[i].manual_pattern             = r.manual_pattern;
-                mfs2[i].gradient_component_ids     = r.gradient_component_ids;
-                mfs2[i].gradient_component_weights = r.gradient_component_weights;
-                mfs2[i].ratio_a                    = r.ratio_a;
-                mfs2[i].ratio_b                    = r.ratio_b;
-                mfs2[i].local_z_max_sublayers      = r.local_z_max_sublayers;
-                mfs2[i].gradient_enabled           = r.gradient_enabled;
-                mfs2[i].gradient_start             = r.gradient_start;
-                mfs2[i].gradient_end                  = r.gradient_end;
-                mfs2[i].gradient_stop_positions       = r.gradient_stop_positions;
-                mfs2[i].gradient_solid_widths       = r.gradient_solid_widths;
-                mfs2[i].ui_mode                       = r.ui_mode;
-                mfs2[i].custom                      = true;
-                mgr.set_mixed_filament_legacy_row(i, mfs2[i]);
-                if (auto* opt = wxGetApp().preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
-                    opt->value = mgr.serialize_custom_entries();
-                wxGetApp().plater()->post_slice_state_change_update();
-                wxGetApp().plater()->on_filaments_change(p->combos_filament.size());
-                wxWeakRef<Sidebar> weak_this(this);
-                wxTheApp->CallAfter([weak_this]() {
-                    Sidebar* sidebar = weak_this.get();
-                    if (sidebar) {
-                        sidebar->update_color_mix_panel();
-                        sidebar->m_scrolled_sizer->Layout();
-                    }
-                });
-            }, edit_id);
+            menu.Bind(wxEVT_MENU, [this, i](wxCommandEvent&) { edit_mixed_filament(i); }, edit_id);
 
             // Add "Merge with" submenu - allows merging to any other filament (physical or mixed)
             // Build list of all available target filaments
@@ -6827,8 +6422,6 @@ void Sidebar::update_color_mix_panel()
                              preset_bundle->mixed_filaments.total_filaments(num_physical) < MAXIMUM_FILAMENT_NUMBER;
         if (p->m_bpButton_add_filament)
             p->m_bpButton_add_filament->Enable(can_add);
-        if (p->m_btn_add_color_mix)
-            p->m_btn_add_color_mix->Enable(preset_bundle->mixed_filaments.registered_count() < MAXIMUM_MIXED_FILAMENT_NUMBER);
     }
 }
 
@@ -7434,8 +7027,6 @@ void Sidebar::on_filaments_delete(size_t filament_id)
                              pb->mixed_filaments.total_filaments(p->combos_filament.size()) < MAXIMUM_FILAMENT_NUMBER;
         if (p->m_bpButton_add_filament)
             p->m_bpButton_add_filament->Enable(can_add);
-        if (p->m_btn_add_color_mix)
-            p->m_btn_add_color_mix->Enable(pb->mixed_filaments.registered_count() < MAXIMUM_MIXED_FILAMENT_NUMBER);
     }
 }
 
@@ -7877,6 +7468,417 @@ static void extract_batch_kept_sets(const BatchMatchResult &result,
     }
 }
 
+Sidebar::BatchMatchApplyStatus Sidebar::apply_batch_match_result(const BatchMatchResult& result)
+{
+    auto* bundle = wxGetApp().preset_bundle;
+    if (!bundle || !result.success)
+        return BatchMatchApplyStatus::Invalid;
+
+    const bool decompose = !result.is_recommended_mode;
+    const auto& slots = result.actual_physical_presets;
+    const size_t destination_count = decompose ? slots.size() : result.recommended_physical_colors.size();
+    const size_t original_count = bundle->filament_presets.size();
+    bool valid = !result.mappings.empty() && result.selected_physical_ids.size() == destination_count
+        && (decompose ? destination_count >= 2 && destination_count <= 4 && result.recommended_physical_colors.empty()
+                      : destination_count == kFullSpectrumSlotCount && slots.empty());
+    for (size_t index = 0; valid && index < destination_count; ++index) {
+        wxColour color;
+        valid = result.selected_physical_ids[index] == index + 1
+            && try_parse_color_match_hex(decompose ? slots[index].color_hex : result.recommended_physical_colors[index], color);
+        if (valid && decompose) {
+            const auto* preset = bundle->filaments.find_preset(slots[index].preset_name);
+            valid = preset && preset->is_compatible;
+        }
+    }
+    if (valid) {
+        // Every original address must have exactly one replacement before
+        // the old palette can be removed.
+        const size_t source_count = original_count + bundle->mixed_filaments.enabled_count();
+        std::vector<bool> covered(source_count, false);
+        for (const ColorMappingEntry& mapping : result.mappings) {
+            const auto& recipe = mapping.recipe;
+            valid = mapping.is_pure_recipe
+                ? recipe.valid && mapping.target_filament_id == recipe.component_a
+                    && mapping.target_filament_id >= 1 && mapping.target_filament_id <= destination_count
+                : batch_match_recipe_fits_palette(recipe, destination_count);
+            if (!valid)
+                break;
+            for (unsigned int id : mapping.source_extruder_ids) {
+                if (id >= 1 && id <= covered.size() && !covered[id - 1]) {
+                    covered[id - 1] = true;
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid)
+                break;
+        }
+        valid = valid && std::all_of(covered.begin(), covered.end(), [](bool mapped) { return mapped; });
+    }
+    if (!valid) {
+        show_error(this, _L("The color mapping is incomplete or contains unavailable filaments. Calculate it again before applying."));
+        return BatchMatchApplyStatus::Invalid;
+    }
+    if (batch_match_would_exceed_recipe_limit(result, bundle->mixed_filaments, original_count, destination_count)) {
+        show_error(this, decompose
+            ? _L("This decomposition exceeds the mixed filament limit. Reduce the project's mixed filaments "
+                 "or change the selected printing filaments and try again.")
+            : _L("This match exceeds the mixed filament limit. Reduce the project's mixed filaments and try again."));
+        return BatchMatchApplyStatus::Invalid;
+    }
+
+    if (decompose && destination_count < original_count) {
+        wxMessageDialog confirm(this, wxString::Format(
+            _L("Replace the current %d project filaments with %d selected filaments? "
+               "Filaments %d through %d and mixes that still use them will be removed. "
+               "This change cannot be undone."),
+            static_cast<int>(original_count), static_cast<int>(destination_count),
+            static_cast<int>(destination_count + 1), static_cast<int>(original_count)),
+            _L("Apply Filament Decomposition"), wxOK | wxCANCEL | wxCANCEL_DEFAULT | wxICON_WARNING);
+        if (confirm.ShowModal() != wxID_OK)
+            return BatchMatchApplyStatus::Cancelled;
+    }
+
+    // Applying batch-match results involves palette rewrite, mixed-filament
+    // creation, painting remap and cleanup — all synchronous on the main
+    // thread. Show a determinate progress dialog so the user sees real
+    // progress instead of "not responding". Profiling showed ~96% of apply
+    // time is the physical-filament deletion loop inside cleanup_unused_, so
+    // the bar is mapped by time share: quick pre-steps → 0..5, the deletion
+    // loop → 5..95 (reported back per-deletion via on_progress), the final UI
+    // refresh → 95..100. wxWidgets pitfall (§70): Update() pumps the event
+    // loop and its return value reflects skip/close state; there is no abort
+    // button here so it's consumed but not acted on. wxPD_APP_MODAL blocks
+    // interaction with the main window while the apply runs.
+    ProgressDialog progress(_L("Loading"),
+                            _L("Updating the Filaments and Color Mixing list..."),
+                            100, find_toplevel_parent(this),
+                            wxPD_APP_MODAL | wxPD_AUTO_HIDE);
+    const wxString kMsg = _L("Updating the Filaments and Color Mixing list...");
+    auto set_progress = [&](int pct) {
+        // Return value intentionally not acted on (no wxPD_CAN_ABORT button),
+        // but consumed to satisfy §70 ("check the return value of Update()").
+        (void) progress.Update(pct, kMsg);
+    };
+    set_progress(1);
+
+    auto& mgr = wxGetApp().preset_bundle->mixed_filaments;
+
+    // Snapshot the dialog-time virtual-id -> stable_id mapping BEFORE any
+    // palette or filament-count change.  The dialog captured each mapping's
+    // source_extruder_ids ({slot index + 1}) against exactly this
+    // enumeration; stable_ids survive the auto_generate rebuild that
+    // set_num_filaments runs in recommended mode, so this table lets the
+    // in-place / translate steps below re-find existing mixed rows by
+    // IDENTITY.  (Display colors are refreshed to the NEW palette before
+    // those steps run, so a color key would silently never match there.)
+    std::unordered_map<unsigned int, uint64_t> dialog_vid_to_sid;
+    const size_t dialog_num_physical = wxGetApp().preset_bundle->filament_presets.size();
+    {
+        unsigned int vid = static_cast<unsigned int>(dialog_num_physical) + 1;
+        for (const MixedFilament& mf : mgr.mixed_filament_legacy_rows()) {
+            if (!mf.enabled || mf.deleted) continue;
+            dialog_vid_to_sid[vid++] = mf.stable_id;
+        }
+    }
+
+    // NOTE: deliberately NO take_snapshot() here. The UndoRedo stack only
+    // captures the Model (object painting), not the preset_bundle palette
+    // or mixed_filaments. Snapshotting batch match would make Ctrl+Z revert
+    // painting while leaving the expanded recommended palette in place → silent
+    // wrong colors. Re-enable only after UndoRedo covers preset_bundle.
+    // Retain source slots until model references have been remapped. Cleanup
+    // can then remove the unused tail without aliasing original physical IDs.
+    std::vector<std::string> colors_vec;
+    {
+        auto* pb = wxGetApp().preset_bundle;
+        auto* fc = pb->project_config.option<ConfigOptionStrings>("filament_colour");
+
+        const size_t current_count = pb->filament_presets.size();
+        const size_t target_count  = std::max(destination_count, current_count);
+
+        colors_vec = fc ? fc->values : std::vector<std::string>{};
+        colors_vec.resize(target_count);
+
+        // The selected colors replace previous multi-color swatches in the destination slots.
+        auto* multi_colors = pb->project_config.option<ConfigOptionStrings>("filament_multi_colors");
+        auto* color_modes  = pb->project_config.option<ConfigOptionInts>("filament_colour_mode");
+        if (multi_colors)
+            multi_colors->values.resize(target_count);
+        if (color_modes)
+            color_modes->values.resize(target_count);
+        for (size_t i = 0; i < destination_count; ++i) {
+            colors_vec[i] = decompose ? slots[i].color_hex : result.recommended_physical_colors[i];
+            if (multi_colors)
+                multi_colors->values[i].clear();
+            if (color_modes)
+                color_modes->values[i] = 0;
+        }
+
+        // Write before set_num_filaments so auto_generate sees the matched palette.
+        if (fc) fc->values = colors_vec;
+
+        // Keep the original virtual IDs until the destination presets and
+        // their calibration have been installed.
+        const std::vector<MixedFilament> old_mixed_snapshot = pb->mixed_filaments.mixed_filament_legacy_rows();
+        if (current_count != target_count)
+            pb->set_num_filaments(static_cast<unsigned int>(target_count), std::vector<std::string>{});
+
+        // Write a Full Spectrum preset into each of slots 1-4, per the FAMILY the
+        // user selected in that slot's palette dropdown (phase 2 multi-family:
+        // e.g. PLA in slots 1-2, PETG in 3-4). When a slot's family has no
+        // selectable preset, the slot KEEPS its current preset — per spec §5.1
+        // ("Configured filaments will be used instead", the same promise the
+        // Confirm-time note in MixedFilamentBatchDialog makes). The
+        // default-family single preset is only used for legacy results that
+        // carry no per-slot family info (pre-phase-2 behavior).
+        for (size_t i = 0; i < destination_count; ++i) {
+            std::string preset_name;
+            if (decompose) {
+                preset_name = slots[i].preset_name;
+            } else if (i < result.recommended_physical_family_names.size()) {
+                preset_name = find_selectable_full_spectrum_family_preset(result.recommended_physical_family_names[i]);
+                // Family not selectable: leave empty on purpose — the slot keeps
+                // the user's configured preset (§5.1). Do NOT substitute the
+                // default family here: the user explicitly chose this family.
+            } else {
+                // Legacy result without per-slot family info: the pre-phase-2
+                // single default-family preset, all-or-nothing per slot.
+                const Preset* fs_preset = pb->filaments.find_preset(full_spectrum_preset_name());
+                if (fs_preset != nullptr && fs_preset->is_visible && fs_preset->is_compatible)
+                    preset_name = fs_preset->name;
+            }
+            if (!preset_name.empty())
+                pb->set_filament_preset(i, preset_name);
+        }
+
+        pb->update_multi_material_filament_presets();
+        if (const auto* calibrated_colors = pb->project_config.option<ConfigOptionStrings>("filament_colour"))
+            colors_vec = calibrated_colors->values;
+        if (current_count != target_count || old_mixed_snapshot != pb->mixed_filaments.mixed_filament_legacy_rows())
+            pb->update_mixed_filament_id_remap(old_mixed_snapshot, current_count, target_count);
+
+        // Keep the current auto-generation policy and consume the same remap
+        // for configs, tool changes and facets before refreshing the sidebar.
+        wxGetApp().plater()->on_filaments_change(target_count, /*mixed_edit=*/true);
+    }
+
+    BatchMatchResult model_result = result; // mutable copy — used for in-place edits + apply/cleanup
+
+    // In-place recipe update for EXISTING custom mixed filaments: overwrite
+    // the row's recipe with the new-palette match (mapping.recipe is already
+    // the best new-palette approximation of that model color), keeping
+    // stable_id / virtual id / painting.  This avoids creating a duplicate
+    // new mixed for colors the user already has and — because the virtual id
+    // and painting are untouched — sidesteps the cascade/erase that would
+    // otherwise lose painting when a component physical is dropped.  Rows
+    // are matched by IDENTITY (dialog-time source id -> stable_id -> current
+    // row), NOT by display color: recommended mode refreshes display colors
+    // before this block runs.  Auto rows never match (their vids resolve to
+    // rows with custom == false; auto_generate owns them).
+    {
+        const size_t cur_num_physical = colors_vec.size();
+        bool any_in_place = false;
+        for (auto& mapping : model_result.mappings) {
+            if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
+            const MixedColorMatchRecipeResult& r = mapping.recipe;
+            // Only write recipes add_batch would accept: valid, in-range,
+            // distinct components.  Anything else falls through to the
+            // add_batch path, which clamps and validates on its own.
+            if (!batch_match_recipe_fits_palette(r, cur_num_physical))
+                continue;
+            // Resolve the dialog-time source id to an existing row identity.
+            uint64_t sid = 0;
+            for (unsigned int src : mapping.source_extruder_ids) {
+                auto it = dialog_vid_to_sid.find(src);
+                if (it != dialog_vid_to_sid.end() && it->second != 0) {
+                    sid = it->second;
+                    break;
+                }
+            }
+            if (sid == 0) continue; // no existing mixed row behind this color
+            // Locate that row in the CURRENT mixed list; record its vid.
+            MixedFilament* target     = nullptr;
+            unsigned int   target_vid = 0;
+            unsigned int   vid        = static_cast<unsigned int>(cur_num_physical) + 1;
+            auto           editable_rows = mgr.mixed_filament_legacy_rows();
+            for (MixedFilament& mf : editable_rows) {
+                if (!mf.enabled || mf.deleted) continue;
+                if (mf.stable_id == sid) { target = &mf; target_vid = vid; break; }
+                ++vid;
+            }
+            // Only custom rows can be rewritten in place.  Auto rows are
+            // owned by auto_generate; in this project auto mixed filaments
+            // are off by default and not painted, so they never reach here.
+            // If auto painting is ever enabled, revisit the R3 invariant
+            // documented in cleanup_unused_filaments_after_batch_match.
+            if (target == nullptr || !target->custom) continue;
+            target->component_a                = r.component_a;
+            target->component_b                = r.component_b;
+            target->mix_b_percent              = r.mix_b_percent;
+            target->gradient_component_ids     = r.gradient_component_ids;
+            target->gradient_component_weights = r.gradient_component_weights;
+            target->distribution_mode          = r.gradient_component_ids.empty()
+                ? int(MixedFilament::Simple) : int(MixedFilament::LayerCycle);
+            target->gradient_enabled           = !r.gradient_component_ids.empty();
+            target->gradient_stop_positions.clear();
+            target->gradient_solid_widths.clear();
+            target->gradient_min_stop_gap = MixedFilament{}.gradient_min_stop_gap;
+            target->manual_pattern.clear();   // MATCH recipes carry no manual pattern
+            target->ratio_a = 1;              // MATCH recipes are 1:1 (equal-ratio blend)
+            target->ratio_b = 1;
+            target->ui_mode = 2;              // MATCH
+            mgr.set_mixed_filament_legacy_row(size_t(target - editable_rows.data()), *target);
+            // Keep the mapping in the list, flagged: batch_entries and the
+            // assigned-id fixup skip it, apply no-ops on it (source ==
+            // target after translation below), and extract_batch_kept_sets
+            // keeps the row via target_filament_id — so the edited row is
+            // not deleted by the cleanup, regardless of whether it is painted.
+            mapping.in_place_edited    = true;
+            mapping.target_filament_id = target_vid;
+            any_in_place = true;
+        }
+        // Refresh swatches so they reflect the new recipes even when the
+        // batch below ends up empty (add_batch skips refresh in that case).
+        if (any_in_place)
+            mgr.refresh_display_colors(colors_vec);
+    }
+
+    // Translate mixed-slot source ids from the dialog epoch to the CURRENT
+    // epoch.
+    {
+        const unsigned int cur_num_physical = static_cast<unsigned int>(colors_vec.size());
+        for (auto& mapping : model_result.mappings) {
+            std::vector<unsigned int> translated;
+            translated.reserve(mapping.source_extruder_ids.size());
+            for (unsigned int src : mapping.source_extruder_ids) {
+                if (src <= static_cast<unsigned int>(dialog_num_physical)) {
+                    translated.push_back(src); // physical slot: identity
+                    continue;
+                }
+                auto it = dialog_vid_to_sid.find(src);
+                if (it == dialog_vid_to_sid.end() || it->second == 0) continue;
+                unsigned int cur_vid = 0;
+                unsigned int vid     = cur_num_physical + 1;
+                for (const MixedFilament& mf : mgr.mixed_filament_legacy_rows()) {
+                    if (!mf.enabled || mf.deleted) continue;
+                    if (mf.stable_id == it->second) { cur_vid = vid; break; }
+                    ++vid;
+                }
+                if (cur_vid != 0) translated.push_back(cur_vid);
+            }
+            mapping.source_extruder_ids = std::move(translated);
+        }
+    }
+
+    std::vector<MixedFilamentBatchEntry> batch_entries;
+    batch_entries.reserve(model_result.mappings.size());
+    for (const auto& mapping : model_result.mappings) {
+        // Skip condition MUST stay identical to the assigned-id fixup below —
+        // `k` aligns mappings to assigned_ids by construction order.
+        if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
+        MixedFilamentBatchEntry entry;
+        entry.component_a     = mapping.recipe.component_a;
+        entry.component_b     = mapping.recipe.component_b;
+        entry.mix_b_percent   = mapping.recipe.mix_b_percent;
+        entry.manual_pattern  = mapping.recipe.manual_pattern;
+        entry.gradient_component_ids     = mapping.recipe.gradient_component_ids;
+        entry.gradient_component_weights = mapping.recipe.gradient_component_weights;
+        entry.distribution_mode = mapping.recipe.gradient_component_ids.empty()
+            ? int(MixedFilament::Simple) : int(MixedFilament::LayerCycle);
+        entry.display_color = mapping.matched_color.GetAsString(wxC2S_HTML_SYNTAX).ToStdString();
+        batch_entries.push_back(std::move(entry));
+    }
+    std::vector<unsigned int> assigned_ids;
+    set_progress(3);
+    mgr.add_batch_custom_filaments(batch_entries, colors_vec, &assigned_ids);
+
+    // Replace dialog-computed target ids with the actual virtual ids assigned by
+    // add_batch_custom_filaments.
+    {
+        size_t k = 0;
+        size_t dropped = 0;
+        for (auto& mapping : model_result.mappings) {
+            // MUST mirror the batch_entries skip condition above (k-alignment).
+            if (mapping.is_pure_recipe || mapping.in_place_edited) continue;
+            const unsigned int vid = (k < assigned_ids.size()) ? assigned_ids[k] : 0u;
+            ++k;
+            if (vid != 0u) {
+                mapping.target_filament_id = vid;
+            } else {
+                mapping.target_filament_id = 0;
+                mapping.source_extruder_ids.clear();
+                ++dropped;
+            }
+        }
+        if (dropped > 0)
+            BOOST_LOG_TRIVIAL(warning)
+                << "Batch match: " << dropped << " recipe(s) dropped (cap "
+                << "or invalid components); regions left on original filament.";
+    }
+    // Apply matched recipes to model painting data
+    set_progress(5);
+    apply_batch_match_to_model(model_result);
+
+    // Remove physical/mixed filaments left unreferenced by the match. This is
+    // ~96% of apply time (per-deletion combo rebuild). Map the deletion loop's
+    // (current, total) onto 5..95 so the bar advances steadily and reflects
+    // real remaining work, not just a spinner.
+    cleanup_unused_filaments_after_batch_match(
+        model_result,
+        [&set_progress](int current, int total) {
+            // Map current/total ∈ [1,total] to 5..95. total==0 can't happen
+            // here (the loop only runs when redundant_physical is non-empty),
+            // but guard anyway to avoid divide-by-zero if the contract changes.
+            const int span = (total > 0) ? (90 * current / total) : 0;
+            set_progress(5 + span);
+        });
+
+    // The painting gizmo keeps an in-memory editing copy of the painting
+    // (m_triangle_selectors) and data_changed() only reloads it when the
+    // extruder count changes; a same-count palette rewrite leaves it stale.
+    // The match just rewrote mmu_segmentation_facets in the model, so force a
+    // re-deserialize on every canvas where the gizmo is active (each canvas
+    // owns its own gizmo manager). A stale copy would keep rendering the old
+    // mapping and its next update_model_object() would write that stale copy
+    // back over the applied match.
+    {
+        Plater* batch_plater = wxGetApp().plater();
+        for (GLCanvas3D* cnv : { batch_plater->get_view3D_canvas3D(), batch_plater->get_assmeble_canvas3D() }) {
+            if (cnv == nullptr) continue;
+            GLGizmosManager& gizmos_mgr = cnv->get_gizmos_manager();
+            if (gizmos_mgr.get_current_type() != GLGizmosManager::EType::MmSegmentation) continue;
+            if (auto* mmu_gizmo = dynamic_cast<GLGizmoMmuSegmentation*>(gizmos_mgr.get_gizmo(GLGizmosManager::EType::MmSegmentation)))
+                mmu_gizmo->refresh_from_model();
+        }
+    }
+
+    // cleanup already serializes; only panel refresh needed.
+    set_progress(95);
+    update_mixed_filament_panel(false);
+    update_ui_from_settings();
+    update_dynamic_filament_list();
+    // Refresh the object list filament column so every row shows the
+    // post-remap extruder ID.  Without this the list still displays the
+    // old physical-slot IDs because the earlier on_filaments_change
+    // refresh ran BEFORE apply_batch_match_to_model.
+    obj_list()->update_objects_list_filament_column(bundle->filament_presets.size());
+    // Force-refresh combo swatches in case filament count stayed the same
+    // (Sidebar::on_filaments_change early-returns in that case).
+    std::vector<PlaterPresetComboBox*>& fcombos = combos_filament();
+    for (size_t i = 0; i < fcombos.size(); ++i) {
+        if (fcombos[i]) fcombos[i]->update();
+    }
+    // No undo snapshot in this apply path: mark dirty so close-without-save prompts
+    // instead of silently dropping the match result.
+    wxGetApp().plater()->update_project_dirty_from_presets();
+    // §70: wxPD_AUTO_HIDE only fires at 100%, so reach 100 here for a clean
+    // dismiss (otherwise the bar visibly aborts when the dialog leaves scope).
+    set_progress(100);
+    return BatchMatchApplyStatus::Applied;
+}
+
 void Sidebar::cleanup_unused_filaments_after_batch_match(const BatchMatchResult &match_result,
                                                           std::function<void(int, int)> on_progress)
 {
@@ -7891,10 +7893,8 @@ void Sidebar::cleanup_unused_filaments_after_batch_match(const BatchMatchResult 
     // compute_redundant_filaments does not flag them via !in_kept_set; otherwise
     // the row is deleted and its former virtual id re-aliases to the next
     // survivor → silent wrong color.
-    // LIMITATION: does NOT save a painted row whose components reference a
-    // deleted physical — cascade still flags it and remove_physical_filament
-    // erases it unconditionally; its stranded painting then resolves via
-    // build_filament_id_remap's pair-fallback (possibly a wrong survivor).
+    // A row whose components reference deleted physical filaments is still
+    // removed by the cascade. The composite table clears those references.
     for (const ModelObject *mo : wxGetApp().model().objects) {
         for (const ModelVolume *mv : mo->volumes) {
             if (mv->type() != ModelVolumeType::MODEL_PART) continue;
@@ -8068,6 +8068,7 @@ void Sidebar::cleanup_unused_filaments_after_batch_match(const BatchMatchResult 
                 for (size_t i = 0; i < state_map.size(); ++i)
                     state_map[i] = EnforcerBlockerType(i);
                 const size_t total_filaments = new_num_physical + pb->mixed_filaments.enabled_count();
+                plater->remap_filament_references(composite_remap, total_filaments);
                 for (size_t i = 1; i < composite_remap.size() && i < state_map.size(); ++i) {
                     const unsigned int mapped = composite_remap[i];
                     if (mapped == 0 || mapped >= state_map.size() || mapped > total_filaments)
@@ -8171,43 +8172,7 @@ void Sidebar::cleanup_unused_filaments_after_batch_match(const BatchMatchResult 
                 if (mv->type() == ModelVolumeType::MODEL_PART)
                     mv->remap_extruder_ids(t3_total, state_map);
 
-        // Config "extruder" references (object/volume/layer) must follow the same
-        // remap as painting — remap_extruder_ids above touches triangle data only,
-        // so a config entry on a mixed row would stay on its stale pre-deletion id
-        // (the config side of the merged-slot regression). In the table, physical
-        // ids are identity, a deleted row maps to 0 (default), a survivor keeps
-        // its shifted id, and out-of-range/absent keys are left untouched. EPOCH
-        // NOTE: config values are naive-decremented per physical deletion while
-        // the table is cascade-aware (T2) — consistent only with no cascade removal
-        // (the batch-match flow's case); if a cascade ever fires, skip via
-        // cascade_mixed_count == 0 or normalise first.
-        auto remap_config_extruder = [&mixed_deletion_remap](ModelConfig &cfg) {
-            if (!cfg.has("extruder")) return;
-            const int old = cfg.extruder();
-            if (old <= 0) return;
-            const size_t idx = static_cast<size_t>(old);
-            if (idx >= mixed_deletion_remap.size()) return;
-            const unsigned int mapped = mixed_deletion_remap[idx];
-            if (mapped == 0) {
-                // Deleted row: revert to default.  Set the key to 0 rather than
-                // erasing it — a missing "extruder" would make cfg.extruder()
-                // (opt_int, nullptr on absent key) a dangling dereference for
-                // any unprotected reader (GUI_ObjectList's delete path writes 0
-                // to layer ranges too).  Objects/volumes with extruder 0 resolve
-                // to "default" via ModelVolume::extruder_id()'s inherit-from-
-                // object fallback, so inheriting children stay "default".
-                cfg.set("extruder", 0);
-            } else if (mapped != static_cast<unsigned int>(old)) {
-                cfg.set_key_value("extruder", new ConfigOptionInt(static_cast<int>(mapped)));
-            }
-        };
-        for (ModelObject* mo : wxGetApp().model().objects) {
-            remap_config_extruder(mo->config);
-            for (ModelVolume* mv : mo->volumes)
-                remap_config_extruder(mv->config);
-            for (auto &lr : mo->layer_config_ranges)
-                remap_config_extruder(lr.second);
-        }
+        p->plater->remap_filament_references(mixed_deletion_remap, t3_total);
     }
 
     // Final authoritative serialization of the post-cleanup state (it must
@@ -8530,7 +8495,67 @@ void Sidebar::show_sync_filament_dialog()
     }).detach();
 }
 
-void Sidebar::continue_sync_filament_dialog(bool got_machine_info, const std::string& machine_type)
+void Sidebar::request_decompose_filaments(wxDialog* dialog, std::function<void(std::vector<DecomposeSlot>)> receive)
+{
+    struct Reply {
+        std::string machine_type;
+        std::vector<ConnectMachineInfo> slots;
+        bool connected = false;
+        bool has_nozzles = false;
+    };
+
+    const auto gateway = wxGetApp().gateway_service();
+    std::promise<Reply> complete;
+    auto pending = std::make_shared<std::future<Reply>>(complete.get_future());
+    std::thread([gateway, complete = std::move(complete)]() mutable {
+        Reply reply;
+        try {
+            std::string device_name;
+            std::vector<std::string> nozzle_diameters;
+            std::vector<std::string> nozzle_volume_types;
+            reply.connected = Gateway::GatewayDevice::query_machine_info(
+                gateway, reply.machine_type, nozzle_diameters, nozzle_volume_types, device_name, &reply.slots);
+            reply.has_nozzles = !nozzle_diameters.empty();
+        } catch (const std::exception&) {
+            BOOST_LOG_TRIVIAL(warning) << "Could not query printer filaments.";
+        }
+        complete.set_value(std::move(reply));
+    }).detach();
+
+    // A GUI-owned poll lets the query finish without dispatching through wxApp
+    // after the dialog or the application has closed.
+    p->decompose_sync_timer = std::make_unique<DecomposeSyncTimer>(
+        [this, owner = wxWeakRef<wxDialog>(dialog), pending, receive]() {
+            auto* owner_dialog = owner.get();
+            if (!owner_dialog) {
+                p->decompose_sync_timer->Stop();
+                return;
+            }
+            if (pending->wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return;
+            p->decompose_sync_timer->Stop();
+            const Reply reply = pending->get();
+            if (!owner_dialog->IsModal()) {
+                receive({});
+                return;
+            }
+            if (reply.connected && SSWCPProtocol::normalize_machine_model(reply.machine_type) == "Snapmaker U1" && !reply.has_nozzles) {
+                MessageDialog dlg(owner_dialog,
+                                  _L("No nozzle information detected. Please go to the printer settings to configure the nozzle."),
+                                  _L("Note"), wxOK);
+                dlg.ShowModal();
+                receive({});
+                return;
+            }
+            continue_sync_filament_dialog(reply.connected, reply.machine_type, receive, &reply.slots);
+        });
+    if (!p->decompose_sync_timer->Start(60))
+        receive({});
+}
+
+void Sidebar::continue_sync_filament_dialog(bool got_machine_info, const std::string& machine_type,
+                                            std::function<void(std::vector<DecomposeSlot>)> receive,
+                                            const std::vector<ConnectMachineInfo>* reported_slots)
 {
     if (!got_machine_info) {
         SyncRichConfirmDialog dlg(this,
@@ -8541,6 +8566,8 @@ void Sidebar::continue_sync_filament_dialog(bool got_machine_info, const std::st
         if (dlg.ShowModal() == wxID_YES) {
             dlg.navigateToTab(MainFrame::tpMonitor);
         }
+        if (receive)
+            receive({});
         return;
     }
 
@@ -8562,16 +8589,21 @@ void Sidebar::continue_sync_filament_dialog(bool got_machine_info, const std::st
             if (dlg.ShowModal() == wxID_YES) {
                 dlg.navigateToTab(MainFrame::tpMonitor);
             }
+            if (receive)
+                receive({});
             return;
         }
     }
 
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
-    if (!preset_bundle)
+    if (!preset_bundle) {
+        if (receive)
+            receive({});
         return;
+    }
 
     std::vector<FilamentData> machineFilamentList;
-    build_machine_filament_list(preset_bundle, machineFilamentList);
+    build_machine_filament_list(reported_slots ? *reported_slots : preset_bundle->m_connect_machine_info_list, machineFilamentList);
     auto nonEmptyFilaments = [](const std::vector<FilamentData>& filamentDatas) {
         for (const auto& filament : filamentDatas) {
             if (!is_none_filament(filament))
@@ -8586,6 +8618,31 @@ void Sidebar::continue_sync_filament_dialog(bool got_machine_info, const std::st
         dlg.SetOKLabel(_L("Got it"));
         dlg.CentreOnScreen();
         dlg.ShowModal();
+        if (receive)
+            receive({});
+        return;
+    }
+
+    if (receive) {
+        std::vector<DecomposeSlot> slots;
+        for (const auto& filament : machineFilamentList) {
+            if (is_none_filament(filament))
+                continue;
+            auto* preset = resolve_filament_preset(preset_bundle, filament.m_name, filament.m_type);
+            const wxColour color = getMainColor(filament.m_color);
+            if (!preset || !color.IsOk()) {
+                show_error(this, _L("A printer filament has no matching compatible preset or valid color. Set it in the printer and try again."));
+                receive({});
+                return;
+            }
+            slots.push_back({preset->name, into_u8(color.GetAsString(wxC2S_HTML_SYNTAX)), filament.m_type});
+        }
+        if (slots.size() > 4) {
+            show_error(this, _L("Filament decomposition supports up to four printer filaments."));
+            receive({});
+            return;
+        }
+        receive(std::move(slots));
         return;
     }
 
@@ -9426,7 +9483,7 @@ struct Plater::priv
     bool m_slice_all_only_has_gcode{ false };
 
     bool m_need_update{false};
-    int  m_batch_physical_deletion{0}; // >0: skip per-deletion painting remap in on_filaments_delete
+    int  m_batch_physical_deletion{0}; // >0: use a single composite remap after deleting the batch
     //BBS: add popup object table logic
     //ObjectTableDialog* m_popup_table{ nullptr };
 
@@ -22218,44 +22275,47 @@ void Plater::on_filaments_delete(size_t num_filaments, size_t filament_id, int r
     // update UI
     sidebar().on_filaments_delete(filament_id);
 
-    // An explicit remap also covers mixed-row deletion/cascade cases that cannot
-    // be expressed by the naive decrement path below.
-    if (should_remap_states) {
-        remap_dynamic_config_feature_filament_ids(*p->config, id_remap, num_filaments);
-    } else {
-        for (const std::string &key : mixed_filament_feature_keys()) {
-            if (!p->config->has(key))
-                continue;
+    // Batch cleanup applies its composite table to painting and config together.
+    if (p->m_batch_physical_deletion == 0) {
+        // An explicit remap also covers mixed-row deletion/cascade cases that cannot
+        // be expressed by the naive decrement path below.
+        if (should_remap_states) {
+            remap_dynamic_config_feature_filament_ids(*p->config, id_remap, num_filaments, /*keep_defaults=*/true);
+        } else {
+            for (const std::string &key : mixed_filament_feature_keys()) {
+                if (!p->config->has(key))
+                    continue;
 
-            if (p->config->opt_int(key) == static_cast<int>(filament_id + 1)) {
-                p->config->erase(key);
-            } else {
-                const int old_id = p->config->opt_int(key);
-                const int new_id = old_id > static_cast<int>(filament_id) ? old_id - 1 : old_id;
-                p->config->set(key, new_id);
+                if (p->config->opt_int(key) == static_cast<int>(filament_id + 1)) {
+                    p->config->set(key, FullPrintConfig::defaults().option(key)->getInt());
+                } else {
+                    const int old_id = p->config->opt_int(key);
+                    const int new_id = old_id > static_cast<int>(filament_id) ? old_id - 1 : old_id;
+                    p->config->set(key, new_id);
+                }
             }
         }
-    }
 
-    // update object/volume/support(object and volume) filament id
-    if (should_remap_states) {
-        for (ModelObject* mo : wxGetApp().model().objects) {
-            remap_model_config_filament_ids(mo->config, id_remap, num_filaments);
-            for (ModelVolume* mv : mo->volumes)
-                remap_model_config_filament_ids(mv->config, id_remap, num_filaments);
-            for (auto &layer_range : mo->layer_config_ranges)
-                remap_model_config_filament_ids(layer_range.second, id_remap, num_filaments);
-        }
-        // Batch physical deletion defers list and scene refresh until its final
-        // composite rebuild; other deletion paths refresh immediately.
-        if (p->m_batch_physical_deletion == 0) {
+        // update object/volume/support(object and volume) filament id
+        if (should_remap_states) {
+            for (ModelObject* mo : wxGetApp().model().objects) {
+                remap_model_config_filament_ids(mo->config, id_remap, num_filaments);
+                for (ModelVolume* mv : mo->volumes)
+                    remap_model_config_filament_ids(mv->config, id_remap, num_filaments);
+                for (auto &layer_range : mo->layer_config_ranges)
+                    remap_model_config_filament_ids(layer_range.second, id_remap, num_filaments);
+            }
             sidebar().obj_list()->update_objects_list_filament_column(
                 std::max<size_t>(sidebar().combos_filament().size(), 1));
             sidebar().obj_list()->refresh_layer_range_filament_items();
+        } else {
+            sidebar().obj_list()->update_objects_list_filament_column_when_delete_filament(filament_id, num_filaments, replace_filament_id);
         }
-    } else {
-        sidebar().obj_list()->update_objects_list_filament_column_when_delete_filament(filament_id, num_filaments, replace_filament_id);
     }
+
+    // Batch cleanup also remaps layer-slider tool changes in one pass.
+    if (p->m_batch_physical_deletion != 0)
+        return;
 
     // update customize gcode
     for (auto item = p->model.plates_custom_gcodes.begin(); item != p->model.plates_custom_gcodes.end(); ++item) {
@@ -22277,6 +22337,45 @@ void Plater::on_filaments_delete(size_t num_filaments, size_t filament_id, int r
 
 
 // BBS.
+void Plater::remap_filament_references(const std::vector<unsigned int>& id_remap, size_t total_filaments,
+                                     bool remap_object_extruder)
+{
+    if (id_remap.empty())
+        return;
+
+    remap_dynamic_config_feature_filament_ids(*p->config, id_remap, total_filaments, /*keep_defaults=*/true);
+    if (auto* bundle = wxGetApp().preset_bundle) {
+        remap_dynamic_config_feature_filament_ids(bundle->project_config, id_remap, total_filaments);
+        remap_dynamic_config_feature_filament_ids(bundle->prints.get_edited_preset().config, id_remap, total_filaments,
+                                                  /*keep_defaults=*/true);
+    }
+    const auto remap_model = [&](ModelConfig& config) {
+        if (remap_object_extruder)
+            remap_model_config_filament_ids(config, id_remap, total_filaments);
+        else
+            remap_filament_feature_config_ids(config, id_remap, total_filaments);
+    };
+    for (ModelObject* object : p->model.objects) {
+        remap_model(object->config);
+        for (ModelVolume* volume : object->volumes)
+            remap_model(volume->config);
+        for (auto& range : object->layer_config_ranges)
+            remap_model(range.second);
+    }
+    for (int i = 0; i < get_partplate_list().get_plate_count(); ++i)
+        remap_dynamic_config_feature_filament_ids(*get_partplate_list().get_plate(i)->config(), id_remap, total_filaments);
+    for (auto& entry : p->model.plates_custom_gcodes) {
+        auto& codes = entry.second.gcodes;
+        for (auto& code : codes) {
+            if (code.type == CustomGCode::ToolChange)
+                code.extruder = static_cast<int>(remap_filament_config_id(code.extruder, id_remap, total_filaments));
+        }
+        codes.erase(std::remove_if(codes.begin(), codes.end(), [](const CustomGCode::Item& code) {
+            return code.type == CustomGCode::ToolChange && code.extruder == 0;
+        }), codes.end());
+    }
+}
+
 void Plater::on_filaments_change(size_t num_filaments, bool mixed_edit)
 {
     // only update elements in plater
@@ -22351,20 +22450,8 @@ void Plater::on_filaments_change(size_t num_filaments, bool mixed_edit)
 
     // Manage publishes a complete recipe edit. Remap all config references as
     // well as painted facets, and keep the saved recipe order during UI refresh.
-    if (mixed_edit && have_explicit_remap) {
-        remap_dynamic_config_feature_filament_ids(*p->config, id_remap, total_filaments);
-        remap_dynamic_config_feature_filament_ids(preset_bundle->project_config, id_remap, total_filaments);
-        remap_dynamic_config_feature_filament_ids(preset_bundle->prints.get_edited_preset().config, id_remap, total_filaments);
-        for (ModelObject* object : wxGetApp().model().objects) {
-            remap_model_config_filament_ids(object->config, id_remap, total_filaments);
-            for (ModelVolume* volume : object->volumes)
-                remap_model_config_filament_ids(volume->config, id_remap, total_filaments);
-            for (auto& range : object->layer_config_ranges)
-                remap_model_config_filament_ids(range.second, id_remap, total_filaments);
-        }
-        for (int i = 0; i < get_partplate_list().get_plate_count(); ++i)
-            remap_dynamic_config_feature_filament_ids(*get_partplate_list().get_plate(i)->config(), id_remap, total_filaments);
-    }
+    if (mixed_edit && have_explicit_remap)
+        remap_filament_references(id_remap, total_filaments);
 
     size_t changed_entries = 0;
     std::string changed_map_preview = "[";

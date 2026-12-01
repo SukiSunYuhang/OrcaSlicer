@@ -3,6 +3,7 @@
 #include "GUI_Utils.hpp"
 #include "ThumbnailView.hpp" // ThumbnailView enum (lightweight; avoids pulling in GLCanvas3D.hpp)
 #include "MixedColorMatchHelpers.hpp"
+#include "MixedFilamentHubPage.hpp"
 #include "libslic3r/FilamentColorLibrary.hpp" // FullSpectrumPaletteEntry (m_recommended_palette)
 #include "libslic3r/MixedFilament.hpp"
 
@@ -13,28 +14,49 @@
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Button;
 class ComboBox;
+class FilamentDropDown;
 class Label;
 class ScalableButton;
 class StaticBox;
+class wxHyperlinkCtrlBase;
 
 namespace Slic3r { namespace GUI {
 
 class MixedFilamentBatchDialog : public DPIDialog
 {
 public:
-    MixedFilamentBatchDialog(wxWindow* parent);
+    explicit MixedFilamentBatchDialog(wxWindow* parent, bool hub = false);
     ~MixedFilamentBatchDialog() override;
 
     const BatchMatchResult& GetResult() const { return m_result; }
     void                    on_dpi_changed(const wxRect& suggested_rect) override;
+    void                    EnableHubNavigation(std::function<void(MixHubPage)> navigate, bool full_spectrum_available = true);
+    void                    SetHubPage(MixHubPage page);
+    void                    InvalidateHubResult();
+    void                    RememberAppliedDecomposeSlots();
+    MixHubPage              GetHubPage() const { return m_hub_page; }
+    void SetHubFilamentSync(std::function<void(std::function<void(std::vector<DecomposeSlot>)>)> request);
 
 private:
+    struct DecomposeSelection
+    {
+        DecomposeSlot slot;
+        std::optional<DecomposeSlot> project_source;
+
+        bool operator==(const DecomposeSelection& other) const
+        {
+            return slot == other.slot && project_source == other.project_source;
+        }
+    };
+
     // ---- UI construction (build_ui is a thin orchestrator; each helper stays <150 lines) ----
     void build_ui();
     // No build_header(): the native OS title bar (wxCAPTION in ctor) shows "Mixed Color Match".
@@ -46,6 +68,24 @@ private:
     void build_mapping_card(wxBoxSizer& parent);     // color mapping card shell (title + info icon + grid host)
     // No build_progress(): the progress bar lives inside the footer panel (see build_footer).
     void build_footer(); // Cancel + Confirm + progress bar (pinned to bottom)
+
+    void build_decompose_card(wxBoxSizer& parent);
+    void arrange_hub_cards();
+    void size_hub_preview_column();
+    void move_hub_progress(wxSizer& parent);
+    void fit_hub_to_display();
+    void refresh_decompose_slots();
+    void replace_decompose_slots(std::vector<DecomposeSelection> slots);
+    std::vector<DecomposeSlot> decompose_palette() const;
+    static std::vector<DecomposeSelection>& remembered_decompose_slots();
+    void pick_decompose_slot(size_t index, bool use_tree = false);
+    void select_decompose_slot(size_t index, DecomposeSelection selection);
+    void choose_decompose_color(size_t index);
+    void restore_decompose_slots();
+    void update_hub_controls();
+    void invalidate_hub_result(bool inputs_changed = false);
+    void select_hub_palette(MixHubPage page);
+    void close_or_discard_match();
 
     void on_method_changed(wxCommandEvent&);
     void update_method_combo_tooltip(); // refresh combo tooltip to describe the active mode
@@ -66,14 +106,16 @@ private:
     void set_recommended_combo_icon(int row);
 
     // Preview lifecycle
-    void build_preview_panels();                         // create wxStaticBitmaps once + render initial thumbnails
+    void build_preview_panels();                         // rebuild thumbnail caches at the current panel sizes
     void refresh_previews();                             // swap cached bitmaps for current tray; lazy-renders match thumb
     void rebuild_match_thumb_cache();                    // build m_match_colors from config + mappings, render current plate
     void render_match_thumb_for_plate(int plate_idx);    // render one plate's match thumbnail on demand
     void render_original_thumb_for_plate(int plate_idx); // render original (no color swap) at m_view
+    std::vector<ColorRGBA> project_preview_colors() const;
 
     // View + plate nav
     void on_view_changed(wxCommandEvent&);
+    void select_view(int selection);
     void on_tray_nav(int delta);   // -1 prev, +1 next
     void update_view();            // re-render both previews for the current plate at m_view
     void update_nav_arrow_state(); // disable prev at first plate, next at last
@@ -132,6 +174,45 @@ private:
 
     MatchingMethod                     m_matching_method = RECOMMENDED;
     BatchMatchResult                   m_result;
+    BatchMatchResult                   m_decompose_result;
+    MixHubPage                         m_hub_page = MixHubPage::Cmyw;
+    std::function<void(MixHubPage)>     m_navigate_hub;
+    std::function<void(std::function<void(std::vector<DecomposeSlot>)>)> m_request_filament_sync;
+    std::vector<DecomposeSelection>    m_decompose_slots;
+    std::vector<std::pair<size_t, DecomposeSlot>> m_project_slots;
+    std::vector<DecomposeSlot>         m_synced_decompose_slots;
+    bool                               m_decompose_changed = false;
+    bool                               m_sync_pending = false;
+    bool                               m_full_spectrum_available = true;
+    bool                               m_use_hub_caption = false;
+    wxPanel*                           m_hub_navigation = nullptr;
+    MixHubTopTabs                      m_hub_top_tabs;
+    wxPanel*                           m_hub_specified_pages = nullptr;
+    wxPanel*                           m_hub_spectrum_pages = nullptr;
+    std::vector<std::pair<MixHubPage, Button*>> m_hub_tabs;
+    StaticBox*                         m_decompose_card = nullptr;
+    std::array<wxWindow*, 4>           m_decompose_rows{};
+    std::array<ScalableButton*, 4>     m_decompose_colors{};
+    std::array<Button*, 4>             m_decompose_pickers{};
+    std::array<ScalableButton*, 4>     m_decompose_removers{};
+    std::array<FilamentDropDown*, 4>    m_decompose_popups{};
+    std::vector<DecomposeSelection>    m_decompose_popup_choices;
+    std::array<wxStaticBitmap*, kFullSpectrumSlotCount> m_hub_palette_swatches{};
+    std::array<wxStaticText*, kFullSpectrumSlotCount> m_hub_palette_labels{};
+    wxStaticText*                      m_decompose_hint = nullptr;
+    wxStaticText*                      m_hub_mapping_hint = nullptr;
+    Label*                             m_hub_result_warning = nullptr;
+    wxStaticText*                      m_mapping_title = nullptr;
+    wxPanel*                           m_decompose_help_panel = nullptr;
+    wxPanel*                           m_spectrum_help_panel = nullptr;
+    Label*                             m_decompose_help_description = nullptr;
+    Label*                             m_spectrum_help_description = nullptr;
+    wxHyperlinkCtrlBase*               m_spectrum_help_link = nullptr;
+    wxStaticText*                      m_recommended_title = nullptr;
+    wxStaticText*                      m_hub_spectrum_setup_hint = nullptr;
+    ScalableButton*                    m_decompose_sync = nullptr;
+    ScalableButton*                    m_decompose_add = nullptr;
+    ScalableButton*                    m_decompose_remove_last = nullptr;
     // Snapshot of the user-facing input that produced m_result. On a failed/cancelled
     // re-match we restore the prior preview ONLY when this still matches the current
     // input — otherwise we'd show a preview built for a different mode or filament
@@ -170,6 +251,7 @@ private:
 
     // Top row
     wxPanel* m_mode_row_panel = nullptr; // white-bg host for the mode/match-mode row
+    wxStaticText* m_method_label = nullptr;
     ComboBox* m_method_combo = nullptr;  // Match Mode combo: Auto (recommended) / Manual
     Button* m_btn_start_match  = nullptr;
     Button* m_btn_cancel_match = nullptr;
@@ -182,7 +264,11 @@ private:
     // held as wxPanel* (the rounded thumbnail + badge are painted in-handler, no children).
     StaticBox* m_preview_card        = nullptr;
     wxPanel*   m_preview_orig_panel  = nullptr;
+    ScalableButton* m_hub_view_button = nullptr;
     wxPanel*   m_preview_match_panel = nullptr;
+    wxBoxSizer* m_preview_images     = nullptr;
+    wxBoxSizer* m_preview_controls   = nullptr;
+    wxPanel*    m_preview_divider    = nullptr;
     ComboBox*  m_view_combo          = nullptr; // Isometric / Top
 
     // Thumbnail cache: one wxBitmap per plate, bucketed by viewpoint.
@@ -248,7 +334,7 @@ private:
 
     // Filament config cards (manual + recommended; only one visible per mode, both styled alike)
     wxWindow* m_manual_card             = nullptr;
-    wxWindow* m_recommended_card        = nullptr;
+    StaticBox* m_recommended_card        = nullptr;
     ComboBox* m_filament_combo[4]       = {nullptr}; // manual mode: physical filament selector
     // Recommended mode (phase 2): config-driven palette. m_recommended_palette is the
     // Full Spectrum palette built in the ctor (BuildFullSpectrumPalette — every family,

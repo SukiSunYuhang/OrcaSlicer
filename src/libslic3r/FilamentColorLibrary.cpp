@@ -394,9 +394,11 @@ std::vector<FullSpectrumPaletteEntry> BuildFullSpectrumPalette(const std::vector
     return palette;
 }
 
-std::vector<int> DefaultFullSpectrumSelections(const std::vector<FullSpectrumPaletteEntry>& palette, const std::string& default_family)
+std::vector<int> DefaultFullSpectrumSelections(const std::vector<FullSpectrumPaletteEntry>& palette,
+                                               const std::string& default_family,
+                                               const char* fourth_color)
 {
-    static const char* slot_color_families[kFullSpectrumSlotCount] = {"cyan", "magenta", "yellow", "white"};
+    const char* slot_color_families[kFullSpectrumSlotCount] = {"cyan", "magenta", "yellow", fourth_color};
 
     // Family identity is compared in the GetFilamentMatchName space, normalized on BOTH
     // sides (same convention as FindFilamentByName): callers may pass the raw library
@@ -411,7 +413,7 @@ std::vector<int> DefaultFullSpectrumSelections(const std::vector<FullSpectrumPal
     std::vector<int> selection(std::min<size_t>(static_cast<size_t>(kFullSpectrumSlotCount), palette.size()), -1);
     std::vector<bool> used(palette.size(), false);
 
-    // Pass 1: named slots (cyan / magenta / yellow / white). Scanning in palette
+    // Pass 1: named slots (cyan / magenta / yellow / white or gray). Scanning in palette
     // (alphabetical) order: the first in-family hit wins immediately; an out-of-family
     // hit is only remembered while scanning continues for an in-family one.
     for (size_t slot = 0; slot < selection.size(); ++slot)

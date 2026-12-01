@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GUI_Utils.hpp"
+#include "MixedFilamentHubPage.hpp"
 #include "libslic3r/MixedFilament.hpp"
 
 #include <wx/wx.h>
@@ -9,6 +10,8 @@
 #include <wx/wrapsizer.h>
 #include <wx/clrpicker.h>
 
+#include <functional>
+#include <optional>
 #include <set>
 #include <vector>
 #include <string>
@@ -48,14 +51,26 @@ public:
                       const Slic3r::MixedFilament& existing);
 
     const Slic3r::MixedFilament& GetResult() const { return m_result; }
+    void EnableHubNavigation(std::function<void(MixHubPage)> navigate, bool full_spectrum_available = true);
+    void SetHubPage(MixHubPage page);
+    MixHubPage GetHubPage() const;
     void on_dpi_changed(const wxRect& suggested_rect) override;
 
 private:
     void build_ui();
+    void layout_content();
+    void fit_to_display(const wxSize& preferred = wxDefaultSize);
     void rebuild_filament_rows();
     void                on_filament_selection_changed(size_t slot, int filament_index);
     wxString            filament_label(int filament_index) const;
     void on_mode_changed(int mode_index);
+    void select_mode(int mode_index);
+    void update_mode_buttons();
+    MixedFilament seed_row_mode(int mode_index) const;
+    std::vector<unsigned int> original_filaments(size_t limit) const;
+    void set_match_target(const wxColour& color);
+    void mark_match_adjusted();
+    void refresh_match_reset();
     void update_preview();
     MixedFilament       gradient_editor_entry() const;
     MixedGradientStops* m_gradient_stops{nullptr};
@@ -82,14 +97,19 @@ private:
     // Segmented mode buttons
     class StaticBox*        m_mode_btn_container    = nullptr;
     std::vector<Button*>    m_mode_buttons;
-    int                     m_mode_btn_selected     = MODE_RATIO;
+    Button*                 m_decompose_button      = nullptr;
+    MixHubTopTabs           m_hub_top_tabs;
+    std::optional<MixedFilament> m_edit_seed;
+    int                         m_edit_source_mode  = -1;
+    std::optional<MixedFilament> m_ratio_draft;
+    std::optional<MixedFilament> m_gradient_draft;
     ScalableButton*         m_btn_add_filament    = nullptr;
     ScalableButton*         m_btn_remove_filament = nullptr;
     wxStaticText*           m_filament_card_title  = nullptr;
     wxPanel*                m_filament_rows_panel = nullptr;
     wxBoxSizer*             m_filament_rows_sizer = nullptr;
     wxPanel*                m_preview_panel       = nullptr;
-    wxPanel*                m_preview_blend_panel = nullptr;
+    wxPanel*                m_ratio_preview_surface = nullptr;
     MixedGradientSelector*  m_gradient_selector   = nullptr;
     wxPanel*                m_legend_panel         = nullptr;
     wxBoxSizer*             m_legend_sizer         = nullptr;
@@ -97,10 +117,7 @@ private:
     wxPanel*                m_tri_picker          = nullptr;
     wxSizerItem*            m_ratio_gradient_spacer = nullptr;
     wxSizerItem*            m_ratio_tri_spacer      = nullptr;
-    wxPanel*                m_strip_panel         = nullptr;
-    wxPanel*                m_cycle_strip_panel   = nullptr;
     MixedSwatchGrid*        m_swatch_grid_panel   = nullptr;
-    wxStaticText*                           m_swatch_title          = nullptr;
     std::vector<int>         m_swatch_min_weights;
     wxPanel*                m_error_panel           = nullptr;
     Label*                   m_error_text            = nullptr;
@@ -123,13 +140,25 @@ private:
     class StaticBox*        m_gradient_effect_card   = nullptr;
     wxBoxSizer*             m_gradient_effect_card_sizer = nullptr;
     wxScrolledWindow*       m_scrolled_content      = nullptr;
-    wxPanel*                m_cycle_blend_panel     = nullptr;
+    wxBoxSizer*             m_pane_columns           = nullptr;
+    wxPanel*                m_editor_pane            = nullptr;
+    wxBoxSizer*             m_content_columns        = nullptr;
+    wxPanel*                m_preview_column         = nullptr;
+    wxPanel*                m_form_column            = nullptr;
+    wxPanel*                m_ratio_preview          = nullptr;
+    wxPanel*                m_cycle_preview          = nullptr;
+    wxPanel*                m_gradient_preview       = nullptr;
+    wxPanel*                m_match_target_preview   = nullptr;
+    wxPanel*                m_match_result_preview   = nullptr;
+    wxPanel*                m_match_divider          = nullptr;
+    bool                    m_cycle_layer_preview    = false;
+    bool                    m_gradient_layer_preview = false;
+    wxPanel*                m_cycle_preview_surface = nullptr;
     wxPanel*                m_cycle_legend_panel    = nullptr;
     wxSizer*                m_cycle_legend_sizer    = nullptr;
     std::vector<wxStaticText*> m_cycle_legend_labels;
 
     // Match mode
-    wxBoxSizer*             m_match_panel_sizer   = nullptr;
     MixedColorMatchPanel*   m_match_panel         = nullptr;
 
     // Match mode's own Mix Ratio card (separate from ratio card)
@@ -142,7 +171,6 @@ private:
     wxPanel*                m_match_legend_panel     = nullptr;
     wxBoxSizer*             m_match_legend_sizer     = nullptr;
     std::vector<wxStaticText*> m_match_legend_labels;
-    wxPanel*                m_match_strip_panel      = nullptr;
     wxPanel*                m_match_blend_panel      = nullptr;
 
     // Card 1 (Match mode: filament badges + target color)
@@ -152,8 +180,12 @@ private:
     wxPanel*                m_match_target_picker   = nullptr;
     wxTextCtrl*             m_match_hex_input       = nullptr;
     wxPanel*                m_match_hex_wrapper     = nullptr;
+    Label*                  m_match_hex_error_text  = nullptr;
     bool                    m_match_hex_error       = false;
-    wxPanel*                m_match_target_swatch   = nullptr;
+    Button*                 m_match_reset           = nullptr;
+    bool                    m_match_target_changed  = false;
+    bool                    m_match_search_valid    = true;
+    bool                    m_match_result_adjusted = false;
 
     // Range slider row (inside ratio card, match-mode only)
     wxPanel*                m_match_range_row       = nullptr;
@@ -168,7 +200,7 @@ private:
     ScalableButton*         m_btn_swap_gradient_dir = nullptr;
     int                     m_gradient_direction   = 0;
 
-    double m_tri_wx{1.0/3.0}, m_tri_wy{1.0/3.0}, m_tri_wz{1.0/3.0};
+    double m_tri_wx{0.33}, m_tri_wy{0.33}, m_tri_wz{0.34};
     bool   m_tri_dragging{false};
     MixedTriGradientCache m_tri_cache;
     MixedTriGradientCache m_match_tri_cache;
@@ -181,14 +213,14 @@ private:
 
     void build_tri_picker(wxWindow* parent = nullptr);
     void build_match_tri_picker(wxWindow* parent);
-    void set_combo_combined_icon(class ComboBox* cb, int filament_idx);
+    void update_filament_combo_badge(class ComboBox* cb, int filament_idx);
     void rebuild_legend();
     void update_legend_text();
     void rebuild_match_legend();
     void clamp_match_ratio_to_minimum();
     void update_match_legend_labels();
     void rebuild_cycle_legend();
-    void validate_cycle_pattern();
+    void validate_cycle_pattern(bool finalize = true);
     void update_ratio_or_tri_visibility();
     // Combo box helpers
     void populate_combo(ComboBox* cb, const std::set<int>& exclude_ids, int select_id,

@@ -172,9 +172,11 @@ MixedFilamentDefinition mixed_filament_definition_from_legacy_row(const MixedFil
     definition.behavior.gradient.component_a_end         = row.gradient_end;
     definition.behavior.gradient.stop_positions          = row.gradient_stop_positions;
     definition.behavior.gradient.solid_widths            = row.gradient_solid_widths;
-    if (row.gradient_enabled)
+    if (row.gradient_enabled) {
+        definition.behavior.gradient.min_stop_gap = row.gradient_min_stop_gap;
         definition.behavior.gradient.color_order = MixedFilamentManager::decode_gradient_component_ids(row.gradient_component_ids,
                                                                                                        num_physical);
+    }
     definition.behavior.surface_bias.component_a_offset_mm = row.component_a_surface_offset;
     definition.behavior.surface_bias.component_b_offset_mm = row.component_b_surface_offset;
 
@@ -206,6 +208,8 @@ void apply_mixed_filament_definition_to_legacy_row(const MixedFilamentDefinition
     row.gradient_solid_widths   = definition.behavior.gradient.solid_widths;
     if (std::abs(row.gradient_start - row.gradient_end) < MixedFilamentLegacyRow::k_min_gradient_difference)
         row.gradient_enabled = false;
+    row.gradient_min_stop_gap      = row.gradient_enabled ? definition.behavior.gradient.min_stop_gap :
+                                                            MixedFilamentLegacyRow::k_default_gradient_min_stop_gap;
     row.ui_mode                    = definition.presentation.ui_mode;
     row.component_a_surface_offset = definition.behavior.surface_bias.component_a_offset_mm;
     row.component_b_surface_offset = definition.behavior.surface_bias.component_b_offset_mm;
