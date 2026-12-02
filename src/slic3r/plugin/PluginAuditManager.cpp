@@ -7,7 +7,6 @@
 #define SLIC3R_APP_KEY "Snapmaker_Orca"
 #endif
 
-#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/filesystem/file_status.hpp>
@@ -17,10 +16,12 @@
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
-#include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <future>
 #include <mutex>
 #include <memory>
@@ -179,9 +180,12 @@ static bool is_network_category(AuditEventCategory category)
 // Network permission identity
 // ---------------------------------------------------------------------------
 
+// Lowercases A-Z only. A locale-aware lowercase can break the UTF-8 of non-Latin names.
 static std::string ascii_lower(std::string value)
 {
-    boost::algorithm::to_lower(value);
+    for (char& c : value)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
     return value;
 }
 
@@ -633,8 +637,7 @@ void PluginAuditManager::add_denied_path_keyword(const std::string& keyword)
     if (keyword.empty())
         return;
 
-    std::string lower = keyword;
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+    const std::string lower = ascii_lower(keyword);
 
     std::lock_guard<std::mutex> lock(m_mutex);
     m_denied_path_keywords.push_back(lower);
@@ -691,10 +694,9 @@ bool PluginAuditManager::is_denied_path_keyword(const boost::filesystem::path& c
         return false;
 
     for (const auto& component : scope) {
-        std::string name = component.string();
+        const std::string name = ascii_lower(component.string());
         if (name.empty())
             continue;
-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
         for (const auto& keyword : m_denied_path_keywords) {
             if (name == keyword || (keyword == "conf" && has_denied_config_extension(name)))
                 return true;
@@ -1645,11 +1647,30 @@ bool PluginAuditManager::request_permissions(const std::string& plugin_key, cons
     } else if (wxIsMainThread()) {
         granted = PluginAuditDetail::prompt_for_permission_message(build_message(descriptor.name, missing_buckets));
     } else {
-        auto result = std::make_shared<std::promise<bool>>();
-        auto future = result->get_future();
-        GUI::wxGetApp().CallAfter([result, plugin_name = descriptor.name, missing_buckets, build_message]() {
-            result->set_value(PluginAuditDetail::prompt_for_permission_message(build_message(plugin_name, missing_buckets)));
+        struct Call
+        {
+            enum : int { Pending, Claimed, Abandoned };
+            std::promise<bool> prom;
+            std::atomic<int>   state;
+            Call() : state(Pending) {}
+        };
+        auto               call   = std::make_shared<Call>();
+        std::future<bool>  future = call->prom.get_future();
+        GUI::wxGetApp().CallAfter([call, plugin_name = descriptor.name, missing_buckets, build_message]() {
+            int expected = Call::Pending;
+            if (!call->state.compare_exchange_strong(expected, Call::Claimed))
+                return;
+            try {
+                call->prom.set_value(PluginAuditDetail::prompt_for_permission_message(build_message(plugin_name, missing_buckets)));
+            } catch (...) {
+                call->prom.set_value(false);
+            }
         });
+        while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+            int expected = Call::Pending;
+            if ((wxTheApp == nullptr || GUI::wxGetApp().is_closing()) && call->state.compare_exchange_strong(expected, Call::Abandoned))
+                return false;
+        }
         granted = future.get();
     }
 
@@ -1806,7 +1827,18 @@ int PluginAuditManager::audit_hook(const char* event, PyObject* args, void* user
     // finalizer they run re-enters a hook whose held frames are already consistent.
     std::vector<PyObject*> returned_frames;
     PluginAuditDetail::take_returned_frames(m_root_frames, returned_frames);
-    const int result = PluginAuditDetail::audit_plugin_event(*mgr, event_name, event_type, args);
+    int result = -1;
+    // A C++ exception must not unwind through the interpreter that raised the event, so a check
+    // that throws denies the event, like an unanswered prompt.
+    try {
+        result = PluginAuditDetail::audit_plugin_event(*mgr, event_name, event_type, args);
+    } catch (const std::exception& error) {
+        BOOST_LOG_TRIVIAL(error) << "[AUDIT] event=" << event_name << " denied, its check failed: " << error.what();
+        result = PluginAuditDetail::report_denied(*mgr, event_name, {false, "audit check failed"});
+    } catch (...) {
+        BOOST_LOG_TRIVIAL(error) << "[AUDIT] event=" << event_name << " denied, its check failed";
+        result = PluginAuditDetail::report_denied(*mgr, event_name, {false, "audit check failed"});
+    }
     mgr->release_frames(returned_frames);
     return result;
 }

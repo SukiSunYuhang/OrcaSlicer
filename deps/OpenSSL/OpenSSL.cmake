@@ -48,6 +48,13 @@ else()
     endif ()
 endif()
 
+# Upstream OrcaSlicer PR #16638: macOS OpenSSL must use /etc/ssl as openssldir so
+# bundled Python and SSL contexts find the system CA certificates.
+set(_openssl_dir ${DESTDIR})
+if(APPLE)
+    set(_openssl_dir /etc/ssl)
+endif()
+
 ExternalProject_Add(dep_OpenSSL
     #EXCLUDE_FROM_ALL ON
     URL "https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz"
@@ -56,7 +63,7 @@ ExternalProject_Add(dep_OpenSSL
     # URL_HASH SHA256=8c776993154652d0bb393f506d850b811517c8bd8d24b1008aef57fbe55d3f31
     DOWNLOAD_DIR ${DEP_DOWNLOAD_DIR}/OpenSSL
 	CONFIGURE_COMMAND ${_conf_cmd} ${_cross_arch}
-        "--openssldir=${DESTDIR}"
+        "--openssldir=${_openssl_dir}"
         "--prefix=${DESTDIR}"
         ${_cross_comp_prefix_line}
         no-shared

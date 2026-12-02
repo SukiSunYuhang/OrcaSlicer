@@ -345,11 +345,13 @@ void log_and_restore_python_stdio()
 
 bool valid_python_home(const boost::filesystem::path& candidate)
 {
+    boost::system::error_code ec;
 #ifdef _WIN32
-    return boost::filesystem::exists(candidate / "Lib" / "encodings") &&
-           (boost::filesystem::exists(candidate / PYTHON_DLL) || boost::filesystem::exists(candidate / PYTHON_DEBUG_DLL));
+    return boost::filesystem::exists(candidate / "Lib" / "encodings", ec) && !ec &&
+           ((boost::filesystem::exists(candidate / PYTHON_DLL, ec) && !ec) ||
+            (boost::filesystem::exists(candidate / PYTHON_DEBUG_DLL, ec) && !ec));
 #else
-    return boost::filesystem::exists(candidate / "lib" / PYTHON_STDLIB_DIR / "encodings");
+    return boost::filesystem::exists(candidate / "lib" / PYTHON_STDLIB_DIR / "encodings", ec) && !ec;
 #endif
 }
 
@@ -425,7 +427,8 @@ boost::filesystem::path find_python_executable(const boost::filesystem::path& py
 #endif
 
     for (const fs::path& candidate : candidates) {
-        if (fs::exists(candidate) && fs::is_regular_file(candidate))
+        boost::system::error_code ec;
+        if (fs::exists(candidate, ec) && !ec && fs::is_regular_file(candidate, ec) && !ec)
             return candidate;
     }
 
@@ -577,8 +580,12 @@ bool PythonInterpreter::initialize()
         config.use_environment    = 0;
         config.user_site_directory = 0;
 
-        BOOST_LOG_TRIVIAL(debug) << "Calling PyConfig_SetBytesString with home=" << python_home;
+        BOOST_LOG_TRIVIAL(debug) << "Setting PyConfig home=" << python_home;
+#ifdef _WIN32
+        PyStatus status = PyConfig_SetString(&config, &config.home, boost::nowide::widen(python_home).c_str());
+#else
         PyStatus status = PyConfig_SetBytesString(&config, &config.home, python_home.c_str());
+#endif
         if (PyStatus_Exception(status)) {
             m_last_error = status.err_msg ? status.err_msg : "Failed to set Python home";
             BOOST_LOG_TRIVIAL(error) << "Failed to set Python home to: " << python_home << ": " << m_last_error;

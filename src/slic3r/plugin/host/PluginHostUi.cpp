@@ -551,6 +551,9 @@ void forget_window(int id)
     g_window_owners.erase(id);
 }
 
+// wxTheApp is rechecked because it goes null while a worker may still be waiting on the UI thread.
+bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
+
 void run_on_ui(const std::function<void()>& fn)
 {
     if (wxTheApp == nullptr)
@@ -559,19 +562,38 @@ void run_on_ui(const std::function<void()>& fn)
         fn();
         return;
     }
+    if (app_closing())
+        throw std::runtime_error("Snapmaker Orca is closing");
 
-    std::promise<std::string> done;
-    wxTheApp->CallAfter([&fn, &done] {
+    struct Call
+    {
+        enum : int { Pending, Claimed, Abandoned };
+        std::promise<std::string> prom;
+        std::atomic<int>          state;
+        Call() : state(Pending) {}
+    };
+    auto                       call = std::make_shared<Call>();
+    std::future<std::string>   fut  = call->prom.get_future();
+
+    wxTheApp->CallAfter([call, &fn] {
+        int expected = Call::Pending;
+        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
+            return;
         try {
             fn();
-            done.set_value({});
+            call->prom.set_value({});
         } catch (const std::exception& ex) {
-            done.set_value(ex.what());
+            call->prom.set_value(ex.what());
         } catch (...) {
-            done.set_value("create_window failed");
+            call->prom.set_value("create_window failed");
         }
     });
-    const std::string error = done.get_future().get();
+    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        int expected = Call::Pending;
+        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
+            throw std::runtime_error("Snapmaker Orca is closing");
+    }
+    const std::string error = fut.get();
     if (!error.empty())
         throw std::runtime_error(error);
 }

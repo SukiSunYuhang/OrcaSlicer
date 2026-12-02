@@ -12,9 +12,12 @@
 #include <pybind11/gil.h>
 #include <pybind11/stl.h>
 
+#include <atomic>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <future>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -88,6 +91,8 @@ PresetCollection& collection_for(PresetBundle& bundle, Preset::Type type)
     }
 }
 
+bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
+
 void run_on_ui(const std::function<void()>& function)
 {
     if (wxTheApp == nullptr)
@@ -97,24 +102,38 @@ void run_on_ui(const std::function<void()>& function)
         function();
         return;
     }
-    if (GUI::wxGetApp().is_closing())
+    if (app_closing())
         throw std::runtime_error("The application is closing");
 
-    std::promise<std::exception_ptr> done;
-    wxTheApp->CallAfter([&function, &done] {
+    struct Call
+    {
+        enum : int { Pending, Claimed, Abandoned };
+        std::promise<std::exception_ptr> prom;
+        std::atomic<int>                 state;
+        Call() : state(Pending) {}
+    };
+    auto                            call = std::make_shared<Call>();
+    std::future<std::exception_ptr> fut  = call->prom.get_future();
+
+    py::gil_scoped_release release;
+    wxTheApp->CallAfter([call, &function] {
+        int expected = Call::Pending;
+        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
+            return;
         try {
             function();
-            done.set_value(nullptr);
+            call->prom.set_value(nullptr);
         } catch (...) {
-            done.set_value(std::current_exception());
+            call->prom.set_value(std::current_exception());
         }
     });
-
-    std::exception_ptr error;
-    {
-        py::gil_scoped_release release;
-        error = done.get_future().get();
+    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        int expected = Call::Pending;
+        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
+            throw std::runtime_error("The application is closing");
     }
+
+    std::exception_ptr error = fut.get();
     if (error)
         std::rethrow_exception(error);
 }

@@ -141,6 +141,7 @@ modules:
         test -f /app/include/openvdb/version.h
         test -f /app/lib/libopenvdb.a -o -f /app/lib64/libopenvdb.a
         rm -rf /run/build/orca_deps/external-packages
+      - install -Dm755 uv/uv /app/share/Snapmaker_Orca/tools/uv/uv
     
     cleanup:
       # Keep headers and static libs in /app for the Snapmaker_Orca module (SLIC3R_STATIC=ON).
@@ -265,6 +266,21 @@ modules:
         url: https://github.com/SoftFever/Orca-deps-libnoise/archive/refs/tags/1.0.zip
         dest: external-packages/libnoise
         sha256: 96ffd6cc47898dd8147aab53d7d1b1911b507d9dbaecd5613ca2649468afd8b6
+
+      # uv 0.11.21, pinned per arch (must match ORCA_UV_VERSION and ORCA_UV_SHA256_* in CMakeLists.txt).
+      - type: archive
+        url: https://github.com/astral-sh/uv/releases/download/0.11.21/uv-x86_64-unknown-linux-gnu.tar.gz
+        sha256: 8c88519b0ef0af9801fcdee419bbb12116bd9e6b18e162ae093c932d8b264050
+        only-arches:
+          - x86_64
+        dest: uv
+
+      - type: archive
+        url: https://github.com/astral-sh/uv/releases/download/0.11.21/uv-aarch64-unknown-linux-gnu.tar.gz
+        sha256: 88e800834007cc5efd4675f166eb2a51e7e3ad19876d85fa8805a6fb5c922397
+        only-arches:
+          - aarch64
+        dest: uv
 
   - name: Snapmaker_Orca 
     buildsystem: simple

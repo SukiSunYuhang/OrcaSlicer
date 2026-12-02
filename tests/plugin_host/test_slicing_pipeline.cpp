@@ -3,6 +3,7 @@
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/GCode/PostProcessor.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
 #include "slic3r/plugin/PluginHooks.hpp"
@@ -552,7 +553,7 @@ TEST_CASE("failed post-processing removes its copy and preserves the source", "[
     }
     std::string source      = original.string();
     std::string output_name = "post-failure.gcode";
-    CHECK_THROWS_AS(run_post_process_scripts(source, true, "File", output_name, probe.config()), SlicingError);
+    CHECK_THROWS_AS(run_post_process_scripts(source, true, "File", output_name, probe.config()), ExportError);
     CHECK(source == original.string());
     CHECK_FALSE(fs::exists(original.string() + ".pp"));
     std::ifstream     input(original.string());
@@ -953,4 +954,36 @@ TEST_CASE("native slicing, G-code generation and Preview expose one job identity
     CHECK(post_process.at("host") == "File");
     CHECK(post_process.at("job_id") == "");
     CHECK(post_process.at("plate_index") == -1);
+}
+
+TEST_CASE("An export the background thread invalidates is written again without re-slicing", "[SlicingPipeline]")
+{
+    auto& probe = runtime();
+    probe.reset(nlohmann::json::object());
+
+    // Declared before the print, whose destructor calls the cancel callback too.
+    bool  cancel_called = false;
+    Print print;
+    Model model;
+    Test::init_print({make_cube(8, 8, 4)}, print, model, probe.config());
+    print.set_cancel_callback([&cancel_called]() { cancel_called = true; });
+
+    const fs::path output = probe.trace.parent_path() / "invalidate-export.gcode";
+    GCodeProcessorResult result;
+    print.process();
+    print.export_gcode(output.string(), &result);
+    REQUIRE(print.finished());
+    std::ofstream(output.string(), std::ios::app) << "; half edited\n";
+
+    print.invalidate_gcode_export_from_worker();
+    CHECK_FALSE(print.finished());
+    CHECK_FALSE(cancel_called);
+    CHECK(print.objects().front()->is_step_done(posSlice));
+
+    print.process();
+    print.export_gcode(output.string(), &result);
+    CHECK(print.finished());
+    std::ifstream     in(output.string(), std::ios::binary);
+    const std::string gcode((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(gcode.find("; half edited") == std::string::npos);
 }

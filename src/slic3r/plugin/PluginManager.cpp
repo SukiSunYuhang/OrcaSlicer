@@ -799,7 +799,8 @@ void PluginManager::cancel_and_wait_for_capabilities(
     // plugin is gone. Non-Script synchronous calls keep the historical bounded grace. On the GUI
     // thread the event loop is pumped so a modal selection can settle instead of being starved by a
     // blocking wait.
-    const auto grace_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto grace_deadline    = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto shutdown_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     for (;;) {
         const bool all_released = std::all_of(capabilities.begin(), capabilities.end(), [](const auto& capability) {
             return !capability || capability->ref_count() == 0;
@@ -812,8 +813,13 @@ void PluginManager::cancel_and_wait_for_capabilities(
         if (all_released && !invocation_active)
             return;
 
-        if (!invocation_active && std::chrono::steady_clock::now() >= grace_deadline)
+        const auto now = std::chrono::steady_clock::now();
+        if (!invocation_active && now >= grace_deadline)
             break;
+        if (m_shutting_down.load(std::memory_order_acquire) && now >= shutdown_deadline) {
+            BOOST_LOG_TRIVIAL(warning) << "Plugin capability drain timed out during shutdown";
+            break;
+        }
 
         if (wxTheApp != nullptr && wxIsMainThread())
             wxYield();
@@ -2380,7 +2386,10 @@ void ScriptAsyncRuntime::shutdown()
     }
 
     std::unique_lock<std::mutex> lock(m_impl->mutex);
-    m_impl->cv.wait(lock, [this] { return m_impl->active.empty(); });
+    if (!m_impl->cv.wait_for(lock, std::chrono::seconds(3), [this] { return m_impl->active.empty(); })) {
+        BOOST_LOG_TRIVIAL(warning) << "ScriptAsyncRuntime shutdown timed out with " << m_impl->active.size()
+                                   << " active script worker(s) still running";
+    }
 }
 
 void ScriptAsyncRuntime::reset()

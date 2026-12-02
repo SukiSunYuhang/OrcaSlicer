@@ -27,6 +27,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <future>
@@ -159,6 +160,8 @@ std::string space_model_api_root()
     return {};
 }
 
+bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
+
 void run_on_ui(const std::function<void()>& function)
 {
     if (wxTheApp == nullptr)
@@ -167,18 +170,38 @@ void run_on_ui(const std::function<void()>& function)
         function();
         return;
     }
-    std::promise<std::string> done;
-    wxTheApp->CallAfter([&function, &done] {
+    if (app_closing())
+        throw std::runtime_error("Snapmaker Orca is closing");
+
+    struct Call
+    {
+        enum : int { Pending, Claimed, Abandoned };
+        std::promise<std::string> prom;
+        std::atomic<int>          state;
+        Call() : state(Pending) {}
+    };
+    auto                     call = std::make_shared<Call>();
+    std::future<std::string> fut  = call->prom.get_future();
+
+    wxTheApp->CallAfter([call, &function] {
+        int expected = Call::Pending;
+        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
+            return;
         try {
             function();
-            done.set_value({});
+            call->prom.set_value({});
         } catch (const std::exception& ex) {
-            done.set_value(ex.what());
+            call->prom.set_value(ex.what());
         } catch (...) {
-            done.set_value("UI call failed");
+            call->prom.set_value("UI call failed");
         }
     });
-    const std::string error = done.get_future().get();
+    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        int expected = Call::Pending;
+        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
+            throw std::runtime_error("Snapmaker Orca is closing");
+    }
+    const std::string error = fut.get();
     if (!error.empty())
         throw std::runtime_error(error);
 }

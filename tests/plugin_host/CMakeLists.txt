@@ -23,8 +23,16 @@ add_plugin_test(plugin_host_tests Catch2::Catch2WithMain "plugin_host: "
 )
 target_compile_definitions(plugin_host_tests PRIVATE HOST_SCRIPT_DIR=R"\(${HOST_SCRIPT_DIR_NATIVE}\)")
 
+if (SLIC3R_WX_STABLE)
+    find_package(wxWidgets 3.0 REQUIRED COMPONENTS base core adv html gl aui net media webview)
+else ()
+    find_package(wxWidgets 3.1 REQUIRED COMPONENTS base core adv html gl aui net media webview)
+endif ()
+include(${wxWidgets_USE_FILE})
+
 add_plugin_test(slicing_pipeline_tests test_common "slicing_pipeline: "
     test_slicing_pipeline.cpp
+    test_post_processor.cpp
     ../fff_print/test_data.cpp
 )
 target_compile_definitions(slicing_pipeline_tests PRIVATE

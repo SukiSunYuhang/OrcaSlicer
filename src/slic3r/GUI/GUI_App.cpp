@@ -1333,8 +1333,11 @@ void GUI_App::shutdown(bool isRecreate)
 {
     BOOST_LOG_TRIVIAL(info) << "GUI_App::shutdown enter";
 
-    if (!m_is_recreating_gui)
+    if (!m_is_recreating_gui) {
         m_is_closing = true;
+        // Reject new plugin loads and switch plugin teardown to bounded waits early in app closing.
+        Slic3r::PluginManager::instance().set_shutting_down();
+    }
     stop_gateway_service();
 
 	if (m_removable_drive_manager) {
