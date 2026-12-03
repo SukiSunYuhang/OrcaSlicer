@@ -573,14 +573,10 @@ TEST_CASE("Local-Z dedicated tower filament extrudes at each nominal height", "[
     CHECK(max_height_error <= 0.001);
 }
 
-TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[LocalZ][GCode][WipeTower]")
+namespace {
+
+size_t check_local_z_tower_clearance(Model& model, const DynamicPrintConfig& config)
 {
-    LocalZTestSettings settings;
-    Model              model;
-    auto               config = make_local_z_tool_pass_plate(model);
-    config.set("wipe_tower_filament", 1);
-    SECTION("Zero Z-hop") {}
-    SECTION("Configured Z-hop") { config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.4); }
     Print print;
     print.is_BBL_printer() = false;
     print.set_status_silent();
@@ -593,6 +589,8 @@ TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[Loca
     GCodeReader reader;
     reader.apply_config(config);
     BoundingBoxf footprint;
+    size_t       crossings               = 0;
+    bool         in_local_z              = false;
     bool         in_tower                = false;
     double       tower_z                 = 0.;
     size_t       lower_object_extrusions = 0;
@@ -600,6 +598,10 @@ TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[Loca
     const bool   parsed = reader.parse_file(output.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
         if (line.raw().rfind(";Z:", 0) == 0)
             footprint.reset();
+        else if (line.comment() == " local-z phase-b path passes begin")
+            in_local_z = true;
+        else if (line.comment() == " local-z phase-b path passes end")
+            in_local_z = false;
         else if (line.comment() == " WIPE_TOWER_START")
             in_tower = true;
         else if (line.comment() == " WIPE_TOWER_END")
@@ -611,14 +613,17 @@ TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[Loca
         const Vec2d  delta(line.dist_X(state), line.dist_Y(state));
         const double dz    = line.dist_Z(state);
         const double end_z = state.z() + dz;
-        if (footprint.defined && std::min(double(state.z()), end_z) < tower_z - 0.001) {
+        if (footprint.defined) {
             // Clip the whole move to the printed tower footprint so a sloping approach or departure is checked at its lowest point.
             std::pair<double, double> interval;
             if (Geometry::liang_barsky_line_clipping_interval(start, delta, footprint, interval)) {
+                if (in_local_z && !in_tower && std::min(start.x(), double(line.new_X(state))) < footprint.min.x() &&
+                    std::max(start.x(), double(line.new_X(state))) > footprint.max.x())
+                    ++crossings;
                 const double lowest = state.z() + std::min(interval.first * dz, interval.second * dz);
                 max_penetration     = std::max(max_penetration, tower_z - lowest);
             }
-            if (!in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON)
+            if (!in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON && end_z < tower_z - 0.001)
                 ++lower_object_extrusions;
         }
         if (in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON) {
@@ -630,6 +635,41 @@ TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[Loca
     REQUIRE(parsed);
     REQUIRE(lower_object_extrusions > 0);
     CHECK(max_penetration <= 0.001);
+    return crossings;
+}
+
+} // namespace
+
+TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    SECTION("Zero Z-hop") {}
+    SECTION("Configured Z-hop") { config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.4); }
+    check_local_z_tower_clearance(model, config);
+}
+
+TEST_CASE("Local-Z travel between objects and copies clears the prime tower with Z-hop disabled", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    config.set_deserialize_strict("filament_adhesiveness_category", "100,100,100,100");
+    config.set_deserialize_strict("filament_z_hop", "0,0,0,0");
+    config.set_deserialize_strict("wipe_tower_x", "95");
+    config.set_deserialize_strict("wipe_tower_y", "97");
+    model.objects.front()->instances.front()->set_offset(Vec3d(35., 100., 0.));
+    SECTION("Separate objects") { model.objects.back()->instances.front()->set_offset(Vec3d(195., 100., 0.)); }
+    SECTION("Copies of the same object")
+    {
+        model.delete_object(size_t(1));
+        model.objects.front()->add_instance(*model.objects.front()->instances.front())->set_offset(Vec3d(195., 100., 0.));
+    }
+    const size_t crossings = check_local_z_tower_clearance(model, config);
+    REQUIRE(crossings > 0);
 }
 
 TEST_CASE("Local-Z nominal infill only loads tools with surviving paths", "[LocalZ][WipeTower][GCode]")

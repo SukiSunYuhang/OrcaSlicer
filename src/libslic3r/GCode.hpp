@@ -533,7 +533,7 @@ private:
         const size_t             label_object_id;
 	};
 
-    void set_instance_origin(const InstanceToPrint& instance);
+    bool set_instance_origin(const InstanceToPrint& instance);
     void queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor);
     void queue_object_end_label(const InstanceToPrint& instance, GCodeFlavor flavor);
 

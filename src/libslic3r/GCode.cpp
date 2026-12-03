@@ -5369,16 +5369,18 @@ const std::string& GCode::cached_instance_name(const PrintObject* object, size_t
     return found->second;
 }
 
-void GCode::set_instance_origin(const InstanceToPrint& instance)
+bool GCode::set_instance_origin(const InstanceToPrint& instance)
 {
     const Point&                               offset = instance.print_object.instances()[instance.instance_id].shift;
     const std::pair<const PrintObject*, Point> copy{&instance.print_object, offset};
-    if (m_last_obj_copy != copy) {
+    const bool                                 changed_instance = m_last_obj_copy != copy;
+    if (changed_instance) {
         m_avoid_crossing_perimeters.use_external_mp_once();
         m_last_obj_copy = copy;
     }
     // Brim extrusion can reset the origin even when the object copy stays the same.
     set_origin(unscale(offset));
+    return changed_instance;
 }
 
 void GCode::queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor)
@@ -6644,9 +6646,12 @@ LayerResult GCode::process_layer(const Print& print,
                 m_config.reduce_crossing_wall.value = false;
                 m_avoid_crossing_perimeters.disable_once();
 
-                set_instance_origin(instance_to_print);
-
-                if (below_printed_pass)
+                const bool changed_instance = set_instance_origin(instance_to_print);
+                // The tower can already reach nominal Z even when both instances are on the same lower pass.
+                if (changed_instance && m_wipe_tower && pass_z + EPSILON < nominal_layer_z)
+                    lift_for_local_z_travel(gcode, *this, std::max(nominal_layer_z, local_z_highest_pass_z), pass_z,
+                                              LOCAL_Z_TOWER_TRAVEL_COMMENT);
+                else if (below_printed_pass)
                     lift_above_passes_printed_ahead();
                 queue_object_start_label(instance_to_print, gcode_flavor);
                 for (ObjectByExtruder::Island& island : instance_to_print.object_by_extruder.islands) {
