@@ -898,11 +898,17 @@ GCodeString WipeTowerIntegration::append_tcr2(GCode& gcodegen, const WipeTower::
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
     double current_z = gcodegen.writer().get_position().z();
+    // A layer change only records the new height; the Z move comes with the next travel. When this
+    // block is the first thing printed on the layer, the writer still holds the height of the layer
+    // below. Print the block at the new layer then, and travel to the tower to make the Z move.
+    const bool layer_change_pending = z == -1. && !tcr.priming && gcodegen.m_need_change_layer_lift_z;
+    if (layer_change_pending)
+        current_z = gcodegen.m_nominal_z;
     if (z == -1.) // in case no specific z was provided, print at current_z pos
         z = current_z;
 
     const bool will_go_down = !is_approx(z, current_z);
-    if (!tcr.priming && (tcr.is_finish_first || will_go_down)) {
+    if (!tcr.priming && (tcr.is_finish_first || will_go_down || layer_change_pending)) {
         // Move over the wipe tower.
         gcode += gcodegen.retract();
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
@@ -1466,13 +1472,8 @@ GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, 
             return false;
 
         const int current_tool = gcodegen.writer().extruder() != nullptr ? int(gcodegen.writer().extruder()->id()) : -1;
-        auto      matches_runtime_transition = [current_tool, requested_extruder_id](const WipeTower::ToolChangeResult& candidate) {
-            return candidate.new_tool == requested_extruder_id && (current_tool < 0 || candidate.initial_tool == current_tool);
-        };
-
-        const size_t start_idx = std::min(size_t(std::max(0, m_tool_change_idx)), toolchanges.size());
-        auto         it_match  = std::find_if(toolchanges.begin() + start_idx, toolchanges.end(), matches_runtime_transition);
-        if (it_match == toolchanges.end()) {
+        const int matched_idx  = this->find_nominal_tool_change(current_tool, requested_extruder_id, m_tool_change_idx);
+        if (matched_idx < 0) {
             BOOST_LOG_TRIVIAL(error) << "Wipe tower nominal sequence has no forward runtime transition"
                                      << " layer_idx=" << m_layer_idx << " tool_change_idx=" << m_tool_change_idx
                                      << " current_tool=" << current_tool << " requested=" << requested_extruder_id
@@ -1480,13 +1481,12 @@ GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, 
             return false;
         }
 
-        const int matched_idx = int(std::distance(toolchanges.begin(), it_match));
         if (matched_idx != m_tool_change_idx) {
             BOOST_LOG_TRIVIAL(warning) << "Wipe tower nominal toolchange state mismatch, advancing"
                                        << " layer_idx=" << m_layer_idx << " tool_change_idx=" << m_tool_change_idx
                                        << " current_tool=" << current_tool << " requested=" << requested_extruder_id
-                                       << " matched_idx=" << matched_idx << " matched_initial_tool=" << it_match->initial_tool
-                                       << " matched_new_tool=" << it_match->new_tool;
+                                       << " matched_idx=" << matched_idx << " matched_initial_tool=" << toolchanges[matched_idx].initial_tool
+                                       << " matched_new_tool=" << toolchanges[matched_idx].new_tool;
         }
         m_tool_change_idx = matched_idx;
         return true;
@@ -1836,6 +1836,17 @@ GCodeString WipeTowerIntegration::finish_local_z_toolchanges(GCode& gcodegen, do
                                              append_tcr2(gcodegen, local_z_tcr, int(local_z_tcr.new_tool), local_z_nominal_layer_z);
     }
     return gcode;
+}
+
+int WipeTowerIntegration::find_nominal_tool_change(int from_tool, int to_tool, int start_idx) const
+{
+    if (m_layer_idx < 0 || m_layer_idx >= int(m_tool_changes.size()))
+        return -1;
+    const std::vector<WipeTower::ToolChangeResult>& tool_changes = m_tool_changes[m_layer_idx];
+    for (size_t idx = size_t(std::max(0, start_idx)); idx < tool_changes.size(); ++idx)
+        if (tool_changes[idx].new_tool == to_tool && (from_tool < 0 || tool_changes[idx].initial_tool == from_tool))
+            return int(idx);
+    return -1;
 }
 
 bool WipeTowerIntegration::is_empty_wipe_tower_gcode(GCode& gcodegen, int extruder_id, bool finish_layer)
@@ -5839,7 +5850,6 @@ LayerResult GCode::process_layer(const Print& print,
             return configured_filament_id;
         return 0;
     };
-    const float      local_z_base_mask_expand         = float(scale_(LOCAL_Z_BASE_MASK_EXPAND_MM));
     const bool       local_z_infill_enabled           = print.full_print_config().opt_bool("dithering_local_z_infill");
 
     struct LocalZPassBucket {
@@ -5883,79 +5893,38 @@ LayerResult GCode::process_layer(const Print& print,
             const LocalZInterval* it_interval = print_object->local_z_interval_for_layer(layer_id);
             if (it_interval == nullptr || !it_interval->is_managed(plans))
                 continue;
-            const bool independent_layer_height = it_interval->independent_layer_height && !it_interval->managed_masks.empty();
 
             LocalZLayerContext& ctx = local_z_layer_contexts[layer_to_print_idx];
-            ctx.enabled = true;
             const size_t first_idx = it_interval->first_sublayer_idx;
             const size_t end_idx   = std::min(plans.size(), first_idx + it_interval->sublayer_count);
-            size_t       split_plan_count                    = 0;
-            size_t       split_plan_with_raw_masks           = 0;
-            size_t       split_plan_with_compensated_masks   = 0;
-            size_t       raw_mask_polygon_count              = 0;
-            size_t       compensated_mask_polygon_count      = 0;
-            ExPolygons   raw_mixed_masks_union               = independent_layer_height ? it_interval->managed_masks : ExPolygons();
-            for (size_t plan_idx = first_idx; plan_idx < end_idx; ++plan_idx) {
-                const SubLayerPlan& plan = plans[plan_idx];
-                if (!plan.split_interval)
-                    continue;
-                ++split_plan_count;
-
+            // The prime tower planner works from the same masks; see collect_nominal_layer_tools() in Print.cpp.
+            PreparedLocalZLayerMasks layer_masks = prepare_local_z_layer_masks(*it_interval, plans);
+            ctx.enabled                            = layer_masks.enabled;
+            ctx.raw_mixed_masks_union              = std::move(layer_masks.raw_union);
+            ctx.mixed_masks_union                  = std::move(layer_masks.pass_union);
+            ctx.mixed_masks_union_for_base_exclude = std::move(layer_masks.compensated_base_exclude);
+            ctx.pass_buckets.reserve(layer_masks.passes.size());
+            for (PreparedLocalZLayerMasks::Pass& pass : layer_masks.passes) {
                 LocalZPassBucket bucket;
-                bucket.plan = &plan;
-                auto       prepared_masks             = prepare_local_z_pass_masks(plan);
-                const bool pass_has_raw_masks         = prepared_masks.raw_polygon_count != 0;
-                const bool pass_has_compensated_masks = prepared_masks.compensated_polygon_count != 0;
-                raw_mask_polygon_count += prepared_masks.raw_polygon_count;
-                compensated_mask_polygon_count += prepared_masks.compensated_polygon_count;
-                append(raw_mixed_masks_union, prepared_masks.raw_union);
-                bucket.compensated_masks_by_extruder = std::move(prepared_masks.by_extruder);
-                if (pass_has_raw_masks)
-                    ++split_plan_with_raw_masks;
-                if (pass_has_compensated_masks) {
-                    ++split_plan_with_compensated_masks;
-                    ctx.pass_buckets.emplace_back(std::move(bucket));
-
-                    const LocalZPassBucket& appended_bucket = ctx.pass_buckets.back();
-                    for (const ExPolygons& masks : appended_bucket.compensated_masks_by_extruder)
-                        append(ctx.mixed_masks_union, masks);
-                }
+                bucket.plan                          = pass.plan;
+                bucket.compensated_masks_by_extruder = std::move(pass.by_extruder);
+                ctx.pass_buckets.emplace_back(std::move(bucket));
             }
-            if (!raw_mixed_masks_union.empty() && raw_mixed_masks_union.size() > 1)
-                raw_mixed_masks_union = union_ex(raw_mixed_masks_union);
-            ctx.raw_mixed_masks_union = raw_mixed_masks_union;
-            if (!ctx.mixed_masks_union.empty() && ctx.mixed_masks_union.size() > 1) {
-                ExPolygons merged_masks = union_ex(ctx.mixed_masks_union);
-                if (!merged_masks.empty())
-                    ctx.mixed_masks_union = std::move(merged_masks);
-                else if (!raw_mixed_masks_union.empty())
-                    ctx.mixed_masks_union = raw_mixed_masks_union;
-            }
-            if (ctx.mixed_masks_union.empty() && !raw_mixed_masks_union.empty())
-                ctx.mixed_masks_union = raw_mixed_masks_union;
-            const ExPolygons &base_exclude_source = !ctx.raw_mixed_masks_union.empty() ? ctx.raw_mixed_masks_union : ctx.mixed_masks_union;
-            if (!base_exclude_source.empty()) {
-                ctx.mixed_masks_union_for_base_exclude =
-                    local_z_compensate_masks(base_exclude_source, local_z_base_mask_expand, true);
-            }
-            if ((!independent_layer_height && ctx.pass_buckets.empty()) || ctx.mixed_masks_union.empty()) {
-                ctx.enabled = false;
-                if (local_z_rejected_context_logs < 50) {
-                    ++local_z_rejected_context_logs;
-                    BOOST_LOG_TRIVIAL(warning) << "Local-Z context rejected"
-                                               << " print_z=" << print_z
-                                               << " layer_id=" << layer_id
-                                               << " first_idx=" << first_idx
-                                               << " end_idx=" << end_idx
-                                               << " interval_sublayer_count=" << it_interval->sublayer_count
-                                               << " split_plan_count=" << split_plan_count
-                                               << " split_plan_with_raw_masks=" << split_plan_with_raw_masks
-                                               << " split_plan_with_compensated_masks=" << split_plan_with_compensated_masks
-                                               << " raw_mask_polygon_count=" << raw_mask_polygon_count
-                                               << " compensated_mask_polygon_count=" << compensated_mask_polygon_count
-                                               << " pass_buckets=" << ctx.pass_buckets.size()
-                                               << " mixed_mask_count=" << ctx.mixed_masks_union.size();
-                }
+            if (!ctx.enabled && local_z_rejected_context_logs < 50) {
+                ++local_z_rejected_context_logs;
+                BOOST_LOG_TRIVIAL(warning) << "Local-Z context rejected"
+                                           << " print_z=" << print_z
+                                           << " layer_id=" << layer_id
+                                           << " first_idx=" << first_idx
+                                           << " end_idx=" << end_idx
+                                           << " interval_sublayer_count=" << it_interval->sublayer_count
+                                           << " split_plan_count=" << layer_masks.split_plan_count
+                                           << " split_plan_with_raw_masks=" << layer_masks.split_plan_with_raw_masks
+                                           << " split_plan_with_compensated_masks=" << layer_masks.split_plan_with_compensated_masks
+                                           << " raw_mask_polygon_count=" << layer_masks.raw_polygon_count
+                                           << " compensated_mask_polygon_count=" << layer_masks.compensated_polygon_count
+                                           << " pass_buckets=" << ctx.pass_buckets.size()
+                                           << " mixed_mask_count=" << ctx.mixed_masks_union.size();
             }
             // Bind borrowed geometry after all mask vectors have reached their final
             // positions. These masks remain immutable during this process_layer call.
@@ -6691,6 +6660,43 @@ LayerResult GCode::process_layer(const Print& print,
         auto it = std::find(layer_extruders.begin(), layer_extruders.end(), unsigned(nominal_layer_start_extruder));
         if (it != layer_extruders.end())
             std::rotate(layer_extruders.begin(), it, layer_extruders.end());
+    }
+    // The tool list of a Local-Z layer holds the tool each mixed filament resolves to without
+    // Local-Z, but the Local-Z passes above may have printed everything such a tool had. Leave out
+    // a tool with nothing to print, unless the prime tower has a block planned for the change to
+    // it: Print::_make_wipe_tower() leaves out the same tools when it plans the tower. Without
+    // this, the tool is loaded and purged on the tower only to be swapped out at the next layer.
+    // generate_skirt() prints the combined skirt with the tools of the layer, so keep them all
+    // where it may print.
+    const bool skirt_on_layer = print.config().skirt_type == stCombined && !print.skirt().empty() && print.has_skirt() &&
+                                layer_tools.has_skirt &&
+                                (print.has_infinite_skirt() || m_skirt_done.size() < size_t(print.config().skirt_height.value));
+    if (!local_z_pass_refs.empty() && !first_layer && !skirt_on_layer && !m_config.wipe_tower_no_sparse_layers.value) {
+        std::vector<unsigned int> nominal_extruders;
+        int                       loaded_tool    = nominal_layer_start_extruder;
+        int                       tower_plan_idx = has_wipe_tower ? m_wipe_tower->nominal_tool_change_idx() : 0;
+        for (unsigned int extruder_id : layer_extruders) {
+            bool keep = by_extruder.find(extruder_id) != by_extruder.end();
+            if (has_wipe_tower && int(extruder_id) != loaded_tool) {
+                const int planned_idx = m_wipe_tower->find_nominal_tool_change(loaded_tool, int(extruder_id), tower_plan_idx);
+                if (planned_idx >= 0) {
+                    keep           = true;
+                    tower_plan_idx = planned_idx + 1;
+                }
+            }
+            if (!keep)
+                continue;
+            nominal_extruders.push_back(extruder_id);
+            loaded_tool = int(extruder_id);
+        }
+        // The loaded tool still finishes the tower layer.
+        if (nominal_extruders.empty() && has_wipe_tower && nominal_layer_start_extruder >= 0)
+            nominal_extruders.push_back(unsigned(nominal_layer_start_extruder));
+        if (nominal_extruders.size() != layer_extruders.size())
+            BOOST_LOG_TRIVIAL(debug) << "Local-Z layer leaves out tools without nominal work"
+                                     << " print_z=" << print_z << " listed=" << layer_extruders.size()
+                                     << " kept=" << nominal_extruders.size();
+        layer_extruders = std::move(nominal_extruders);
     }
     // Extrude the skirt, brim, support, perimeters, infill ordered by the extruders.
     for (unsigned int extruder_id : layer_extruders) {

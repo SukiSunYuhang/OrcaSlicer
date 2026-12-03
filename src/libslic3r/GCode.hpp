@@ -127,6 +127,11 @@ public:
                             double local_z_nominal_layer_z = -1.);
     GCodeString        finish_local_z_toolchanges(GCode& gcodegen, double local_z_nominal_layer_z);
     size_t             unplanned_direct_switches() const { return m_unplanned_direct_switches; }
+    // The next nominal tool change of the current layer that tool_change() has not used yet.
+    int                nominal_tool_change_idx() const { return m_tool_change_idx; }
+    // The first nominal tool change planned on the current layer at or after start_idx that loads
+    // to_tool, coming from from_tool unless that is negative. Returns -1 when the tower has none.
+    int                find_nominal_tool_change(int from_tool, int to_tool, int start_idx) const;
     bool is_empty_wipe_tower_gcode(GCode &gcodegen, int extruder_id, bool finish_layer);
     GCodeString finalize(GCode &gcodegen);
     std::vector<float> used_filament_length() const;

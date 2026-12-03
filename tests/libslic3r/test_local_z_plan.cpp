@@ -12,9 +12,12 @@
 #include <boost/filesystem.hpp>
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <tuple>
 
 using namespace Slic3r;
@@ -342,6 +345,115 @@ TEST_CASE("Local-Z independent intervals exclude purge overrides even with no pa
     const std::string gcode((std::istreambuf_iterator<char>(stream)), {});
     CHECK(gcode.find("phase-b disabled") == std::string::npos);
     CHECK(gcode.find("local-z phase-b path passes begin") != std::string::npos);
+}
+
+namespace {
+
+// The stay of one tool in exported G-code, from the tool change that loads it to the next one.
+struct ToolVisit
+{
+    size_t layer = 0;
+    int    tool  = -1;
+    // Extrudes anything outside the prime tower.
+    bool prints_object = false;
+};
+
+struct ToolVisits
+{
+    std::vector<ToolVisit> visits;
+    size_t                 layer_count = 0;
+    std::set<size_t>       tower_layers;
+};
+
+ToolVisits read_tool_visits(const std::string& gcode)
+{
+    ToolVisits         result;
+    std::istringstream lines(gcode);
+    std::string        line;
+    std::string        feature;
+    bool               in_tower = false;
+    int                tool     = -1;
+    const auto         starts_with = [&line](const char* prefix) { return line.rfind(prefix, 0) == 0; };
+    while (std::getline(lines, line)) {
+        if (starts_with(";LAYER_CHANGE")) {
+            ++result.layer_count;
+        } else if (starts_with(";TYPE:")) {
+            feature = line.substr(6);
+        } else if (starts_with("; WIPE_TOWER_START")) {
+            in_tower = true;
+            result.tower_layers.insert(result.layer_count);
+        } else if (starts_with("; WIPE_TOWER_END")) {
+            in_tower = false;
+        } else if (line.size() > 1 && line[0] == 'T' && std::isdigit(static_cast<unsigned char>(line[1]))) {
+            const int new_tool = std::atoi(line.c_str() + 1);
+            if (result.layer_count > 0 && new_tool != tool)
+                result.visits.push_back({result.layer_count, new_tool, false});
+            tool = new_tool;
+        } else if (starts_with("G1 ") && !result.visits.empty() && !in_tower && feature != "Prime tower") {
+            std::istringstream words(line.substr(0, line.find(';')));
+            bool               moves_xy  = false;
+            double             extrusion = 0.;
+            for (std::string word; words >> word;) {
+                if (word[0] == 'X' || word[0] == 'Y')
+                    moves_xy = true;
+                else if (word[0] == 'E')
+                    extrusion = std::atof(word.c_str() + 1);
+            }
+            if (moves_xy && extrusion > 0.)
+                result.visits.back().prints_object = true;
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+// Two objects with different mixes: without Local-Z each layer would print them with one component of each mix,
+// and the tool order lists those. The Local-Z passes print both objects completely with all four tools, so after
+// them nothing is left for the listed tools. The prime tower used to be given a change to such a tool anyway,
+// which loaded and purged it at the end of the layer only to swap it out at the start of the next one.
+TEST_CASE("Local-Z layers do not load a tool that has nothing left to print", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    add_mixed_cube(model, 3.);
+    ModelObject* other = add_mixed_cube(model, 3.);
+    other->instances.front()->set_offset(Vec3d(30., 0., 0.));
+    other->config.set("extruder", 6);
+    auto config = local_z_config();
+    // Mixed filament 5 mixes filaments 1 and 2, mixed filament 6 mixes filaments 3 and 4.
+    config.set("mixed_filament_definitions", "1,2,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u101,cm0;"
+                                             "3,4,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u102,cm0");
+    config.set("enable_prime_tower", true);
+    config.set("wipe_tower_no_sparse_layers", false);
+    config.set("prime_volume", 15.);
+    config.set("machine_start_gcode", "G90\nM83\n");
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    std::ifstream     stream(output.path.string());
+    const std::string gcode((std::istreambuf_iterator<char>(stream)), {});
+    REQUIRE(gcode.find("local-z phase-b path passes begin") != std::string::npos);
+
+    const ToolVisits visits = read_tool_visits(gcode);
+    REQUIRE(visits.layer_count > 5);
+    size_t idle_visits = 0;
+    for (const ToolVisit& visit : visits.visits)
+        if (visit.layer > 1 && !visit.prints_object) {
+            UNSCOPED_INFO("tool " << visit.tool << " is loaded on layer " << visit.layer << " and prints nothing");
+            ++idle_visits;
+        }
+    CHECK(idle_visits == 0);
+    // The tool that stays loaded finishes the tower layer.
+    for (size_t layer = 1; layer <= visits.layer_count; ++layer) {
+        CAPTURE(layer);
+        CHECK(visits.tower_layers.count(layer) == 1);
+    }
 }
 
 TEST_CASE("Local-Z whole-object masks follow compensated outer walls", "[LocalZ][LocalZPlan][GCode]")
