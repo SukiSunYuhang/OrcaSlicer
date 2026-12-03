@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <unordered_set>
 #include <boost/filesystem/path.hpp>
 #include <boost/format.hpp>
@@ -236,32 +237,36 @@ struct NominalLayerTools
     std::vector<unsigned int> extruders;
 };
 
-// Does the export keep any of these extrusions for the nominal pass? Mirrors
-// clip_extrusion_collection_for_local_z() in GCode.cpp, called with the base exclusion masks.
-static bool extrusion_collection_has_nominal_segment(const ExtrusionEntityCollection& source, const LocalZClipper& exclude_masks)
+// Export chooses the infill tool from the first entity that survives base clipping.
+static std::optional<ExtrusionRole> first_nominal_role(const ExtrusionEntityCollection& source, const LocalZClipper* exclude_masks)
 {
     if (source.entities.empty())
-        return false;
-    if (exclude_masks.empty())
-        return true;
+        return std::nullopt;
+    if (exclude_masks == nullptr || exclude_masks->empty())
+        return source.entities.front()->role();
 
-    const auto has_segment = [&exclude_masks](const ExtrusionPath& path) {
-        const Polylines segments = LocalZClipper::clip_path(path.polyline, nullptr, &exclude_masks);
+    const auto has_segment = [exclude_masks](const ExtrusionPath& path) {
+        const Polylines segments = LocalZClipper::clip_path(path.polyline, nullptr, exclude_masks);
         return std::any_of(segments.begin(), segments.end(), [](const Polyline& segment) { return segment.is_valid(); });
     };
     for (const ExtrusionEntity* entity : source.flatten_refs()) {
         if (const auto* path = dynamic_cast<const ExtrusionPath*>(entity)) {
             if (has_segment(*path))
-                return true;
-        } else if (const auto* multipath = dynamic_cast<const ExtrusionMultiPath*>(entity)) {
-            if (std::any_of(multipath->paths.begin(), multipath->paths.end(), has_segment))
-                return true;
-        } else if (const auto* loop = dynamic_cast<const ExtrusionLoop*>(entity)) {
-            if (std::any_of(loop->paths.begin(), loop->paths.end(), has_segment))
-                return true;
+                return path->role();
+        } else {
+            const ExtrusionPaths* paths = nullptr;
+            if (const auto* multipath = dynamic_cast<const ExtrusionMultiPath*>(entity))
+                paths = &multipath->paths;
+            else if (const auto* loop = dynamic_cast<const ExtrusionLoop*>(entity))
+                paths = &loop->paths;
+            if (paths != nullptr) {
+                const auto it = std::find_if(paths->begin(), paths->end(), has_segment);
+                if (it != paths->end())
+                    return it->role();
+            }
         }
     }
-    return false;
+    return std::nullopt;
 }
 
 // A Local-Z layer lists the tool each of its mixed filaments would resolve to without
@@ -314,32 +319,40 @@ static NominalLayerTools collect_nominal_layer_tools(const Print&               
         for (const LayerRegion* layerm : layer.regions()) {
             if (layerm == nullptr)
                 continue;
-            const PrintRegionConfig& region_config = layerm->region().config();
+            const PrintRegion& region = layerm->region();
             for (const bool perimeters : {false, true}) {
-                // The Local-Z passes take the perimeters, and the fills when Local-Z covers the infill.
-                const bool clipped       = masks.enabled && (perimeters || local_z_infill_enabled);
-                bool       has_extrusion = false;
+                const bool clipped     = masks.enabled && (perimeters || local_z_infill_enabled);
+                bool       found_solid = false, found_sparse = false;
                 for (const ExtrusionEntity* entity : perimeters ? layerm->perimeters.entities : layerm->fills.entities) {
                     const auto* extrusions = dynamic_cast<const ExtrusionEntityCollection*>(entity);
                     if (extrusions == nullptr)
                         return result;
-                    if (clipped ? extrusion_collection_has_nominal_segment(*extrusions, base_exclude) : !extrusions->entities.empty()) {
-                        has_extrusion = true;
+                    const auto role = first_nominal_role(*extrusions, clipped ? &base_exclude : nullptr);
+                    if (!role)
+                        continue;
+                    if (perimeters) {
+                        if (is_mixed(region.config().wall_filament.value))
+                            return result;
+                        add_extruder(layer_tools.wall_filament(region));
                         break;
                     }
+                    if (uses_solid_infill_filament(region, *role))
+                        found_solid = true;
+                    else
+                        found_sparse = true;
+                    if ((found_solid && found_sparse) ||
+                        region.config().solid_infill_filament.value == region.config().sparse_infill_filament.value)
+                        break;
                 }
-                if (!has_extrusion)
-                    continue;
-
-                if (perimeters) {
-                    if (is_mixed(region_config.wall_filament.value))
+                if (found_solid) {
+                    if (is_mixed(region.config().solid_infill_filament.value))
                         return result;
-                    add_extruder(layer_tools.wall_filament(layerm->region()));
-                } else {
-                    if (is_mixed(region_config.sparse_infill_filament.value) || is_mixed(region_config.solid_infill_filament.value))
+                    add_extruder(layer_tools.solid_infill_filament(region));
+                }
+                if (found_sparse) {
+                    if (is_mixed(region.config().sparse_infill_filament.value))
                         return result;
-                    add_extruder(layer_tools.sparse_infill_filament(layerm->region()));
-                    add_extruder(layer_tools.solid_infill_filament(layerm->region()));
+                    add_extruder(layer_tools.sparse_infill_filament(region));
                 }
             }
         }
@@ -477,7 +490,6 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "time_lapse_gcode",
         "fan_min_speed",
         "fan_max_speed",
-        "printable_height",
         "slow_down_min_speed",
         "max_volumetric_extrusion_rate_slope",
         "max_volumetric_extrusion_rate_slope_segment_length",
@@ -572,13 +584,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // changing, so everything has to be recalculated. Do NOT move these keys into steps_gcode.
             invalidated |= this->invalidate_all_steps();
         } else if (
-               opt_key == "skirt_type"
-            || opt_key == "skirt_loops"
-            || opt_key == "skirt_speed"
-            || opt_key == "skirt_height"
+               opt_key == "skirt_speed"
             || opt_key == "min_skirt_length"
             || opt_key == "single_loop_draft_shield"
-            || opt_key == "draft_shield"
             || opt_key == "skirt_distance"
             || opt_key == "skirt_start_angle"
             || opt_key == "ooze_prevention"
@@ -690,6 +698,12 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "wipe_tower_fillet_wall"
             || opt_key == "wipe_tower_wall_gap"
             || opt_key == "prime_tower_enable_framework"
+            // Local-Z tower tool changes depend on combined skirt layers and available travel clearance.
+            || opt_key == "skirt_type"
+            || opt_key == "skirt_loops"
+            || opt_key == "skirt_height"
+            || opt_key == "draft_shield"
+            || opt_key == "printable_height"
             || opt_key == "wipe_tower_filament"
             || opt_key == "wiping_volumes_extruders"
             || opt_key == "dithering_local_z_infill"
@@ -3775,7 +3789,7 @@ void Print::_make_wipe_tower()
                 if (layers_with_same_print_z != nullptr) {
                     const std::vector<LocalZWipeTowerToolchange> local_z_toolchanges =
                         collect_local_z_wipe_tower_toolchanges(local_z_passes[layers_to_print_idx], int(current_extruder_id),
-                                                               GCode::local_z_object_spacing(*layers_with_same_print_z));
+                                                               GCode::local_z_object_spacing(*layers_with_same_print_z, m_config));
                     for (const LocalZWipeTowerToolchange &toolchange : local_z_toolchanges) {
                         wipe_tower.plan_local_z_toolchange((float) layer_tools.print_z, (float) layer_tools.wipe_tower_layer_height,
                                                            toolchange.old_tool, toolchange.new_tool, effective_wipe_tower_volume(m_config, toolchange.new_tool));

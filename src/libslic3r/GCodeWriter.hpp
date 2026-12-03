@@ -122,6 +122,7 @@ public:
     const Vec3d& get_position() const { return m_pos; }
     Vec3d&       get_position() { return m_pos; }
     void        set_position(const Vec3d& in) { m_pos = in; }
+    double       configured_z_hop(double print_z) const;
     double      get_zhop() const { return m_lifted; }
 
     //BBS: set offset for gcode writer

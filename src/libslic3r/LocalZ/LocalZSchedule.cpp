@@ -139,6 +139,8 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
     // neither print beside it nor come down onto it when it prints those lower passes later.
     const auto may_print_ahead = [&](size_t candidate) {
         const LocalZSchedulePass& pass = passes[states[candidate].source];
+        if (pass.print_z > spacing->max_early_print_z + EPSILON)
+            return false;
         for (size_t other = 0; other < states.size(); ++other) {
             if (other == candidate || states[other].completed)
                 continue;

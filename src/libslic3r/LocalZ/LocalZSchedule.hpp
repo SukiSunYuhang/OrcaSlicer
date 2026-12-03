@@ -4,6 +4,7 @@
 #include "../BoundingBox.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace Slic3r {
@@ -26,6 +27,8 @@ struct LocalZObjectSpacing
     std::vector<std::vector<BoundingBox>> footprints;
     coord_t                               clearance{0};
     double                                max_step{0.};
+    // Highest object-space Z at which a later travel can still clear an early pass.
+    double max_early_print_z{std::numeric_limits<double>::infinity()};
 
     // Whether every instance of one object is at least `clearance` away from every instance of the other.
     bool separated(size_t lhs, size_t rhs) const;

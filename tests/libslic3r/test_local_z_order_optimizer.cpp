@@ -66,6 +66,14 @@ TEST_CASE("Local-Z schedule prints a pass ahead only beside a separated object",
         const LocalZObjectSpacing spacing = two_object_spacing(LOCAL_Z_EARLY_PASS_CLEARANCE_MM - 1.);
         CHECK(phase_tools(build_local_z_schedule(two_object_passes(), 1, &spacing)) == std::vector<unsigned int>{1, 0, 3, 2, 3});
     }
+    SECTION("An early pass needs enough headroom for its return travel")
+    {
+        LocalZObjectSpacing spacing = two_object_spacing(30.);
+        spacing.max_early_print_z   = 0.44;
+        CHECK(phase_tools(build_local_z_schedule(two_object_passes(), 1, &spacing)) == std::vector<unsigned int>{1, 0, 3, 2, 3});
+        spacing.max_early_print_z = 0.45;
+        CHECK(phase_tools(build_local_z_schedule(two_object_passes(), 1, &spacing)) == std::vector<unsigned int>{1, 0, 3, 2});
+    }
     SECTION("A lower pass of the same object keeps the bottom-up order")
     {
         const LocalZObjectSpacing spacing = two_object_spacing(30.);

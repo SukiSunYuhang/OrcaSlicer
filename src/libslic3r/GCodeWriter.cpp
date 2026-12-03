@@ -1130,19 +1130,22 @@ std::string GCodeWriter::unretract(float extra_retract)
     return gcode;
 }
 
+double GCodeWriter::configured_z_hop(double print_z) const
+{
+    if (m_extruder == nullptr)
+        return 0.;
+    const auto   id    = m_extruder->id();
+    const double above = config.retract_lift_above.get_at(id);
+    const double below = config.retract_lift_below.get_at(id);
+    return print_z >= above && (below == 0. || print_z <= below) ? get_value_at(config, config.z_hop, ConfigFlowDomain::Filament, id) : 0.;
+}
+
 /*  If this method is called more than once before calling unlift(),
     it will not perform subsequent lifts, even if Z was raised manually
     (i.e. with travel_to_z()) and thus _lifted was reduced. */
 std::string GCodeWriter::lift(LiftType lift_type, bool spiral_vase)
 {
-    // check whether the above/below conditions are met
-    double target_lift = 0;
-    {
-        double above = this->config.retract_lift_above.get_at(m_extruder->id());
-        double below = this->config.retract_lift_below.get_at(m_extruder->id());
-        if (m_pos(2) >= above && (below == 0 || m_pos(2) <= below))
-            target_lift = get_value_at(this->config, this->config.z_hop, ConfigFlowDomain::Filament, m_extruder->id());
-    }
+    const double target_lift = configured_z_hop(m_pos.z());
     // BBS
     if (m_lifted == 0 && m_to_lift == 0 && target_lift > 0) {
         if (spiral_vase) {

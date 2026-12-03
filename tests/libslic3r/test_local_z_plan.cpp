@@ -4,9 +4,11 @@
 
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/LocalZ/LocalZHeight.hpp"
 #include "libslic3r/LocalZ/LocalZPassOrder.hpp"
+#include "libslic3r/LocalZ/LocalZSchedule.hpp"
 #include "libslic3r/Slicing.hpp"
 
 #include <boost/filesystem.hpp>
@@ -456,6 +458,191 @@ TEST_CASE("Local-Z layers do not load a tool that has nothing left to print", "[
     }
 }
 
+namespace {
+
+// The two bodies use distinct mixes. A triangle painted on each side has its own cadence,
+// so a tool can finish its higher pass while the other object's lower pass is still waiting.
+DynamicPrintConfig make_local_z_tool_pass_plate(Model& model, double height = 3.05)
+{
+    auto config = local_z_config();
+    config.set("mixed_filament_definitions", "2,4,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0;"
+                                             "1,3,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u2,cm0;"
+                                             "1,2,1,1,28,0,g,w,m2,z0,xa0,xb0,d0,o0,u3,cm0;"
+                                             "4,2,1,1,50,0,g42,w50/50,m0,z0,xa0,xb0,d0,o0,u4,cm3,r1/1.0000/0.0000");
+    config.set("dithering_local_z_whole_objects", true);
+    config.set("dithering_local_z_independent_layer_height", true);
+    config.set("initial_layer_print_height", 0.25);
+    config.option<ConfigOptionFloats>("min_layer_height")->values.assign(4, 0.08);
+    config.option<ConfigOptionEnum<SupportType>>("support_type")->value = stNormalAuto;
+    config.set("enable_prime_tower", true);
+    config.set("wipe_tower_no_sparse_layers", false);
+    config.set("prime_volume", 15.);
+    config.set("machine_start_gcode", "G90\nM83\n");
+    config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.);
+    for (int i = 0; i < 2; ++i) {
+        ModelObject* obj = add_mixed_cube(model, height);
+        obj->config.set("extruder", 5 + i);
+        obj->instances.front()->set_offset(Vec3d(80. + i * 30., 80., 0.));
+        ModelVolume*     volume = obj->volumes.front();
+        TriangleSelector selector(volume->mesh());
+        // Facet 8 of make_cube() is the upper triangle on its negative-X face.
+        selector.set_facet(8, static_cast<EnforcerBlockerType>(8 - i));
+        REQUIRE(volume->mmu_segmentation_facets.set(selector));
+    }
+    return config;
+}
+
+auto tower_transitions(const Print& print)
+{
+    const auto&                                   tower = print.wipe_tower_data();
+    std::vector<std::vector<std::pair<int, int>>> transitions;
+    for (const auto* changes : {&tower.local_z_tool_changes, &tower.tool_changes})
+        for (const auto& layer : *changes) {
+            auto& row = transitions.emplace_back();
+            for (const auto& change : layer)
+                row.emplace_back(change.initial_tool, change.new_tool);
+        }
+    return transitions;
+}
+
+} // namespace
+
+TEST_CASE("Local-Z tower planning follows spacing and skirt edits", "[LocalZ][WipeTower][Invalidation]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    Print              print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    const auto before = tower_transitions(print);
+    REQUIRE_FALSE(before.empty());
+
+    SECTION("Moving a second cube to a two millimetre gap") { model.objects.back()->instances.front()->set_offset(Vec3d(92., 80., 0.)); }
+    SECTION("Adding a combined skirt to the first eight layers")
+    {
+        config.set("skirt_height", 8);
+        config.set("skirt_loops", 1);
+    }
+    print.apply(model, config);
+    CHECK_FALSE(print.is_step_done(psWipeTower));
+    print.process();
+    Print fresh;
+    fresh.is_BBL_printer() = false;
+    fresh.set_status_silent();
+    fresh.apply(model, config);
+    fresh.process();
+    const auto expected = tower_transitions(fresh);
+    REQUIRE(before != expected);
+    CHECK(tower_transitions(print) == expected);
+}
+
+TEST_CASE("Local-Z dedicated tower filament extrudes at each nominal height", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    Print print;
+    SECTION("WipeTower2") { print.is_BBL_printer() = false; }
+    SECTION("BBL wipe tower") { print.is_BBL_printer() = true; }
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+
+    GCodeReader reader;
+    reader.apply_config(config);
+    bool             in_tower  = false;
+    double            nominal_z = 0.;
+    std::set<double>  tower_planes;
+    double            max_height_error = 0.;
+    const std::string layer_tag        = print.is_BBL_printer() ? "; Z_HEIGHT: " : ";Z:";
+    const bool        parsed = reader.parse_file(output.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        if (line.raw().rfind(layer_tag, 0) == 0)
+            nominal_z = std::stod(line.raw().substr(layer_tag.size()));
+        else if (line.comment() == " WIPE_TOWER_START")
+            in_tower = true;
+        else if (line.comment() == " WIPE_TOWER_END")
+            in_tower = false;
+        else if (in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON) {
+            tower_planes.insert(nominal_z);
+            max_height_error = std::max(max_height_error, std::abs(double(line.new_Z(state)) - nominal_z));
+        }
+    });
+    REQUIRE(parsed);
+    REQUIRE(tower_planes.size() > 5);
+    CHECK(max_height_error <= 0.001);
+}
+
+TEST_CASE("Local-Z nominal infill only loads tools with surviving paths", "[LocalZ][WipeTower][GCode]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    ModelObject*       plain  = add_mixed_cube(model, 3.05);
+    plain->instances.front()->set_offset(Vec3d(50., 80., 0.));
+    plain->config.set("extruder", 1);
+    plain->config.set("sparse_infill_filament", 1);
+    plain->config.set("solid_infill_filament", 4);
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    std::ifstream    stream(output.path.string());
+    const ToolVisits visits = read_tool_visits(std::string(std::istreambuf_iterator<char>(stream), {}));
+    REQUIRE(visits.layer_count > 5);
+    REQUIRE_FALSE(visits.visits.empty());
+    for (const ToolVisit& visit : visits.visits)
+        if (visit.layer > 1) {
+            CAPTURE(visit.layer, visit.tool);
+            CHECK(visit.prints_object);
+        }
+}
+
+TEST_CASE("Local-Z clearance travel stays within printable height", "[LocalZ][GCode][Schedule]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model, 1.65);
+    config.set("enable_prime_tower", false);
+    double max_travel = 0.;
+    SECTION("The printer has too little headroom for an early pass near the top")
+    {
+        config.set("printable_height", 1.66);
+        max_travel = 1.66;
+    }
+    SECTION("A disabled five millimetre hop contributes no optional clearance")
+    {
+        config.set("printable_height", 20.);
+        config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 5.);
+        config.option<ConfigOptionFloats>("retract_lift_below")->values.assign(4, 0.1);
+        max_travel = 1.65 + LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM;
+    }
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    double highest_travel = 0.;
+    for (const auto& move : result.moves)
+        if (move.type == EMoveType::Travel)
+            highest_travel = std::max(highest_travel, double(move.position.z()));
+    CHECK(highest_travel >= 1.64);
+    CHECK(highest_travel <= max_travel + 0.001);
+}
+
 TEST_CASE("Local-Z whole-object masks follow compensated outer walls", "[LocalZ][LocalZPlan][GCode]")
 {
     LocalZTestSettings settings;
@@ -756,9 +943,9 @@ TEST_CASE("Transformed parts of a gradient share the sliced filament at the same
     print.apply(model, local_z_config(true));
     auto* printed = print.get_object(0);
     printed->slice();
-    const auto tall          = Point::new_scale(5., 5.) - printed->center_offset();
-    const auto short_part    = Point::new_scale(22., 2.) - printed->center_offset();
-    size_t     shared_passes = 0;
+    const Point tall          = Point::new_scale(5., 5.) - printed->center_offset();
+    const Point short_part    = Point::new_scale(22., 2.) - printed->center_offset();
+    size_t      shared_passes = 0;
     for (const auto& pass : printed->local_z_sublayer_plan()) {
         if (!pass.split_interval || pass.z_lo < .8 || pass.z_hi > 1.4)
             continue;

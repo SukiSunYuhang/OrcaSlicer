@@ -621,10 +621,10 @@ GCodeString WipeTowerIntegration::append_tcr(GCode& gcodegen, const WipeTower::T
     // BBS: add partplate logic
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
-    // BBS: toolchange gcode will move to start_pos,
-    // so only perform movement when printing sparse partition to support upper layer.
-    // start_pos is the position in plate coordinate.
-    if (!tcr.priming && tcr.is_finish_first) {
+    // Toolchange G-code normally moves to start_pos. Travel there first if the tower starts with a sparse partition
+    // or the nozzle still needs to return to the nominal layer height.
+    const bool nominal_z_pending = z == -1. && (gcodegen.m_need_change_layer_lift_z || gcodegen.writer().get_zhop() > EPSILON);
+    if (!tcr.priming && (tcr.is_finish_first || nominal_z_pending)) {
         // Move over the wipe tower.
         gcode += gcodegen.retract();
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
@@ -897,18 +897,16 @@ GCodeString WipeTowerIntegration::append_tcr2(GCode& gcodegen, const WipeTower::
 
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
-    double current_z = gcodegen.writer().get_position().z();
-    // A layer change only records the new height; the Z move comes with the next travel. When this
-    // block is the first thing printed on the layer, the writer still holds the height of the layer
-    // below. Print the block at the new layer then, and travel to the tower to make the Z move.
-    const bool layer_change_pending = z == -1. && !tcr.priming && gcodegen.m_need_change_layer_lift_z;
-    if (layer_change_pending)
-        current_z = gcodegen.m_nominal_z;
-    if (z == -1.) // in case no specific z was provided, print at current_z pos
+    // A deferred layer change or an active travel lift leaves the nozzle away from the nominal plane.
+    // Carry the lift to the tower, then lower there before emitting any part of the block.
+    const bool nominal_z_pending = z == -1. && !tcr.priming &&
+                                   (gcodegen.m_need_change_layer_lift_z || gcodegen.writer().get_zhop() > EPSILON);
+    const double current_z = nominal_z_pending ? gcodegen.m_nominal_z : gcodegen.writer().get_position().z();
+    if (z == -1.)
         z = current_z;
 
     const bool will_go_down = !is_approx(z, current_z);
-    if (!tcr.priming && (tcr.is_finish_first || will_go_down || layer_change_pending)) {
+    if (!tcr.priming && (tcr.is_finish_first || will_go_down || nominal_z_pending)) {
         // Move over the wipe tower.
         gcode += gcodegen.retract();
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
@@ -2130,11 +2128,12 @@ std::vector<GCode::LayerToPrint> GCode::collect_layers_to_print(const PrintObjec
     return layers_to_print;
 }
 
-LocalZObjectSpacing GCode::local_z_object_spacing(const std::vector<LayerToPrint>& layers)
+LocalZObjectSpacing GCode::local_z_object_spacing(const std::vector<LayerToPrint>& layers, const PrintConfig& config)
 {
     LocalZObjectSpacing spacing;
     spacing.clearance = scale_(LOCAL_Z_EARLY_PASS_CLEARANCE_MM);
     spacing.max_step  = LOCAL_Z_EARLY_PASS_MAX_STEP_MM;
+    spacing.max_early_print_z = config.printable_height.value - config.z_offset.value - LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM;
     spacing.footprints.resize(layers.size());
     for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx) {
         const LayerToPrint& layer = layers[layer_idx];
@@ -5811,11 +5810,8 @@ LayerResult GCode::process_layer(const Print& print,
             if (layer_tools.extruder_override != 0)
                 return layer_tools.extruder_override;
             const ExtrusionRole role = entities.entities.empty() ? erNone : entities.entities.front()->role();
-            if (role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON)
-                return unsigned(region.config().sparse_infill_filament.value);
-            if (is_solid_infill(role))
-                return unsigned(region.config().solid_infill_filament.value);
-            return unsigned(region.config().sparse_infill_filament.value);
+            return uses_solid_infill_filament(region, role) ? unsigned(region.config().solid_infill_filament.value) :
+                                                              unsigned(region.config().sparse_infill_filament.value);
         }
         return layer_tools.extruder_override == 0 ? unsigned(region.config().wall_filament.value) : layer_tools.extruder_override;
     };
@@ -5825,11 +5821,8 @@ LayerResult GCode::process_layer(const Print& print,
                                                  const PrintRegion&                                  region) -> int {
         if (entity_type == GCode::ObjectByExtruder::Island::Region::INFILL) {
             const ExtrusionRole role = entities.entities.empty() ? erNone : entities.entities.front()->role();
-            if (role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON)
-                return int(layer_tools.sparse_infill_filament(region));
-            if (is_solid_infill(role))
-                return int(layer_tools.solid_infill_filament(region));
-            return int(layer_tools.sparse_infill_filament(region));
+            return uses_solid_infill_filament(region, role) ? int(layer_tools.solid_infill_filament(region)) :
+                                                              int(layer_tools.sparse_infill_filament(region));
         }
         return int(layer_tools.wall_filament(region));
     };
@@ -6602,10 +6595,9 @@ LayerResult GCode::process_layer(const Print& print,
             const bool below_printed_pass = pass_z + EPSILON < local_z_highest_pass_z;
             const auto lift_above_passes_printed_ahead = [&]() {
                 gcode += this->retract(false, false, LiftType::NormalLift);
-                const double z_hop = m_writer.extruder() != nullptr ?
-                                         get_value_at(m_config, m_config.z_hop, ConfigFlowDomain::Filament, m_writer.extruder()->id()) :
-                                         0.;
-                const double travel_z = local_z_highest_pass_z + std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM, z_hop);
+                const double clearance = std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM,
+                                                    m_writer.configured_z_hop(m_writer.get_position().z()));
+                const double travel_z  = std::min(local_z_highest_pass_z + clearance, print.config().printable_height.value);
                 m_writer.lift_for_travel(gcode, travel_z, pass_z, "Local-Z travel above the passes printed ahead");
             };
             if (!below_printed_pass && std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
@@ -6681,7 +6673,7 @@ LayerResult GCode::process_layer(const Print& print,
             schedule_inputs.push_back({ref.layer_to_print_idx, plan.pass_index, plan.print_z, plan.dependency_group, plan.dependency_order,
                                        local_z_bucket_extruders(*ref.bucket)});
         }
-        const LocalZObjectSpacing local_z_spacing = local_z_object_spacing(layers);
+        const LocalZObjectSpacing local_z_spacing = local_z_object_spacing(layers, print.config());
         const auto schedule = build_local_z_schedule(schedule_inputs, local_z_phase_b_active_extruder, &local_z_spacing);
         if (schedule.used_dependency_fallback)
             BOOST_LOG_TRIVIAL(warning) << "Local-Z emission scheduler used height-order fallback";
