@@ -15,12 +15,10 @@
 #include <boost/filesystem.hpp>
 #include <algorithm>
 #include <array>
-#include <cctype>
-#include <cstdlib>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include <set>
-#include <sstream>
 #include <tuple>
 
 using namespace Slic3r;
@@ -366,46 +364,44 @@ struct ToolVisits
     std::vector<ToolVisit> visits;
     size_t                 layer_count = 0;
     std::set<size_t>       tower_layers;
+    bool                   has_local_z_passes = false;
 };
 
-ToolVisits read_tool_visits(const std::string& gcode)
+ToolVisits read_tool_visits(const ExportFile& file, const DynamicPrintConfig& config)
 {
-    ToolVisits         result;
-    std::istringstream lines(gcode);
-    std::string        line;
-    std::string        feature;
-    bool               in_tower = false;
-    int                tool     = -1;
-    const auto         starts_with = [&line](const char* prefix) { return line.rfind(prefix, 0) == 0; };
-    while (std::getline(lines, line)) {
-        if (starts_with(";LAYER_CHANGE")) {
+    GCodeReader reader;
+    reader.apply_config(config);
+    ToolVisits result;
+    bool       in_tower      = false;
+    bool       tower_feature = false;
+    int        loaded_tool   = -1;
+    const bool parsed        = reader.parse_file(file.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        const auto comment = line.comment();
+        const auto cmd     = line.cmd();
+        if (comment == "LAYER_CHANGE")
             ++result.layer_count;
-        } else if (starts_with(";TYPE:")) {
-            feature = line.substr(6);
-        } else if (starts_with("; WIPE_TOWER_START")) {
+        else if (comment == " local-z phase-b path passes begin")
+            result.has_local_z_passes = true;
+        else if (comment.rfind("TYPE:", 0) == 0)
+            tower_feature = comment == "TYPE:Prime tower";
+        else if (comment == " WIPE_TOWER_START") {
             in_tower = true;
             result.tower_layers.insert(result.layer_count);
-        } else if (starts_with("; WIPE_TOWER_END")) {
+        } else if (comment == " WIPE_TOWER_END")
             in_tower = false;
-        } else if (line.size() > 1 && line[0] == 'T' && std::isdigit(static_cast<unsigned char>(line[1]))) {
-            const int new_tool = std::atoi(line.c_str() + 1);
-            if (result.layer_count > 0 && new_tool != tool)
-                result.visits.push_back({result.layer_count, new_tool, false});
-            tool = new_tool;
-        } else if (starts_with("G1 ") && !result.visits.empty() && !in_tower && feature != "Prime tower") {
-            std::istringstream words(line.substr(0, line.find(';')));
-            bool               moves_xy  = false;
-            double             extrusion = 0.;
-            for (std::string word; words >> word;) {
-                if (word[0] == 'X' || word[0] == 'Y')
-                    moves_xy = true;
-                else if (word[0] == 'E')
-                    extrusion = std::atof(word.c_str() + 1);
+        else if (cmd.size() > 1 && cmd.front() == 'T') {
+            int         tool;
+            const char* end    = cmd.data() + cmd.size();
+            const auto  number = std::from_chars(cmd.data() + 1, end, tool);
+            if (number.ec == std::errc{} && number.ptr == end && tool >= 0 && tool != loaded_tool) {
+                if (result.layer_count > 0)
+                    result.visits.push_back({result.layer_count, tool, false});
+                loaded_tool = tool;
             }
-            if (moves_xy && extrusion > 0.)
-                result.visits.back().prints_object = true;
-        }
-    }
+        } else if (!result.visits.empty() && !in_tower && !tower_feature && line.extruding(state) && line.dist_XY(state) > 0.)
+            result.visits.back().prints_object = true;
+    });
+    REQUIRE(parsed);
     return result;
 }
 
@@ -439,11 +435,8 @@ TEST_CASE("Local-Z layers do not load a tool that has nothing left to print", "[
     ExportFile           output;
     GCodeProcessorResult result;
     print.export_gcode(output.path.string(), &result, nullptr);
-    std::ifstream     stream(output.path.string());
-    const std::string gcode((std::istreambuf_iterator<char>(stream)), {});
-    REQUIRE(gcode.find("local-z phase-b path passes begin") != std::string::npos);
-
-    const ToolVisits visits = read_tool_visits(gcode);
+    const ToolVisits visits = read_tool_visits(output, config);
+    REQUIRE(visits.has_local_z_passes);
     REQUIRE(visits.layer_count > 5);
     size_t idle_visits = 0;
     for (const ToolVisit& visit : visits.visits)
@@ -657,8 +650,7 @@ TEST_CASE("Local-Z nominal infill only loads tools with surviving paths", "[Loca
     ExportFile           output;
     GCodeProcessorResult result;
     print.export_gcode(output.path.string(), &result, nullptr);
-    std::ifstream    stream(output.path.string());
-    const ToolVisits visits = read_tool_visits(std::string(std::istreambuf_iterator<char>(stream), {}));
+    const ToolVisits visits = read_tool_visits(output, config);
     REQUIRE(visits.layer_count > 5);
     REQUIRE_FALSE(visits.visits.empty());
     for (const ToolVisit& visit : visits.visits)

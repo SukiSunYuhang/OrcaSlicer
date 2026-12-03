@@ -1458,15 +1458,16 @@ GCodeString WipeTowerIntegration::prime(GCode& gcodegen)
     return gcode;
 }
 
-// A Local-Z tower visit can print above both the incoming and outgoing object passes.
-// Use the full layer as the reference for the toolchange and carry the return lift to the next extrusion.
-static void lift_for_local_z_tower_travel(GCodeString& gcode, GCode& generator, double layer_z, double destination_z)
+static constexpr std::string_view LOCAL_Z_TOWER_TRAVEL_COMMENT = "Local-Z travel above the wipe tower";
+
+// Carry the lift above the obstacle until the nozzle reaches its destination and unretracts.
+static void lift_for_local_z_travel(GCodeString& gcode, GCode& generator, double obstacle_z, double destination_z, std::string_view comment)
 {
     GCodeWriter& writer = generator.writer();
     gcode += generator.retract();
     const double clearance = std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM, writer.configured_z_hop(writer.get_position().z()));
-    const double travel_z  = std::min(layer_z + clearance, generator.config().printable_height.value);
-    writer.lift_for_travel(gcode, travel_z, destination_z, "Local-Z travel above the wipe tower");
+    const double travel_z  = std::min(obstacle_z + clearance, generator.config().printable_height.value);
+    writer.lift_for_travel(gcode, travel_z, destination_z, comment);
 }
 
 GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, bool finish_layer,
@@ -1841,10 +1842,10 @@ GCodeString WipeTowerIntegration::finish_local_z_toolchanges(GCode& gcodegen, do
         BOOST_LOG_TRIVIAL(debug) << "Emitting trailing preplanned Local-Z wipe tower transition"
                                  << " layer_idx=" << m_layer_idx << " local_z_tool_change_idx=" << (local_z_tool_change_idx - 1)
                                  << " initial_tool=" << local_z_tcr.initial_tool << " new_tool=" << local_z_tcr.new_tool;
-        lift_for_local_z_tower_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z);
+        lift_for_local_z_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
         gcode += gcodegen.is_BBL_Printer() ? append_tcr(gcodegen, local_z_tcr, int(local_z_tcr.new_tool), local_z_nominal_layer_z) :
                                              append_tcr2(gcodegen, local_z_tcr, int(local_z_tcr.new_tool), local_z_nominal_layer_z);
-        lift_for_local_z_tower_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z);
+        lift_for_local_z_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
     }
     return gcode;
 }
@@ -6470,18 +6471,6 @@ LayerResult GCode::process_layer(const Print& print,
                     local_z_pass_refs.push_back(LocalZPassRef{layer_to_print_idx, &bucket});
             }
         }
-        std::sort(local_z_pass_refs.begin(), local_z_pass_refs.end(), [](const LocalZPassRef& lhs, const LocalZPassRef& rhs) {
-            assert(lhs.bucket != nullptr && rhs.bucket != nullptr);
-            assert(lhs.bucket->plan != nullptr && rhs.bucket->plan != nullptr);
-            if (lhs.bucket->plan->print_z != rhs.bucket->plan->print_z)
-                return lhs.bucket->plan->print_z < rhs.bucket->plan->print_z;
-            if (lhs.layer_to_print_idx != rhs.layer_to_print_idx)
-                return lhs.layer_to_print_idx < rhs.layer_to_print_idx;
-            return lhs.bucket->plan->pass_index < rhs.bucket->plan->pass_index;
-        });
-    }
-
-    if (local_z_perimeter_phase_b_enabled) {
         BOOST_LOG_TRIVIAL(info) << "Local-Z phase-b prepared"
                                 << " print_z=" << print_z
                                 << " path_passes=" << local_z_pass_refs.size();
@@ -6557,9 +6546,10 @@ LayerResult GCode::process_layer(const Print& print,
             m_writer.add_object_end_labels(gcode);
             if (has_wipe_tower && m_wipe_tower) {
                 if (m_writer.need_toolchange(extruder_id)) {
-                    lift_for_local_z_tower_travel(gcode, *this, nominal_layer_z, nominal_layer_z);
+                    lift_for_local_z_travel(gcode, *this, nominal_layer_z, nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
                     gcode += m_wipe_tower->tool_change(*this, int(extruder_id), false, true, nominal_layer_z);
-                    lift_for_local_z_tower_travel(gcode, *this, nominal_layer_z, toolchange_print_z + m_config.z_offset.value);
+                    lift_for_local_z_travel(gcode, *this, nominal_layer_z, toolchange_print_z + m_config.z_offset.value,
+                                            LOCAL_Z_TOWER_TRAVEL_COMMENT);
                 }
                 // Local-Z phase-b uses the wipe tower outside the normal per-layer
                 // extruder loop, so mirror the usual toolchange bookkeeping here.
@@ -6611,11 +6601,7 @@ LayerResult GCode::process_layer(const Print& print,
             // bounding box, but a travel to or from it may cross them.
             const bool below_printed_pass = pass_z + EPSILON < local_z_highest_pass_z;
             const auto lift_above_passes_printed_ahead = [&]() {
-                gcode += this->retract(false, false, LiftType::NormalLift);
-                const double clearance = std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM,
-                                                    m_writer.configured_z_hop(m_writer.get_position().z()));
-                const double travel_z  = std::min(local_z_highest_pass_z + clearance, print.config().printable_height.value);
-                m_writer.lift_for_travel(gcode, travel_z, pass_z, "Local-Z travel above the passes printed ahead");
+                lift_for_local_z_travel(gcode, *this, local_z_highest_pass_z, pass_z, "Local-Z travel above the passes printed ahead");
             };
             if (!below_printed_pass && std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
                 gcode += this->retract(false, false, LiftType::NormalLift);
