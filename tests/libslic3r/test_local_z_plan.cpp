@@ -5,6 +5,7 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/LocalZ/LocalZHeight.hpp"
 #include "libslic3r/LocalZ/LocalZPassOrder.hpp"
@@ -577,6 +578,65 @@ TEST_CASE("Local-Z dedicated tower filament extrudes at each nominal height", "[
     REQUIRE(parsed);
     REQUIRE(tower_planes.size() > 5);
     CHECK(max_height_error <= 0.001);
+}
+
+TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    SECTION("Zero Z-hop") {}
+    SECTION("Configured Z-hop") { config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.4); }
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+
+    GCodeReader reader;
+    reader.apply_config(config);
+    BoundingBoxf footprint;
+    bool         in_tower                = false;
+    double       tower_z                 = 0.;
+    size_t       lower_object_extrusions = 0;
+    double       max_penetration         = 0.;
+    const bool   parsed = reader.parse_file(output.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        if (line.raw().rfind(";Z:", 0) == 0)
+            footprint.reset();
+        else if (line.comment() == " WIPE_TOWER_START")
+            in_tower = true;
+        else if (line.comment() == " WIPE_TOWER_END")
+            in_tower = false;
+        if (!(line.cmd_is("G0") || line.cmd_is("G1")) || !(line.has_x() || line.has_y() || line.has_z()))
+            return;
+
+        const Vec2d  start(state.x(), state.y());
+        const Vec2d  delta(line.dist_X(state), line.dist_Y(state));
+        const double dz    = line.dist_Z(state);
+        const double end_z = state.z() + dz;
+        if (footprint.defined && std::min(double(state.z()), end_z) < tower_z - 0.001) {
+            // Clip the whole move to the printed tower footprint so a sloping approach or departure is checked at its lowest point.
+            std::pair<double, double> interval;
+            if (Geometry::liang_barsky_line_clipping_interval(start, delta, footprint, interval)) {
+                const double lowest = state.z() + std::min(interval.first * dz, interval.second * dz);
+                max_penetration     = std::max(max_penetration, tower_z - lowest);
+            }
+            if (!in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON)
+                ++lower_object_extrusions;
+        }
+        if (in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON) {
+            footprint.merge(start);
+            footprint.merge(Vec2d(start + delta));
+            tower_z = end_z;
+        }
+    });
+    REQUIRE(parsed);
+    REQUIRE(lower_object_extrusions > 0);
+    CHECK(max_penetration <= 0.001);
 }
 
 TEST_CASE("Local-Z nominal infill only loads tools with surviving paths", "[LocalZ][WipeTower][GCode]")
