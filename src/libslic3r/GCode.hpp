@@ -306,7 +306,7 @@ public:
     bool is_BBL_Printer();
 
     // SoftFever
-    std::string set_object_info(Print* print);
+    std::string set_object_info(Print* print, bool emit_cancel_commands = true);
 
     // append full config to the given string
     static void append_full_config(const Print& print, std::string& str);
@@ -532,6 +532,10 @@ private:
         //BBS: Unique id to label object to support skiping during printing
         const size_t             label_object_id;
 	};
+
+    void set_instance_origin(const InstanceToPrint& instance);
+    void queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor);
+    void queue_object_end_label(const InstanceToPrint& instance, GCodeFlavor flavor);
 
 	std::vector<InstanceToPrint> sort_print_object_instances(
 		std::vector<ObjectByExtruder> 					&objects_by_extruder,

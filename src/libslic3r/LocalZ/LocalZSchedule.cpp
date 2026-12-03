@@ -98,7 +98,6 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
         std::vector<unsigned int> remaining;
         size_t                    successor = size_t(-1);
         bool                      ready     = false;
-        bool                      completed = false;
     };
     std::vector<PassState>                                   states;
     std::map<std::pair<size_t, size_t>, std::vector<size_t>> chains;
@@ -125,11 +124,10 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
 
     LocalZSchedule result;
     result.final_extruder = starting_extruder;
-    size_t completed      = 0;
+    size_t     completed  = 0;
     const auto complete   = [&](size_t idx) {
-        auto& state     = states[idx];
-        state.ready     = false;
-        state.completed = true;
+        auto& state = states[idx];
+        state.ready = false;
         ++completed;
         if (state.successor != size_t(-1))
             states[state.successor].ready = true;
@@ -141,10 +139,10 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
         const LocalZSchedulePass& pass = passes[states[candidate].source];
         if (pass.print_z > spacing->max_early_print_z + EPSILON)
             return false;
-        for (size_t other = 0; other < states.size(); ++other) {
-            if (other == candidate || states[other].completed)
+        for (const auto& other : states) {
+            if (other.remaining.empty())
                 continue;
-            const LocalZSchedulePass& below = passes[states[other].source];
+            const LocalZSchedulePass& below = passes[other.source];
             if (below.print_z >= pass.print_z - EPSILON)
                 continue;
             if (below.object_layer == pass.object_layer || pass.print_z - below.print_z > spacing->max_step + EPSILON ||
@@ -156,10 +154,10 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
     while (completed < states.size()) {
         double ready_z = std::numeric_limits<double>::infinity();
         for (const auto& state : states)
-            if (state.ready && !state.completed)
+            if (state.ready)
                 ready_z = std::min(ready_z, passes[state.source].print_z);
         const auto ready = [&](const PassState& state) {
-            return state.ready && !state.completed && std::abs(passes[state.source].print_z - ready_z) <= EPSILON;
+            return state.ready && std::abs(passes[state.source].print_z - ready_z) <= EPSILON;
         };
         std::vector<unsigned int> tools;
         for (const auto& state : states)
@@ -181,7 +179,7 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
             for (unsigned int tool : tools) {
                 size_t ready_count = 0, future_count = 0;
                 for (const auto& state : states)
-                    if (!state.completed && contains(state.remaining, tool)) {
+                    if (contains(state.remaining, tool)) {
                         ++future_count;
                         if (ready(state))
                             ++ready_count;
@@ -228,7 +226,7 @@ LocalZSchedule build_local_z_schedule(const std::vector<LocalZSchedulePass>& pas
                 taken = false;
                 for (size_t i = 0; i < states.size(); ++i) {
                     auto& state = states[i];
-                    if (!state.ready || state.completed || passes[state.source].print_z <= ready_z + EPSILON)
+                    if (!state.ready || passes[state.source].print_z <= ready_z + EPSILON)
                         continue;
                     auto found = std::find(state.remaining.begin(), state.remaining.end(), unsigned(chosen));
                     if (found == state.remaining.end() || !may_print_ahead(i))

@@ -2977,9 +2977,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream& file, ThumbnailsGenerato
 
     file.write_format("; EXECUTABLE_BLOCK_START\n");
 
-    // SoftFever
-    if (m_enable_exclude_object)
-        file.write(set_object_info(&print));
+    if (m_enable_exclude_object || m_config.gcode_label_objects)
+        file.write(set_object_info(&print, m_enable_exclude_object));
 
     // adds tags for time estimators
     file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::First_Line_M73_Placeholder).c_str());
@@ -5370,6 +5369,53 @@ const std::string& GCode::cached_instance_name(const PrintObject* object, size_t
     return found->second;
 }
 
+void GCode::set_instance_origin(const InstanceToPrint& instance)
+{
+    const Point&                               offset = instance.print_object.instances()[instance.instance_id].shift;
+    const std::pair<const PrintObject*, Point> copy{&instance.print_object, offset};
+    if (m_last_obj_copy != copy) {
+        m_avoid_crossing_perimeters.use_external_mp_once();
+        m_last_obj_copy = copy;
+    }
+    // Brim extrusion can reset the origin even when the object copy stays the same.
+    set_origin(unscale(offset));
+}
+
+void GCode::queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor)
+{
+    if (!m_enable_exclude_object)
+        return;
+
+    const auto& copy = instance.print_object.instances()[instance.instance_id];
+    if (is_BBL_Printer()) {
+        m_writer.set_object_start_str("; start printing object, unique label id: " + std::to_string(instance.label_object_id) + "\nM624 " +
+                                      _encode_label_ids_to_base64({instance.label_object_id}) + "\n");
+    } else if (flavor == gcfKlipper) {
+        m_writer.set_object_start_str("EXCLUDE_OBJECT_START NAME=" + cached_instance_name(&instance.print_object, copy.id) + "\n");
+    } else if (flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware || flavor == gcfRepRapFirmware) {
+        m_writer.set_object_start_str("M486 S" + std::to_string(copy.unique_id) + "\n");
+    }
+}
+
+void GCode::queue_object_end_label(const InstanceToPrint& instance, GCodeFlavor flavor)
+{
+    // A pending start means the writer emitted no labeled extrusion for this object.
+    if (!m_writer.is_object_start_str_empty()) {
+        m_writer.set_object_start_str("");
+        return;
+    }
+    if (!m_enable_exclude_object)
+        return;
+
+    if (is_BBL_Printer()) {
+        m_writer.set_object_end_str("; stop printing object, unique label id: " + std::to_string(instance.label_object_id) + "\nM625\n");
+    } else if (flavor == gcfKlipper) {
+        const auto& copy = instance.print_object.instances()[instance.instance_id];
+        m_writer.set_object_end_str("EXCLUDE_OBJECT_END NAME=" + cached_instance_name(&instance.print_object, copy.id) + "\n");
+    } else if (flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware || flavor == gcfRepRapFirmware) {
+        m_writer.set_object_end_str("M486 S-1\n");
+    }
+}
 
 GCodeString GCode::generate_skirt(const Print&                     print,
                                   const ExtrusionEntityCollection& skirt,
@@ -6491,57 +6537,15 @@ LayerResult GCode::process_layer(const Print& print,
             layer_extruders.emplace_back(by_extruder_entry.first);
     }
 
-    const double nominal_layer_z          = print_z + m_config.z_offset.value;
-    int          nominal_layer_start_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
+    const GCodeFlavor gcode_flavor                 = print.config().gcode_flavor.value;
+    const double      nominal_layer_z              = print_z + m_config.z_offset.value;
+    int               nominal_layer_start_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
 
     if (!local_z_pass_refs.empty()) {
-        int  local_z_phase_b_active_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
         BOOST_LOG_TRIVIAL(info) << "Local-Z phase-b emitting"
                                 << " print_z=" << print_z
                                 << " path_passes=" << local_z_pass_refs.size();
         gcode += "; local-z phase-b path passes begin\n";
-        auto local_z_object_start = [&](const InstanceToPrint& instance_to_print) {
-            const auto& inst = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-            if (!m_enable_exclude_object)
-                return;
-            if (is_BBL_Printer()) {
-                m_writer.set_object_start_str(std::string("; start printing object, unique label id: ") +
-                                              std::to_string(instance_to_print.label_object_id) + "\n" + "M624 " +
-                                              _encode_label_ids_to_base64({instance_to_print.label_object_id}) + "\n");
-            }
-            else {
-                const auto gflavor = print.config().gcode_flavor.value;
-                if (gflavor == gcfKlipper) {
-                    m_writer.set_object_start_str(std::string("EXCLUDE_OBJECT_START NAME=") +
-                                                  cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                }
-                else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                    m_writer.set_object_start_str(std::string("M486 S") + std::to_string(inst.unique_id) + "\n");
-                }
-            }
-        };
-        auto local_z_object_end = [&](const InstanceToPrint& instance_to_print) {
-            const auto& inst = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-            if (!m_writer.is_object_start_str_empty()) {
-                m_writer.set_object_start_str("");
-            }
-            else if (m_enable_exclude_object) {
-                if (is_BBL_Printer()) {
-                    m_writer.set_object_end_str(std::string("; stop printing object, unique label id: ") +
-                                                std::to_string(instance_to_print.label_object_id) + "\n" + "M625\n");
-                }
-                else {
-                    const auto gflavor = print.config().gcode_flavor.value;
-                    if (gflavor == gcfKlipper) {
-                        m_writer.set_object_end_str(std::string("EXCLUDE_OBJECT_END NAME=") +
-                                                    cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                    }
-                    else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                        m_writer.set_object_end_str(std::string("M486 S-1\n"));
-                    }
-                }
-            }
-        };
         auto emit_local_z_toolchange = [&](unsigned int extruder_id, double toolchange_print_z) {
             m_writer.add_object_end_labels(gcode);
             if (has_wipe_tower && m_wipe_tower) {
@@ -6640,24 +6644,18 @@ LayerResult GCode::process_layer(const Print& print,
                 m_config.reduce_crossing_wall.value = false;
                 m_avoid_crossing_perimeters.disable_once();
 
-                const auto& inst  = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-                const Point& offset = inst.shift;
-                std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                if (m_last_obj_copy != this_object_copy)
-                    m_avoid_crossing_perimeters.use_external_mp_once();
-                m_last_obj_copy = this_object_copy;
-                this->set_origin(unscale(offset));
+                set_instance_origin(instance_to_print);
 
                 if (below_printed_pass)
                     lift_above_passes_printed_ahead();
-                local_z_object_start(instance_to_print);
+                queue_object_start_label(instance_to_print, gcode_flavor);
                 for (ObjectByExtruder::Island& island : instance_to_print.object_by_extruder.islands) {
                     this->extrude_perimeters(gcode, print, island.by_region, first_layer, false);
                     this->extrude_infill(gcode, print, island.by_region, false);
                     this->extrude_perimeters(gcode, print, island.by_region, first_layer, true);
                     this->extrude_infill(gcode, print, island.by_region, true);
                 }
-                local_z_object_end(instance_to_print);
+                queue_object_end_label(instance_to_print, gcode_flavor);
                 m_config.reduce_crossing_wall.value = saved_reduce_crossing_wall;
             }
             // Whatever comes next, another pass, the prime tower or the next layer, starts its travel up there too.
@@ -6677,7 +6675,7 @@ LayerResult GCode::process_layer(const Print& print,
                                        local_z_bucket_extruders(*ref.bucket)});
         }
         const LocalZObjectSpacing local_z_spacing = local_z_object_spacing(layers, print.config());
-        const auto schedule = build_local_z_schedule(schedule_inputs, local_z_phase_b_active_extruder, &local_z_spacing);
+        const auto schedule = build_local_z_schedule(schedule_inputs, nominal_layer_start_extruder, &local_z_spacing);
         if (schedule.used_dependency_fallback)
             BOOST_LOG_TRIVIAL(warning) << "Local-Z emission scheduler used height-order fallback";
         for (const auto& phase : schedule.phases) {
@@ -6685,13 +6683,12 @@ LayerResult GCode::process_layer(const Print& print,
             for (size_t pass_index : phase.passes)
                 emit_local_z_pass_for_extruder(local_z_pass_refs[pass_index], phase.extruder_id);
         }
-        local_z_phase_b_active_extruder = schedule.final_extruder;
+        nominal_layer_start_extruder = schedule.final_extruder;
 
         if (has_wipe_tower && m_wipe_tower) {
             gcode += m_wipe_tower->finish_local_z_toolchanges(*this, print_z + m_config.z_offset.value);
-            local_z_phase_b_active_extruder = m_writer.extruder() != nullptr ? int(m_writer.extruder()->id()) : -1;
+            nominal_layer_start_extruder = m_writer.extruder() != nullptr ? int(m_writer.extruder()->id()) : -1;
         }
-        nominal_layer_start_extruder = local_z_phase_b_active_extruder;
 
         m_writer.add_object_end_labels(gcode);
         if (std::abs(m_writer.get_position().z() - nominal_layer_z) > EPSILON) {
@@ -6940,23 +6937,7 @@ LayerResult GCode::process_layer(const Print& print,
                     gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " + std::to_string(inst.id) + "\n";
                 }
-                // exclude objects
-                if (m_enable_exclude_object) {
-                    if (is_BBL_Printer()) {
-                        m_writer.set_object_start_str(std::string("; start printing object, unique label id: ") +
-                                                      std::to_string(instance_to_print.label_object_id) + "\n" + "M624 " +
-                                                      _encode_label_ids_to_base64({instance_to_print.label_object_id}) + "\n");
-                    } else {
-                        const auto gflavor = print.config().gcode_flavor.value;
-                        if (gflavor == gcfKlipper) {
-                            m_writer.set_object_start_str(std::string("EXCLUDE_OBJECT_START NAME=") +
-                                                          cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                        } else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                            std::string str = std::string("M486 S") + std::to_string(inst.unique_id) + "\n";
-                            m_writer.set_object_start_str(str);
-                        }
-                    }
-                }
+                queue_object_start_label(instance_to_print, gcode_flavor);
 
                 // Orca(#7946): set current obj regardless of the `enable_overhang_speed` value, because
                 // `enable_overhang_speed` is a PrintRegionConfig and here we don't have a region yet.
@@ -6964,13 +6945,7 @@ LayerResult GCode::process_layer(const Print& print,
                 // checking anything here.
                 m_extrusion_quality_estimator.set_current_object(&instance_to_print.print_object);
 
-                // When starting a new object, use the external motion planner for the first travel move.
-                const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                if (m_last_obj_copy != this_object_copy)
-                    m_avoid_crossing_perimeters.use_external_mp_once();
-                m_last_obj_copy = this_object_copy;
-                this->set_origin(unscale(offset));
+                set_instance_origin(instance_to_print);
                 if (instance_to_print.object_by_extruder.support != nullptr) {
                     m_layer                  = layers[instance_to_print.layer_id].support_layer;
                     m_object_layer_over_raft = false;
@@ -6988,13 +6963,7 @@ LayerResult GCode::process_layer(const Print& print,
                         m_avoid_crossing_perimeters.disable_once();
                         this->m_objSupportsWithBrim.erase(instance_to_print.print_object.id());
                     }
-                    // When starting a new object, use the external motion planner for the first travel move.
-                    const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                    std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                    if (m_last_obj_copy != this_object_copy)
-                        m_avoid_crossing_perimeters.use_external_mp_once();
-                    m_last_obj_copy = this_object_copy;
-                    this->set_origin(unscale(offset));
+                    set_instance_origin(instance_to_print);
                     ExtrusionEntityCollection support_eec;
 
                     // BBS
@@ -7052,13 +7021,7 @@ LayerResult GCode::process_layer(const Print& print,
                                                                                    static_cast<unsigned int>(instance_to_print.instance_id),
                                                                                    extruder_id, print_wipe_extrusions != 0) :
                                                          island.by_region;
-                    // When starting a new object, use the external motion planner for the first travel move.
-                    const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                    std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                    if (m_last_obj_copy != this_object_copy)
-                        m_avoid_crossing_perimeters.use_external_mp_once();
-                    m_last_obj_copy = this_object_copy;
-                    this->set_origin(unscale(offset));
+                    set_instance_origin(instance_to_print);
                     // FIXME the following code prints regions in the order they are defined, the path is not optimized in any way.
 
                     auto has_infill = [](const std::vector<ObjectByExtruder::Island::Region>& by_region) {
@@ -7102,24 +7065,7 @@ LayerResult GCode::process_layer(const Print& print,
                     gcode += std::string("; stop printing object ") + instance_to_print.print_object.model_object()->name +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " + std::to_string(inst.id) + "\n";
                 }
-                // exclude objects
-                // Don't set m_gcode_label_objects_end if you don't had to write the m_gcode_label_objects_start.
-                if (!m_writer.is_object_start_str_empty()) {
-                    m_writer.set_object_start_str("");
-                } else if (m_enable_exclude_object) {
-                    if (is_BBL_Printer()) {
-                        m_writer.set_object_end_str(std::string("; stop printing object, unique label id: ") +
-                                                    std::to_string(instance_to_print.label_object_id) + "\n" + "M625\n");
-                    } else {
-                        const auto gflavor = print.config().gcode_flavor.value;
-                        if (gflavor == gcfKlipper) {
-                            m_writer.set_object_end_str(std::string("EXCLUDE_OBJECT_END NAME=") +
-                                                        cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                        } else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                            m_writer.set_object_end_str(std::string("M486 S-1\n"));
-                        }
-                    }
-                }
+                queue_object_end_label(instance_to_print, gcode_flavor);
             }
         }
     }
@@ -9612,16 +9558,25 @@ inline std::string polygon_to_string(const Polygon& polygon, Print* print, bool 
     gcode << "]";
     return gcode.str();
 }
-// this function iterator PrintObject and assign a seqential id to each object.
-// this id is used to generate unique object id for each object.
-std::string GCode::set_object_info(Print* print)
+std::string GCode::set_object_info(Print* print, bool emit_cancel_commands)
 {
+    // Ordinary object comments also use these IDs, including on printers with their own cancellation commands.
+    size_t object_id = 0;
+    size_t unique_id = 0;
+    for (PrintObject* object : print->objects()) {
+        object->set_id(object_id++);
+        size_t copy_id = 0;
+        for (PrintInstance& instance : object->instances()) {
+            instance.id        = copy_id++;
+            instance.unique_id = unique_id++;
+        }
+    }
+
     const auto gflavor = print->config().gcode_flavor.value;
-    if (print->is_BBL_printer() ||
+    if (!emit_cancel_commands || print->is_BBL_printer() ||
         (gflavor != gcfKlipper && gflavor != gcfMarlinLegacy && gflavor != gcfMarlinFirmware && gflavor != gcfRepRapFirmware))
         return "";
     std::ostringstream gcode;
-    size_t             object_id = 0;
     // Orca: check if we are in pa calib mode
     if (print->calib_mode() == CalibMode::Calib_PA_Line || print->calib_mode() == CalibMode::Calib_PA_Pattern) {
         BoundingBoxf bbox_bed(print->config().printable_area.values);
@@ -9635,13 +9590,8 @@ std::string GCode::set_object_info(Print* print)
               << "Orca-PA-Calibration-Test"
               << " CENTER=" << 0 << "," << 0 << " POLYGON=" << polygon_to_string(polygon_bed, print, true) << "\n";
     } else {
-        size_t unique_id = 0;
         for (PrintObject* object : print->objects()) {
-            object->set_id(object_id++);
-            size_t inst_id = 0;
             for (PrintInstance& inst : object->instances()) {
-                inst.unique_id = unique_id++;
-                inst.id        = inst_id++;
                 auto bbox      = inst.get_bounding_box();
                 auto center    = print->translate_to_print_space(Vec2d(bbox.center().x(), bbox.center().y()));
                 const auto& inst_name = cached_instance_name(object, inst.id);
