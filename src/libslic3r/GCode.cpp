@@ -2130,6 +2130,31 @@ std::vector<GCode::LayerToPrint> GCode::collect_layers_to_print(const PrintObjec
     return layers_to_print;
 }
 
+LocalZObjectSpacing GCode::local_z_object_spacing(const std::vector<LayerToPrint>& layers)
+{
+    LocalZObjectSpacing spacing;
+    spacing.clearance = scale_(LOCAL_Z_EARLY_PASS_CLEARANCE_MM);
+    spacing.max_step  = LOCAL_Z_EARLY_PASS_MAX_STEP_MM;
+    spacing.footprints.resize(layers.size());
+    for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx) {
+        const LayerToPrint& layer = layers[layer_idx];
+        if (layer.object_layer == nullptr)
+            continue;
+        // The instances printed for this layer, see sort_print_object_instances(). The box covers the whole object,
+        // so it holds every extrusion of the object at any height.
+        const PrintObject* object = layer.original_object != nullptr ? layer.original_object : layer.object();
+        if (object == nullptr)
+            continue;
+        const BoundingBox object_box = object->bounding_box();
+        for (const PrintInstance& instance : object->instances()) {
+            BoundingBox box = object_box;
+            box.translate(instance.shift);
+            spacing.footprints[layer_idx].emplace_back(box);
+        }
+    }
+    return spacing;
+}
+
 // Prepare for non-sequential printing of multiple objects: Support resp. object layers with nearly identical print_z
 // will be printed for  all objects at once.
 // Return a list of <print_z, per object LayerToPrint> items.
@@ -6537,6 +6562,9 @@ LayerResult GCode::process_layer(const Print& print,
             }
         };
 
+        // The tallest pass printed so far at this print height. The schedule may print a pass of one object ahead of
+        // lower passes of other objects (see build_local_z_schedule()), and the nozzle must not come down near it.
+        double local_z_highest_pass_z = -std::numeric_limits<double>::infinity();
         auto emit_local_z_pass_for_extruder = [&](const LocalZPassRef& pass_ref, unsigned int local_extruder_id) {
             assert(pass_ref.bucket != nullptr && pass_ref.bucket->plan != nullptr);
             auto by_extruder_it = pass_ref.bucket->by_extruder.find(local_extruder_id);
@@ -6566,11 +6594,26 @@ LayerResult GCode::process_layer(const Print& print,
                                      << " pass_flow_height=" << pass_plan.flow_height
                                      << " extruder=" << local_extruder_id;
             m_writer.add_object_end_labels(gcode);
-            if (std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
+            // A pass printed ahead stands above this one. The nozzle then travels to and from each instance above the
+            // passes printed ahead: it rises where it is, inside an instance or far from those passes, and comes down
+            // only at the start of the next extrusion, where unretract() undoes the lift. The schedule printed those
+            // passes only on objects well away from this one, and the travels within an instance stay inside its
+            // bounding box, but a travel to or from it may cross them.
+            const bool below_printed_pass = pass_z + EPSILON < local_z_highest_pass_z;
+            const auto lift_above_passes_printed_ahead = [&]() {
+                gcode += this->retract(false, false, LiftType::NormalLift);
+                const double z_hop = m_writer.extruder() != nullptr ?
+                                         get_value_at(m_config, m_config.z_hop, ConfigFlowDomain::Filament, m_writer.extruder()->id()) :
+                                         0.;
+                const double travel_z = local_z_highest_pass_z + std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM, z_hop);
+                m_writer.lift_for_travel(gcode, travel_z, pass_z, "Local-Z travel above the passes printed ahead");
+            };
+            if (!below_printed_pass && std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
                 gcode += this->retract(false, false, LiftType::NormalLift);
                 m_writer.travel_to_z(gcode, pass_z, "Local-Z path pass");
             }
-            if (std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
+            // A lift still pending from the pass before is undone at the start of this one.
+            if (!below_printed_pass && std::abs(m_writer.get_position().z() - m_writer.get_zhop() - pass_z) > EPSILON) {
                 BOOST_LOG_TRIVIAL(warning) << "Local-Z pass z restore"
                                            << " print_z=" << print_z
                                            << " layer_id=" << pass_plan.layer_id
@@ -6610,6 +6653,8 @@ LayerResult GCode::process_layer(const Print& print,
                 m_last_obj_copy = this_object_copy;
                 this->set_origin(unscale(offset));
 
+                if (below_printed_pass)
+                    lift_above_passes_printed_ahead();
                 local_z_object_start(instance_to_print);
                 for (ObjectByExtruder::Island& island : instance_to_print.object_by_extruder.islands) {
                     this->extrude_perimeters(gcode, print, island.by_region, first_layer, false);
@@ -6620,7 +6665,11 @@ LayerResult GCode::process_layer(const Print& print,
                 local_z_object_end(instance_to_print);
                 m_config.reduce_crossing_wall.value = saved_reduce_crossing_wall;
             }
+            // Whatever comes next, another pass, the prime tower or the next layer, starts its travel up there too.
+            if (below_printed_pass && !instances_to_print.empty())
+                lift_above_passes_printed_ahead();
 
+            local_z_highest_pass_z = std::max(local_z_highest_pass_z, pass_z);
             m_nominal_z   = saved_nominal_z;
             m_last_layer_z = saved_last_layer_z;
         };
@@ -6632,7 +6681,8 @@ LayerResult GCode::process_layer(const Print& print,
             schedule_inputs.push_back({ref.layer_to_print_idx, plan.pass_index, plan.print_z, plan.dependency_group, plan.dependency_order,
                                        local_z_bucket_extruders(*ref.bucket)});
         }
-        const auto schedule = build_local_z_schedule(schedule_inputs, local_z_phase_b_active_extruder);
+        const LocalZObjectSpacing local_z_spacing = local_z_object_spacing(layers);
+        const auto schedule = build_local_z_schedule(schedule_inputs, local_z_phase_b_active_extruder, &local_z_spacing);
         if (schedule.used_dependency_fallback)
             BOOST_LOG_TRIVIAL(warning) << "Local-Z emission scheduler used height-order fallback";
         for (const auto& phase : schedule.phases) {

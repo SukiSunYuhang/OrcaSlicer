@@ -41,6 +41,7 @@ namespace Slic3r {
 
 // Forward declarations.
 class GCode;
+struct LocalZObjectSpacing;
 
 namespace { struct Item; }
 struct PrintInstance;
@@ -387,6 +388,9 @@ private:
 
     static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);
+    // Where the objects of one print height stand, for the Local-Z schedule. The prime tower planner and the export
+    // must build it the same way, so that they schedule the same tool changes.
+    static LocalZObjectSpacing local_z_object_spacing(const std::vector<LayerToPrint>& layers);
 
     GCodeString generate_skirt(const Print &print,
         const ExtrusionEntityCollection &skirt,

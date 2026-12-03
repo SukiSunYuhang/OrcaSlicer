@@ -203,7 +203,8 @@ static std::vector<LocalZWipeTowerPassRef> collect_local_z_wipe_tower_passes(con
 }
 
 static std::vector<LocalZWipeTowerToolchange> collect_local_z_wipe_tower_toolchanges(const std::vector<LocalZWipeTowerPassRef>& pass_refs,
-                                                                                     int start_extruder)
+                                                                                     int                                        start_extruder,
+                                                                                     const LocalZObjectSpacing&                 spacing)
 {
     std::vector<LocalZSchedulePass> inputs;
     inputs.reserve(pass_refs.size());
@@ -212,7 +213,8 @@ static std::vector<LocalZWipeTowerToolchange> collect_local_z_wipe_tower_toolcha
         inputs.push_back(
             {ref.layer_to_print_idx, plan.pass_index, plan.print_z, plan.dependency_group, plan.dependency_order, ref.extruders});
     }
-    const auto schedule = build_local_z_schedule(inputs, start_extruder);
+    // The same spacing as GCode::process_layer(), so that the export finds every tool change planned here.
+    const auto schedule = build_local_z_schedule(inputs, start_extruder, &spacing);
     if (schedule.used_dependency_fallback)
         BOOST_LOG_TRIVIAL(warning) << "Local-Z wipe tower scheduler used height-order fallback";
     std::vector<LocalZWipeTowerToolchange> toolchanges;
@@ -3772,7 +3774,8 @@ void Print::_make_wipe_tower()
 
                 if (layers_with_same_print_z != nullptr) {
                     const std::vector<LocalZWipeTowerToolchange> local_z_toolchanges =
-                        collect_local_z_wipe_tower_toolchanges(local_z_passes[layers_to_print_idx], int(current_extruder_id));
+                        collect_local_z_wipe_tower_toolchanges(local_z_passes[layers_to_print_idx], int(current_extruder_id),
+                                                               GCode::local_z_object_spacing(*layers_with_same_print_z));
                     for (const LocalZWipeTowerToolchange &toolchange : local_z_toolchanges) {
                         wipe_tower.plan_local_z_toolchange((float) layer_tools.print_z, (float) layer_tools.wipe_tower_layer_height,
                                                            toolchange.old_tool, toolchange.new_tool, effective_wipe_tower_volume(m_config, toolchange.new_tool));

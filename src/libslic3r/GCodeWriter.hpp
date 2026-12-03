@@ -116,6 +116,9 @@ public:
     std::string unretract(float extra_retract = 0.f);
     std::string lift(LiftType lift_type = LiftType::NormalLift, bool spiral_vase = false);
     std::string unlift();
+    // Rise to travel_z where the nozzle is (never down) and keep the height above nominal_z as a lift: the next travel
+    // stays at that height, and unlift() brings the nozzle down to nominal_z only at its destination.
+    void lift_for_travel(GCodeString& out, double travel_z, double nominal_z, std::string_view comment);
     const Vec3d& get_position() const { return m_pos; }
     Vec3d&       get_position() { return m_pos; }
     void        set_position(const Vec3d& in) { m_pos = in; }

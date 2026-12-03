@@ -1,7 +1,9 @@
 #include "GCodeWriter.hpp"
 #include "CustomGCode.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
+#include <limits>
 #include <iostream>
 #include <cstring>
 #include <locale>
@@ -1153,6 +1155,23 @@ std::string GCodeWriter::lift(LiftType lift_type, bool spiral_vase)
         }
     }
     return "";
+}
+
+void GCodeWriter::lift_for_travel(GCodeString& out, double travel_z, double nominal_z, std::string_view comment)
+{
+    if (travel_z > m_pos(2) + EPSILON)
+        this->_travel_to_z(out, travel_z, comment);
+    // This lift replaces one that a retraction may have requested for the next travel.
+    m_to_lift = 0.;
+    m_lifted  = m_pos(2) - nominal_z;
+    if (m_lifted < EPSILON) {
+        m_lifted = 0.;
+        return;
+    }
+    // will_move_z() keeps a travel to nominal_z at the lifted height only if m_pos(2) - m_lifted does not round above
+    // nominal_z; otherwise the travel would come down on its way.
+    while (m_pos(2) - m_lifted > nominal_z)
+        m_lifted = std::nextafter(m_lifted, std::numeric_limits<double>::infinity());
 }
 
 std::string GCodeWriter::unlift()
