@@ -1,7 +1,9 @@
 #include "GCodeWriter.hpp"
 #include "CustomGCode.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
+#include <limits>
 #include <iostream>
 #include <cstring>
 #include <locale>
@@ -1128,19 +1130,22 @@ std::string GCodeWriter::unretract(float extra_retract)
     return gcode;
 }
 
+double GCodeWriter::configured_z_hop(double print_z) const
+{
+    if (m_extruder == nullptr)
+        return 0.;
+    const auto   id    = m_extruder->id();
+    const double above = config.retract_lift_above.get_at(id);
+    const double below = config.retract_lift_below.get_at(id);
+    return print_z >= above && (below == 0. || print_z <= below) ? get_value_at(config, config.z_hop, ConfigFlowDomain::Filament, id) : 0.;
+}
+
 /*  If this method is called more than once before calling unlift(),
     it will not perform subsequent lifts, even if Z was raised manually
     (i.e. with travel_to_z()) and thus _lifted was reduced. */
 std::string GCodeWriter::lift(LiftType lift_type, bool spiral_vase)
 {
-    // check whether the above/below conditions are met
-    double target_lift = 0;
-    {
-        double above = this->config.retract_lift_above.get_at(m_extruder->id());
-        double below = this->config.retract_lift_below.get_at(m_extruder->id());
-        if (m_pos(2) >= above && (below == 0 || m_pos(2) <= below))
-            target_lift = get_value_at(this->config, this->config.z_hop, ConfigFlowDomain::Filament, m_extruder->id());
-    }
+    const double target_lift = configured_z_hop(m_pos.z());
     // BBS
     if (m_lifted == 0 && m_to_lift == 0 && target_lift > 0) {
         if (spiral_vase) {
@@ -1153,6 +1158,23 @@ std::string GCodeWriter::lift(LiftType lift_type, bool spiral_vase)
         }
     }
     return "";
+}
+
+void GCodeWriter::lift_for_travel(GCodeString& out, double travel_z, double nominal_z, std::string_view comment)
+{
+    if (travel_z > m_pos(2) + EPSILON)
+        this->_travel_to_z(out, travel_z, comment);
+    // This lift replaces one that a retraction may have requested for the next travel.
+    m_to_lift = 0.;
+    m_lifted  = m_pos(2) - nominal_z;
+    if (m_lifted < EPSILON) {
+        m_lifted = 0.;
+        return;
+    }
+    // will_move_z() keeps a travel to nominal_z at the lifted height only if m_pos(2) - m_lifted does not round above
+    // nominal_z; otherwise the travel would come down on its way.
+    while (m_pos(2) - m_lifted > nominal_z)
+        m_lifted = std::nextafter(m_lifted, std::numeric_limits<double>::infinity());
 }
 
 std::string GCodeWriter::unlift()

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -393,4 +394,40 @@ TEST_CASE("Overhang metadata reuse preserves query values and lazy lift decision
     GCodeRegionConfigTestAccess::clear_overhang(generator);
     fixture_object.layers().front()->loverhangs_bbox.offset(1);
     GCodeRegionConfigTestAccess::check_overhang_query(generator, print, 0.0f, 0.6f);
+}
+
+TEST_CASE("Object comments identify each object and copy across firmware labeling modes", "[GCode][ObjectLabels]")
+{
+    const bool bambu = GENERATE(false, true);
+    CAPTURE(bambu);
+
+    Model model;
+    Print print;
+    auto  config = Test::default_print_config();
+    config.set_key_value("gcode_label_objects", new ConfigOptionBool(true));
+    config.set_key_value("exclude_object", new ConfigOptionBool(bambu));
+    Test::init_print({make_cube(3, 3, 1), make_cube(4, 4, 1)}, print, model, config);
+    auto* second_copy = model.objects.front()->add_instance(*model.objects.front()->instances.front());
+    second_copy->set_offset(second_copy->get_offset() + Vec3d(20., 0., 0.));
+    print.apply(model, config);
+    print.is_BBL_printer() = bambu;
+    REQUIRE(print.objects().size() == 2);
+    REQUIRE(print.objects().front()->instances().size() == 2);
+    // Stale IDs make a skipped numbering pass deterministic.
+    for (PrintObject* object : print.objects_mutable()) {
+        object->set_id(97);
+        for (auto& copy : object->instances())
+            copy.id = 98;
+    }
+
+    const auto gcode = Test::gcode(print);
+    for (size_t i = 0; i < print.objects().size(); ++i) {
+        const auto* object = print.objects()[i];
+        for (size_t copy = 0; copy < object->instances().size(); ++copy) {
+            const auto label = object->model_object()->name + " id:" + std::to_string(i) + " copy " + std::to_string(copy) + "\n";
+            CAPTURE(label);
+            CHECK(gcode.find("; printing object " + label) != std::string::npos);
+            CHECK(gcode.find("; stop printing object " + label) != std::string::npos);
+        }
+    }
 }

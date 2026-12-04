@@ -27,6 +27,12 @@ namespace Slic3r {
 
 const static bool g_wipe_into_objects = false;
 
+bool uses_solid_infill_filament(const PrintRegion& region, ExtrusionRole role)
+{
+    // At 100% density, internal solid infill uses the sparse infill assignment.
+    return is_solid_infill(role) && !(role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON);
+}
+
 namespace {
 
 unsigned int resolve_mixed_with_layer_heights(const MixedFilamentManager *mixed_mgr,
@@ -89,21 +95,9 @@ void append_unique_preserve_order(std::vector<unsigned int> &dst, unsigned int v
         dst.emplace_back(value);
 }
 
-bool internal_solid_infill_uses_sparse_filament(const PrintRegion &region, ExtrusionRole role)
-{
-    return role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON;
-}
-
 unsigned int sparse_infill_filament_id_1based(const PrintRegion &region)
 {
     return region.config().sparse_infill_filament.value;
-}
-
-unsigned int infill_filament_id_1based(const LayerTools &layer_tools, const PrintRegion &region, ExtrusionRole role)
-{
-    if (internal_solid_infill_uses_sparse_filament(region, role))
-        return sparse_infill_filament_id_1based(region);
-    return is_solid_infill(role) ? region.config().solid_infill_filament.value : sparse_infill_filament_id_1based(region);
 }
 
 unsigned int grouped_manual_pattern_mixed_filament_id_for_layer(const LayerTools& layer_tools,
@@ -324,9 +318,7 @@ unsigned int LayerTools::extruder(const ExtrusionEntityCollection &extrusions, c
 	assert(region.config().solid_infill_filament.value > 0);
     if (extrusions.has_infill()) {
         const ExtrusionRole role = extrusions.entities.empty() ? erNone : extrusions.entities.front()->role();
-        if (internal_solid_infill_uses_sparse_filament(region, role))
-            return sparse_infill_filament(region);
-        return is_solid_infill(role) ? solid_infill_filament(region) : sparse_infill_filament(region);
+        return uses_solid_infill_filament(region, role) ? solid_infill_filament(region) : sparse_infill_filament(region);
     }
     return wall_filament(region);
 }
@@ -804,9 +796,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                 // fill represents infill extrusions of a single island.
                 const auto *fill = dynamic_cast<const ExtrusionEntityCollection*>(ee);
                 ExtrusionRole role = fill->entities.empty() ? erNone : fill->entities.front()->role();
-                if (internal_solid_infill_uses_sparse_filament(region, role))
-                    has_sparse_infill = true;
-                else if (is_solid_infill(role))
+                if (uses_solid_infill_filament(region, role))
                     has_solid_infill = true;
                 else if (role != erNone)
                     has_sparse_infill = true;
