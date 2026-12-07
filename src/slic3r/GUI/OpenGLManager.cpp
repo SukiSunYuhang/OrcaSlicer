@@ -5,6 +5,7 @@
 #include "I18N.hpp"
 #include "3DScene.hpp"
 
+#include "app_common/SentryWrapper.hpp"
 #include "libslic3r/Platform.hpp"
 
 #include <GL/glew.h>
@@ -103,6 +104,18 @@ void OpenGLManager::GLInfo::detect() const
     *const_cast<std::string*>(&m_glsl_version) = gl_get_string_safe(GL_SHADING_LANGUAGE_VERSION, "N/A");
     *const_cast<std::string*>(&m_vendor) = gl_get_string_safe(GL_VENDOR, "N/A");
     *const_cast<std::string*>(&m_renderer) = gl_get_string_safe(GL_RENDERER, "N/A");
+
+    // Retry detection once an OpenGL context is current.
+    if (m_version == "N/A")
+        return;
+
+    // Publish the active driver to the crash scope before initializing shaders.
+    if (get_sentry_flags()) {
+        set_sentry_tags("gl_vendor", m_vendor);
+        set_sentry_tags("gl_version", m_version);
+        set_sentry_tags("gl_renderer", m_renderer);
+        set_sentry_tags("gl_shading_language_version", m_glsl_version);
+    }
 
     BOOST_LOG_TRIVIAL(info) << boost::format("got opengl version %1%, glsl version %2%, vendor %3%")%m_version %m_glsl_version %m_vendor<< std::endl;
 
