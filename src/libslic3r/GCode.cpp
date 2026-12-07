@@ -899,10 +899,12 @@ GCodeString WipeTowerIntegration::append_tcr2(GCode& gcodegen, const WipeTower::
 
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
-    // Until the deferred layer-change travel is emitted, the writer holds the previous layer's Z. The tower
-    // belongs to the layer being printed, so a tool change that opens a layer uses that layer's height.
-    double current_z = gcodegen.m_need_change_layer_lift_z ? gcodegen.m_nominal_z : gcodegen.writer().get_position().z();
-    if (z == -1.) // in case no specific z was provided, print at current_z pos
+    // A deferred layer change or an active travel lift leaves the nozzle away from the nominal plane.
+    // Carry the lift to the tower, then lower there before emitting any part of the block.
+    const bool nominal_z_pending = z == -1. && !tcr.priming &&
+                                   (gcodegen.m_need_change_layer_lift_z || gcodegen.writer().get_zhop() > EPSILON);
+    const double current_z = nominal_z_pending ? gcodegen.m_nominal_z : gcodegen.writer().get_position().z();
+    if (z == -1.)
         z = current_z;
 
     const bool will_go_down = !is_approx(z, current_z);
