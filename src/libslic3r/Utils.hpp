@@ -184,6 +184,23 @@ void set_log_path_and_level(const std::string& file, unsigned int level);
  */
 void flush_logs();
 
+/**
+ * \brief Terminate the application process with the given exit status.
+ *
+ * \param status Exit status passed to the operating system.
+ *
+ * \note This function does not return to its caller ([[noreturn]]). On macOS it invokes ::_exit(), which
+ *       skips the atexit handlers; on every other platform it invokes std::exit(). Logs and std streams are
+ *       flushed first.
+ *
+ * SNAPMAKER_ORCA-VGM: on macOS, terminate without running atexit handlers.
+ * exit() runs OPENSSL_cleanup (registered by the OpenSSL inside libsentry), which frees the global
+ * object-name lock while detached HTTP/TLS threads may still be inside a handshake; those threads then
+ * crash on the freed lock. Paths that can terminate while background TLS work is in flight must call
+ * this instead of exit().
+ */
+[[noreturn]] void exit_application(int status);
+
 // A special type for strings encoded in the local Windows 8-bit code page.
 // This type is only needed for Perl bindings to relay to Perl that the string is raw, not UTF-8 encoded.
 typedef std::string local_encoded_string;
