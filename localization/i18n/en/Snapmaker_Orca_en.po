@@ -6807,6 +6807,12 @@ msgstr "Developer mode"
 msgid "Skip AMS blacklist check"
 msgstr ""
 
+msgid "(Experimental) Keep painted feature after mesh change"
+msgstr "(Experimental) Keep painted feature after mesh change"
+
+msgid "Attempt to keep painted features (color/seam/support/fuzzy etc.) after changing the object mesh (such as cut/reload from disk/simplify/fix etc.)\nHighly experimental! Slow and may create artifact."
+msgstr "Attempts to preserve painted colors, seams, supports, and fuzzy skin after mesh edits such as cutting, reloading, simplifying, or repairing.\nThis experimental feature may be slow and produce artifacts."
+
 msgid "Home page and daily tips"
 msgstr ""
 
@@ -8331,9 +8337,10 @@ msgid ""
 "to continue or manually adjust it."
 msgstr ""
 
+#, c-format
 msgid ""
 "Warning: The count of newly added and \n"
-"current extruders exceeds 16."
+"current extruders exceeds %u."
 msgstr ""
 
 msgid "Ramming customization"
