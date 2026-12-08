@@ -1,6 +1,9 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
@@ -468,4 +471,60 @@ SCENARIO("2D convex hull of sinking object", "[3mf]") {
         }
     }
 }
+
+TEST_CASE("Layer config ranges without layer_height do not crash slicing or validation", "[3mf][slicing]")
+{
+    SlicingParameters params;
+    params.layer_height                      = 0.2;
+    params.first_object_layer_height         = 0.2;
+    params.min_layer_height                  = 0.08;
+    params.max_layer_height                  = 0.32;
+    params.object_print_z_min                = 0.0;
+    params.object_print_z_max                = 10.0;
+    params.object_print_z_uncompensated_max  = 10.0;
+    params.valid                             = true;
+
+    t_layer_config_ranges ranges;
+    ranges[{0.0, 2.0}].set("extruder", 1);
+    ranges[{4.0, 6.0}].set("layer_height", 0.12);
+
+    const std::vector<coordf_t> profile = layer_height_profile_from_ranges(params, ranges);
+    REQUIRE(profile.size() >= 4);
+    REQUIRE((profile.size() & 1) == 0);
+    // [0, 4] falls back to default 0.2, [4, 6] uses 0.12, [6, 10] falls back to 0.2.
+    bool saw_override = false;
+    for (size_t i = 0; i + 1 < profile.size(); i += 2) {
+        CHECK(profile[i + 1] > 0.0);
+        if (profile[i] >= 4.0 - EPSILON && profile[i] <= 6.0 + EPSILON && std::abs(profile[i + 1] - 0.12) < 1e-4)
+            saw_override = true;
+    }
+    CHECK(saw_override);
+
+    Model model;
+    ModelObject* object = model.add_object();
+    object->add_volume(make_cube(10.0, 10.0, 10.0));
+    object->add_instance();
+    object->ensure_on_bed();
+    object->layer_config_ranges[{0.0, 2.0}].set("extruder", 1);
+
+    const std::vector<double> adaptive = layer_height_profile_adaptive(params, *object, 0.5f);
+    REQUIRE(adaptive.size() >= 4);
+    REQUIRE((adaptive.size() & 1) == 0);
+    for (size_t i = 0; i + 1 < adaptive.size(); i += 2)
+        CHECK(adaptive[i + 1] > 0.0);
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_key_value("layer_height", new ConfigOptionFloat(0.2));
+    config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(0.2));
+    config.set_key_value("enable_prime_tower", new ConfigOptionBool(false));
+
+    Print print;
+    print.is_BBL_printer() = false;
+    print.apply(model, config);
+    const StringObjectException err = print.validate();
+    CHECK(err.string.empty());
+    // Applying the identical model again must recognize identical ranges without layer_height.
+    CHECK(print.apply(model, config) == Print::APPLY_STATUS_UNCHANGED);
+}
+
 
