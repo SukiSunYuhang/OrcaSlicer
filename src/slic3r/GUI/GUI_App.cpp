@@ -2111,6 +2111,16 @@ GUI_App::~GUI_App()
         BOOST_LOG_TRIVIAL(warning) << "~GUI_App: version-check callbacks still in flight, proceeding with teardown";
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": enter");
+    // Join the preset-updater worker BEFORE destroying app_config / preset_bundle:
+    // its worker callbacks check m_app_alive at entry, but one that passed the check
+    // just before the flag flipped may still be reading these members (Sentry
+    // SNAPMAKER_ORCA-PEB; MR !62 review). Waiting here keeps them alive until the
+    // chain is done - the join acts as the drain for that path.
+    if (preset_updater != nullptr) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater (join first, members still alive)");
+        delete preset_updater;
+    }
+
     if (app_config != nullptr) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy app_config");
         delete app_config;
@@ -2119,11 +2129,6 @@ GUI_App::~GUI_App()
     if (preset_bundle != nullptr) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset_bundle");
         delete preset_bundle;
-    }
-
-    if (preset_updater != nullptr) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater");
-        delete preset_updater;
     }
 
     FilamentRulesManager::uninit();
