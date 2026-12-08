@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <stdio.h>
 #include <filesystem>
+#include <iostream>
 
 #include "format.hpp"
 #include "Platform.hpp"
@@ -402,6 +403,22 @@ void flush_logs()
 		g_log_sink->flush();
 
 	return;
+}
+
+void exit_application(int status)
+{
+    // Keep the observable exit behavior: flush std streams and the log sink.
+    // On macOS deliberately skip atexit handlers / static destructors (VGM).
+    std::cout.flush();
+    std::cerr.flush();
+    std::clog.flush();
+    ::fflush(nullptr);
+    flush_logs();
+#ifdef __APPLE__
+    ::_exit(status);
+#else
+    std::exit(status);
+#endif
 }
 
 #ifdef _WIN32
