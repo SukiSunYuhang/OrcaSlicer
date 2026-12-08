@@ -1341,8 +1341,12 @@ void GUI_App::shutdown(bool isRecreate)
     }
 #endif
 
-    if (!m_is_recreating_gui)
+    if (!m_is_recreating_gui) {
         m_is_closing = true;
+        // start aborting in-flight preset updater transfers before ~GUI_App joins them
+        if (preset_updater != nullptr)
+            preset_updater->cancel_active();
+    }
     stop_gateway_service();
 
 	if (m_removable_drive_manager) {
@@ -2117,8 +2121,9 @@ GUI_App::~GUI_App()
     // SNAPMAKER_ORCA-PEB; MR !62 review). Waiting here keeps them alive until the
     // chain is done - the join acts as the drain for that path.
     if (preset_updater != nullptr) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater (join first, members alive)");
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": destroy preset updater (join-as-drain)");
         delete preset_updater;
+        preset_updater = nullptr;
     }
 
     if (app_config != nullptr) {
@@ -2999,12 +3004,16 @@ bool GUI_App::on_init_inner()
         });
 
         Bind(EVT_NO_PRESET_UPDATE, [this](const wxCommandEvent& evt) {
+            if (m_is_closing)
+                return;
             wxString   msg = _L("The configuration is up to date.");
             InfoDialog dlg(nullptr, _L("Info"), msg);
             dlg.ShowModal();
         });
 
         Bind(EVT_REQUEST_SERVER_FAIL, [this](const wxCommandEvent& evt) {
+            if (m_is_closing)
+                return;
             wxString   msg = evt.GetString();
             InfoDialog dlg(nullptr, _L("Error"), msg);
             dlg.ShowModal();

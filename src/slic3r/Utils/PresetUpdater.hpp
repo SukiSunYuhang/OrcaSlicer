@@ -64,6 +64,10 @@ public:
 	void import_system_profile();
 
     void sync_config_async();
+
+    // Ask the background sync thread to abort in-flight transfers as early as
+    // possible (called from GUI_App::shutdown); ~PresetUpdater still joins.
+    void cancel_active();
 public:
 	struct priv;
 	std::unique_ptr<priv> p;

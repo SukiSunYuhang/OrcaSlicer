@@ -250,7 +250,7 @@ struct PresetUpdater::priv
 	fs::path rsrc_path;
 	fs::path vendor_path;
 
-	bool cancel;
+	std::atomic<bool> cancel {false};
 	std::thread thread;
 
 	bool has_waiting_updates { false };
@@ -278,7 +278,7 @@ struct PresetUpdater::priv
 	void sync_version() const;
 	void parse_version_string(const std::string& body) const;
     void sync_resources(std::string http_url, std::map<std::string, Resource> &resources, bool check_patch = false,  std::string current_version="", std::string changelog_file="");
-    void sync_config(bool isAuto_check = true);
+    void sync_config(bool isAuto_check, const std::string &profile_update_url, const Semver &current_preset_version);
     void download_profiles_resource_async(const std::string& url, const std::string& target_path, const std::string& version, bool isAuto_check);
     bool download_file(const std::string&            url,
                        const std::string&            target_path,
@@ -803,6 +803,8 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
             }
         })
         .on_complete([this, target_path, tmp_path, version, isAuto_check](std::string body, unsigned http_status) {
+            if (cancel)
+                return;
             if (http_status != 200) {
                 BOOST_LOG_TRIVIAL(error) << "[Profiles Updater] Download failed with HTTP status: " << http_status;
                 return;
@@ -880,7 +882,8 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
 
 
 // Orca: sync config update for currect App version
-void PresetUpdater::priv::sync_config(bool isAuto_check)
+void PresetUpdater::priv::sync_config(bool isAuto_check, const std::string &profile_update_url,
+                                      const Semver &current_preset_version)
 {
     // Runs on the worker thread spawned by sync_config_async()/sync(); the app may already
     // be gone by the time the thread body executes (fast quit right after a check starts).
@@ -889,10 +892,7 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
         return;
     }
     auto cache_profile_path        = cache_path;
-  
-    AppConfig *app_config = GUI::wxGetApp().app_config;
 
-    auto profile_update_url = app_config->get_preset_upgrade_url();
     // parse the assets section and get the latest asset by comparing the name
 
     Http::get(profile_update_url)
@@ -902,14 +902,21 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
             if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
                 wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
                 wxString errorMsg = wxString::Format(
-                    _L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body, error, http_status);
+                    _L("request to server update preset resource fail with body:%s,error:%s,status:%d"),
+                    body, error, http_status);
                 evt->SetString(errorMsg);
                 GUI::wxGetApp().QueueEvent(evt);
             }
             BOOST_LOG_TRIVIAL(info) << format("Error getting: `%1%`: HTTP %2%, %3%", "sync_config_orca", http_status, error);
         })
+        .on_progress([this](Slic3r::Http::Progress, bool &cancel_http) {
+            if (cancel)
+                cancel_http = true;
+        })
         .timeout_connect(TIMEOUT_CONNECT)
-        .on_complete([this, cache_profile_path, isAuto_check](std::string body, unsigned http_status) {
+        .timeout_max(TIMEOUT_CONNECT)
+        .on_complete(
+            [this, cache_profile_path, isAuto_check, current_preset_version](std::string body, unsigned http_status) {
             // The handling below dereferences wxGetApp() (preset_bundle, QueueEvent) on this
             // worker thread; the app can die while the metadata request is in flight.
             if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
@@ -940,13 +947,8 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
             auto reservedData2   = dataObj.value("reserved_2", "");
 
             std::string fileName = (cache_profile_path / ("profiles_" + fileVersion + ".zip")).string();
-            // Compare server package against the vendor version actually loaded in the running app (not OTA cache / stale file).
-            Semver currentPresetVersion;
-            if (GUI::wxGetApp().preset_bundle)
-                currentPresetVersion =
-                    GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE);
-            else
-                currentPresetVersion = get_version_from_json(data_dir() + "/system/Snapmaker.json");
+            // currentPresetVersion was snapshotted on the main thread before the sync
+            // thread started - no AppConfig / PresetBundle access here (MR !62 review, finding 4).
 
             std::regex matcher("[0-9]+\\.[0-9]+(\\.[0-9]+)*(-[A-Za-z0-9]+)?(\\+[A-Za-z0-9]+)?");
 
@@ -1017,7 +1019,7 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
                 return;
             }
 
-            if (currentPresetVersion < remoteVersion) {
+            if (current_preset_version < remoteVersion) {
                 fs::path tmpPath = fileName;
                 auto     dirPath = tmpPath.parent_path() / "profiles/profiles";
 
@@ -1739,7 +1741,16 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 
     VendorMap vendors = preset_bundle ? preset_bundle->vendors : VendorMap{};
 
-	p->thread = std::thread([this, vendors, http_url, language, plugin_version]() {
+    // Snapshot URL / installed preset version on the main thread - the worker
+    // must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
+    std::string profile_update_url = GUI::wxGetApp().app_config
+                                         ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
+                                         : std::string();
+    Semver current_preset_version = preset_bundle ? preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
+                                                  : get_version_from_json(data_dir() + "/system/Snapmaker.json");
+
+	p->thread = std::thread([this, vendors, http_url, language, plugin_version, profile_update_url,
+	                         current_preset_version]() {
 		this->p->prune_tmps();
 		if (p->cancel)
 			return;
@@ -1747,7 +1758,7 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 		if (p->cancel)
 			return;
         if (!vendors.empty()) {
-		    this->p->sync_config();
+		    this->p->sync_config(true, profile_update_url, current_preset_version);
 		    if (p->cancel)
 			    return;
             // Note: check_config_updates_from_updater will be called automatically after download completes in download_profiles_resource_async
@@ -1755,6 +1766,8 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 		if (p->cancel)
 			return;
         this->p->sync_plugins(http_url, plugin_version);
+        if (p->cancel)
+            return;
         this->p->sync_printer_config(http_url);
 	
 	});
@@ -1896,13 +1909,27 @@ void PresetUpdater::sync_config_async()
 		p->cancel = true;
 		p->thread.join();
 	}
-	
+
 	p->cancel = false;
-	p->thread = std::thread([this]() {
+	// Snapshot URL / installed preset version on the main thread - the worker
+	// must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
+	std::string profile_update_url = GUI::wxGetApp().app_config
+	                                    ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
+	                                    : std::string();
+	Semver current_preset_version = GUI::wxGetApp().preset_bundle
+	                                ? GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
+	                                : get_version_from_json(data_dir() + "/system/Snapmaker.json");
+	p->thread = std::thread([this, profile_update_url, current_preset_version]() {
 		BOOST_LOG_TRIVIAL(debug) << "[Orca Updater] sync_config_async started";
-		this->p->sync_config(false);
+		this->p->sync_config(false, profile_update_url, current_preset_version);
 		// Note: check_config_updates_from_updater will be called automatically after download completes in download_profiles_resource_async
 	});
+}
+
+void PresetUpdater::cancel_active()
+{
+    if (p)
+        p->cancel = true;
 }
 
 void PresetUpdater::on_update_notification_confirm()
