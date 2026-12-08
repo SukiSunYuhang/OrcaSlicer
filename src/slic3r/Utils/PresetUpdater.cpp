@@ -795,7 +795,7 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
         })
         .on_error([this, target_path, isAuto_check](std::string body, std::string error, unsigned http_status) {
             BOOST_LOG_TRIVIAL(error) << "[Profiles Updater] Download failed: " << target_path << ", HTTP status: " << http_status << ", error: " << error;
-            if (!isAuto_check) {
+            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
                 wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
                 wxString errorMsg = wxString::Format(_L("Profiles resource download failed: %s"), error);
                 evt->SetString(errorMsg);
@@ -863,6 +863,12 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
                 }
             }
             
+            // The app can be destroyed while this download callback runs on the worker thread;
+            // posting via a dead app dereferences null (Sentry SNAPMAKER_ORCA-PEB).
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
+                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, drop CallAfter post";
+                return;
+            }
             GUI::wxGetApp().CallAfter([isAuto_check]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
                 app.check_config_updates_from_updater(!isAuto_check);
@@ -876,6 +882,12 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
 // Orca: sync config update for currect App version
 void PresetUpdater::priv::sync_config(bool isAuto_check)
 {
+    // Runs on the worker thread spawned by sync_config_async()/sync(); the app may already
+    // be gone by the time the thread body executes (fast quit right after a check starts).
+    if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
+        BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, skip sync_config";
+        return;
+    }
     auto cache_profile_path        = cache_path;
   
     AppConfig *app_config = GUI::wxGetApp().app_config;
@@ -890,12 +902,18 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
             wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
             wxString errorMsg   = wxString::Format(_L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body,error, http_status);
             evt->SetString(errorMsg);
-            if (!isAuto_check)
+            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load())
                 GUI::wxGetApp().QueueEvent(evt);
             BOOST_LOG_TRIVIAL(info) << format("Error getting: `%1%`: HTTP %2%, %3%", "sync_config_orca", http_status, error);
         })
         .timeout_connect(TIMEOUT_CONNECT)
         .on_complete([this, cache_profile_path, isAuto_check](std::string body, unsigned http_status) {
+            // The handling below dereferences wxGetApp() (preset_bundle, QueueEvent) on this
+            // worker thread; the app can die while the metadata request is in flight.
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
+                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, drop on_complete";
+                return;
+            }
             // Http response OK
             if (http_status != 200)
                 return;
