@@ -901,7 +901,8 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
             // updates, we can delete the cache file
             if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
                 wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
-                wxString errorMsg   = wxString::Format(_L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body,error, http_status);
+                wxString errorMsg = wxString::Format(
+                    _L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body, error, http_status);
                 evt->SetString(errorMsg);
                 GUI::wxGetApp().QueueEvent(evt);
             }

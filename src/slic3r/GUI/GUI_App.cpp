@@ -2117,7 +2117,7 @@ GUI_App::~GUI_App()
     // SNAPMAKER_ORCA-PEB; MR !62 review). Waiting here keeps them alive until the
     // chain is done - the join acts as the drain for that path.
     if (preset_updater != nullptr) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater (join first, members still alive)");
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater (join first, members alive)");
         delete preset_updater;
     }
 
