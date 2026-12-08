@@ -182,9 +182,14 @@ std::vector<coordf_t> layer_height_profile_from_ranges(
             slicing_params.first_object_layer_height));
     // The height ranges are sorted lexicographically by low / high layer boundaries.
     for (t_layer_config_ranges::const_iterator it_range = layer_config_ranges.begin(); it_range != layer_config_ranges.end(); ++ it_range) {
+        const ConfigOption *layer_height_opt = it_range->second.option("layer_height");
+        if (layer_height_opt == nullptr)
+            continue;
+        coordf_t height = layer_height_opt->getFloat();
+        if (height <= EPSILON)
+            continue;
         coordf_t lo = it_range->first.first;
         coordf_t hi = std::min(it_range->first.second, slicing_params.object_print_z_height());
-        coordf_t height = it_range->second.option("layer_height")->getFloat();
         if (! ranges_non_overlapping.empty())
             // Trim current low with the last high.
             lo = std::max(lo, ranges_non_overlapping.back().first.second);
@@ -323,11 +328,13 @@ std::vector<double> layer_height_profile_adaptive(const SlicingParameters& slici
             height = layer_height_profile.back() - LAYER_HEIGHT_CHANGE_STEP;
 
         for (auto const& [range,options] : object.layer_config_ranges) {
-            if ( print_z >= range.first && print_z <= range.second) {
-                    height = options.opt_float("layer_height");
+            if (print_z >= range.first && print_z <= range.second) {
+                if (const ConfigOption *lh_opt = options.option("layer_height"); lh_opt != nullptr && lh_opt->getFloat() > EPSILON) {
+                    height = lh_opt->getFloat();
                     break;
-            };
-        };
+                }
+            }
+        }
 
         layer_height_profile.push_back(print_z);
         layer_height_profile.push_back(height);

@@ -1018,17 +1018,17 @@ void ObjectList::update_filament_values_for_items_when_delete_filament(const siz
                 auto l_iter = object->layer_config_ranges.find(layer_node->GetLayerRange());
                 if (l_iter != object->layer_config_ranges.end()) {
                     auto& layer_range_item = *(l_iter);
-                    if (layer_range_item.second.has("extruder") && layer_range_item.second.option("extruder")->getInt() == filament_id + 1) {
-                        int new_extruder = replace_id == -1 ? 0 : (replace_id + 1);
-                        extruder         = wxString::Format("%d", new_extruder);
+                    if (const ConfigOption *extruder_opt = layer_range_item.second.option("extruder"); extruder_opt != nullptr) {
+                        const int layer_filament_id = extruder_opt->getInt();
+                        int new_extruder = 0;
+                        if (layer_filament_id == int(filament_id) + 1)
+                            new_extruder = replace_id == -1 ? 0 : (replace_id + 1);
+                        else
+                            new_extruder = layer_filament_id > int(filament_id) ? layer_filament_id - 1 : layer_filament_id;
+                        extruder = wxString::Format("%d", new_extruder);
                         layer_range_item.second.set("extruder", new_extruder);
-                    } else {
-                        int layer_filament_id = layer_range_item.second.option("extruder")->getInt();
-                        int new_extruder      = layer_filament_id > filament_id ? layer_filament_id - 1 : layer_filament_id;
-                        extruder              = wxString::Format("%d", new_extruder);
-                        layer_range_item.second.set("extruder", new_extruder);
+                        m_objects_model->SetExtruder(extruder, layer_item);
                     }
-                    m_objects_model->SetExtruder(extruder, layer_item);
                 }
             }
         }
@@ -2681,15 +2681,15 @@ void ObjectList::del_settings_from_config(const wxDataViewItem& parent_item)
 
     int extruder = m_config->has("extruder") ? m_config->extruder() : 0;
 
-    coordf_t layer_height = 0.0;
-    if (is_layer_settings)
-        layer_height = m_config->opt_float("layer_height");
+    const ConfigOption *layer_height_opt = is_layer_settings ? m_config->option("layer_height") : nullptr;
+    const bool has_layer_height = layer_height_opt != nullptr;
+    const coordf_t layer_height = has_layer_height ? layer_height_opt->getFloat() : 0.0;
 
     m_config->reset();
 
     if (extruder >= 0)
         m_config->set_key_value("extruder", new ConfigOptionInt(extruder));
-    if (is_layer_settings)
+    if (has_layer_height)
         m_config->set_key_value("layer_height", new ConfigOptionFloat(layer_height));
 
     changed_object();
@@ -3776,8 +3776,10 @@ wxDataViewItem ObjectList::add_settings_item(wxDataViewItem parent_item, const D
     SettingsFactory::Bundle cat_options = SettingsFactory::get_bundle(config, is_object_settings, is_layer_settings);
     if (is_layer_settings) {
         auto tab_object = dynamic_cast<TabPrintModel*>(wxGetApp().get_model_tab());
-        auto object_cfg = tab_object->get_config();
-        if (config->opt_float("layer_height") == object_cfg->opt_float("layer_height")) {
+        auto object_cfg = tab_object ? tab_object->get_config() : nullptr;
+        const ConfigOption *lh_opt = config ? config->option("layer_height") : nullptr;
+        const ConfigOption *obj_lh_opt = object_cfg ? object_cfg->option("layer_height") : nullptr;
+        if (lh_opt != nullptr && obj_lh_opt != nullptr && lh_opt->getFloat() == obj_lh_opt->getFloat()) {
             SettingsFactory::Bundle new_cat_options;
             for (auto cat_opt : cat_options) {
                 std::vector<string> temp;
@@ -4460,7 +4462,8 @@ void ObjectList::add_layer_range_after_current(const t_layer_height_range curren
                 const auto old_config = ranges.at(next_range);
                 const coordf_t delta = next_range.second - next_range.first;
                 // Layer height of the current layer.
-                const coordf_t old_min_layer_height = get_min_layer_height(old_config.opt_int("extruder"));
+                const int old_extruder_idx = old_config.has("extruder") ? old_config.opt_int("extruder") : 0;
+                const coordf_t old_min_layer_height = get_min_layer_height(old_extruder_idx);
                 // Layer height of the layer to be inserted.
                 const coordf_t new_min_layer_height = get_min_layer_height(0);
                 if (delta >= old_min_layer_height + new_min_layer_height - EPSILON) {
@@ -4567,10 +4570,10 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, coordf_t la
         return false;
 
     ModelConfig* config = &object(obj_idx)->layer_config_ranges[range];
-    if (fabs(layer_height - config->opt_float("layer_height")) < EPSILON)
+    if (const ConfigOption *lh_opt = config->option("layer_height"); lh_opt != nullptr && fabs(layer_height - lh_opt->getFloat()) < EPSILON)
         return false;
 
-    const int extruder_idx = config->opt_int("extruder");
+    const int extruder_idx = config->has("extruder") ? config->opt_int("extruder") : 0;
 
     if (layer_height >= get_min_layer_height(extruder_idx) &&
         layer_height <= get_max_layer_height(extruder_idx))
