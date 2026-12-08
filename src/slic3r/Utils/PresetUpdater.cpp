@@ -1254,6 +1254,10 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
     bool result = get_cached_plugins_version(cached_version, force_upgrade);
     if (result) {
         BOOST_LOG_TRIVIAL(info) << format("[Orca Updater] found new plugins: %1%, prompt to update, force_upgrade %2%", cached_version, force_upgrade);
+        // plater dies with the main frame, earlier than m_app_alive covers - drop
+        // the notification instead of touching it during shutdown (MR !62 review).
+        if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
+            return;
         if (force_upgrade) {
             auto app_config = GUI::wxGetApp().app_config;
             if (!app_config)
@@ -1334,6 +1338,10 @@ void PresetUpdater::priv::sync_printer_config(std::string http_url)
         waiting_printer_updates = get_printer_config_updates(true);
         if (waiting_printer_updates.updates.size() > 0) {
             has_waiting_printer_updates = true;
+            // plater dies with the main frame, earlier than m_app_alive covers - drop
+            // the notification instead of touching it during shutdown (MR !62 review).
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
+                return;
             GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
         }
     }

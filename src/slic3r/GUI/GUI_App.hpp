@@ -304,6 +304,12 @@ public:
     // A queried session end was cancelled: restore interactive close.
     void reset_session_end();
 
+    // True once MainFrame::shutdown has begun (GUI_App::shutdown): the main frame
+    // (plater with it) is destroyed BEFORE ~GUI_App flips m_app_alive, so worker
+    // threads must check this too before touching plater (Sentry SNAPMAKER_ORCA-PEB,
+    // MR !62 review). atomic: written on the main thread, read from worker threads.
+    bool is_closing() const { return m_is_closing.load(); }
+
     static void log_version_info();
 
 private:
@@ -386,7 +392,7 @@ private:
     DownloadManager* m_download_manager;
 
     //BBS
-    bool m_is_closing {false};
+    std::atomic<bool> m_is_closing {false};
     Slic3r::DeviceManager* m_device_manager { nullptr };
     Slic3r::UserManager* m_user_manager { nullptr };
     Slic3r::TaskManager* m_task_manager { nullptr };
