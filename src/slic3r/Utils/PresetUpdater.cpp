@@ -899,11 +899,12 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
         .on_error([cache_profile_path, isAuto_check](std::string body, std::string error, unsigned http_status) {
             // Orca: we check the response body to see if it's "Not Found", if so, it means for the current Orca version we don't have OTA
             // updates, we can delete the cache file
-            wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
-            wxString errorMsg   = wxString::Format(_L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body,error, http_status);
-            evt->SetString(errorMsg);
-            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load())
+            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
+                wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
+                wxString errorMsg   = wxString::Format(_L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body,error, http_status);
+                evt->SetString(errorMsg);
                 GUI::wxGetApp().QueueEvent(evt);
+            }
             BOOST_LOG_TRIVIAL(info) << format("Error getting: `%1%`: HTTP %2%, %3%", "sync_config_orca", http_status, error);
         })
         .timeout_connect(TIMEOUT_CONNECT)
