@@ -4384,7 +4384,12 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
         // recreate_GUI()'s stack while the progress dialog is alive; the
         // sibling version prompt re-posts the same way (MR !767 review).
         const bool by_user = m_pending_preset_check_by_user;
-        CallAfter([by_user]() { wxGetApp().check_updates(by_user); });
+        CallAfter([by_user]() {
+            Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+                return;
+            app.check_updates(by_user);
+        });
     }
     if (m_pending_plugin_notify) {
         m_pending_plugin_notify = false;
