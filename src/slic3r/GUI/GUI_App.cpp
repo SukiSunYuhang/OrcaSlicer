@@ -4386,8 +4386,13 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
         const bool by_user = m_pending_preset_check_by_user;
         CallAfter([by_user]() {
             Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
-            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
                 return;
+            if (app.is_recreating_gui()) {
+                // Same deferral the marshalled notifications use (PresetUpdater).
+                app.defer_preset_check(by_user);
+                return;
+            }
             app.check_updates(by_user);
         });
     }
