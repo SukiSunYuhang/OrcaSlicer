@@ -3,29 +3,20 @@
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 
-#include "slic3r/GUI/GUI.hpp"
-#include "slic3r/GUI/GUI_App.hpp"
-#include "slic3r/GUI/Plater.hpp"
-#include "slic3r/GUI/PresetComboBoxes.hpp"
-#include "slic3r/GUI/Tab.hpp"
+#include "slic3r/GUI/Operations/Outcome.hpp"
+#include "slic3r/GUI/Operations/PresetOps.hpp"
+#include "slic3r/GUI/Operations/UiThread.hpp"
 
 #include <pybind11/gil.h>
 #include <pybind11/stl.h>
 
-#include <atomic>
-#include <chrono>
-#include <exception>
+#include <cstring>
 #include <functional>
-#include <future>
-#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
-
-#include <wx/app.h>
-#include <wx/thread.h>
 
 namespace py = pybind11;
 
@@ -73,165 +64,28 @@ struct SelectionCancelled : std::runtime_error
 
 const char* preset_tab_name(Preset::Type type)
 {
-    switch (type) {
-    case Preset::TYPE_PRINT:    return "process";
-    case Preset::TYPE_FILAMENT: return "filament";
-    case Preset::TYPE_PRINTER:  return "printer";
-    default:                    return "preset";
-    }
+    return GUI::Ops::preset_category_name(type);
 }
-
-PresetCollection& collection_for(PresetBundle& bundle, Preset::Type type)
-{
-    switch (type) {
-    case Preset::TYPE_PRINT:    return bundle.prints;
-    case Preset::TYPE_FILAMENT: return bundle.filaments;
-    case Preset::TYPE_PRINTER:  return static_cast<PresetCollection&>(bundle.printers);
-    default:                    throw std::invalid_argument("Unsupported preset category");
-    }
-}
-
-bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
 
 void run_on_ui(const std::function<void()>& function)
 {
-    if (wxTheApp == nullptr)
-        throw std::runtime_error("The application is not running");
-    if (wxIsMainThread()) {
-        py::gil_scoped_release release;
-        function();
-        return;
-    }
-    if (app_closing())
-        throw std::runtime_error("The application is closing");
-
-    struct Call
-    {
-        enum : int { Pending, Claimed, Abandoned };
-        std::promise<std::exception_ptr> prom;
-        std::atomic<int>                 state;
-        Call() : state(Pending) {}
-    };
-    auto                            call = std::make_shared<Call>();
-    std::future<std::exception_ptr> fut  = call->prom.get_future();
-
     py::gil_scoped_release release;
-    wxTheApp->CallAfter([call, &function] {
-        int expected = Call::Pending;
-        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
-            return;
-        try {
-            function();
-            call->prom.set_value(nullptr);
-        } catch (...) {
-            call->prom.set_value(std::current_exception());
-        }
-    });
-    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-        int expected = Call::Pending;
-        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
-            throw std::runtime_error("The application is closing");
+    GUI::Ops::run_on_ui_thread(function, "The application is closing");
+}
+
+[[noreturn]] void rethrow_refusal(const GUI::Ops::Refusal& r)
+{
+    const char* code = r.code ? r.code : "";
+    if (std::strcmp(code, "slot_out_of_range") == 0)
+        throw std::out_of_range(r.english());
+    if (std::strcmp(code, "invalid_arguments") == 0 || std::strcmp(code, "preset_ambiguous") == 0 ||
+        std::strcmp(code, "preset_not_found") == 0 || std::strcmp(code, "mixed_filament_slot") == 0 ||
+        std::strcmp(code, "invalid_setting") == 0) {
+        throw std::invalid_argument(r.english());
     }
-
-    std::exception_ptr error = fut.get();
-    if (error)
-        std::rethrow_exception(error);
-}
-
-GUI::GUI_App& require_gui_app()
-{
-    GUI::GUI_App& app = GUI::wxGetApp();
-    if (app.is_closing())
-        throw std::runtime_error("The application is closing");
-    if (app.preset_bundle == nullptr)
-        throw std::runtime_error("Preset bundle is not available");
-    if (app.plater() == nullptr)
-        throw std::runtime_error("The main window is not available");
-    return app;
-}
-
-GUI::Tab* require_tab(GUI::GUI_App& app, Preset::Type type)
-{
-    GUI::Tab* tab = app.get_tab(type);
-    if (tab == nullptr)
-        throw std::runtime_error(std::string("The ") + preset_tab_name(type) + " preset tab is not available");
-    if (!tab->supports_printer_technology(app.preset_bundle->printers.get_selected_preset().printer_technology()))
-        throw std::runtime_error(std::string("The ") + preset_tab_name(type)
-                                 + " preset is not available for the selected printer technology");
-    return tab;
-}
-
-bool combo_item_is_marker(GUI::PresetComboBox& combo, int item)
-{
-    const auto marker = reinterpret_cast<size_t>(combo.GetClientData(item));
-    return marker >= GUI::PresetComboBox::LABEL_ITEM_DISABLED && marker < GUI::PresetComboBox::LABEL_ITEM_MAX;
-}
-
-struct ComboPresetMatch
-{
-    int         item = -1;
-    bool        ambiguous = false;
-    std::string internal_name;
-};
-
-std::string internal_name_for_label(PresetCollection& collection, const std::string& label)
-{
-    const std::string aliased = collection.get_preset_name_by_alias(label);
-    if (collection.find_preset(aliased, false) != nullptr)
-        return aliased;
-    if (collection.find_preset(label, false) != nullptr)
-        return label;
-    return label;
-}
-
-ComboPresetMatch resolve_combo_preset(GUI::PresetComboBox& combo, PresetCollection& collection, const std::string& requested)
-{
-    ComboPresetMatch match;
-    const std::string want = Preset::remove_suffix_modified(requested);
-    const int item_count = combo.GetCount();
-    for (int item = 0; item < item_count; ++item) {
-        if (combo_item_is_marker(combo, item))
-            continue;
-        const std::string label = Preset::remove_suffix_modified(combo.GetString(item).ToUTF8().data());
-        const std::string internal = internal_name_for_label(collection, label);
-        if (label != want && internal != want)
-            continue;
-        if (match.item >= 0 && match.item != item) {
-            match.ambiguous = true;
-            return match;
-        }
-        match.item = item;
-        match.internal_name = internal;
-    }
-    return match;
-}
-
-std::string resolve_preset_in_combo(GUI::PresetComboBox& combo, PresetCollection& collection, const std::string& requested,
-                                    const std::string& category, const std::string& where)
-{
-    const ComboPresetMatch match = resolve_combo_preset(combo, collection, requested);
-    if (match.ambiguous)
-        throw std::invalid_argument("The " + category + " name \"" + requested + "\" is ambiguous in the " + where
-                                    + "; more than one entry shows it");
-    if (match.item < 0)
-        throw std::invalid_argument("No " + category + " preset named \"" + requested + "\" is offered by the " + where);
-    return match.internal_name;
-}
-
-const std::string& resolved_slot_preset(PresetBundle& bundle, int slot_number)
-{
-    if (slot_number < 1 || static_cast<size_t>(slot_number) > bundle.filament_presets.size())
-        throw std::out_of_range("Filament slot " + std::to_string(slot_number)
-                                    + " is out of range; slot numbers are 1-based and this printer has "
-                                    + std::to_string(bundle.filament_presets.size()) + " filament slot(s)");
-    const std::string& assigned_name = bundle.filament_presets[static_cast<size_t>(slot_number) - 1];
-    if (assigned_name.empty())
-        throw std::runtime_error("Filament slot " + std::to_string(slot_number) + " has no assigned filament preset");
-    Preset* preset = bundle.filaments.find_preset(assigned_name, false);
-    if (preset == nullptr)
-        throw std::runtime_error("Filament slot " + std::to_string(slot_number) + " is assigned \"" + assigned_name
-                                 + "\", which does not resolve to a filament preset");
-    return preset->name;
+    if (std::strcmp(code, "selection_cancelled") == 0)
+        throw SelectionCancelled(r.english());
+    throw std::runtime_error(r.english());
 }
 
 void PresetTransaction::set(const std::string& key, const std::string& value)
@@ -254,195 +108,56 @@ PresetUpdateResult PresetTransaction::commit()
 
     PresetUpdateResult result;
     run_on_ui([&] {
-        GUI::GUI_App& app = require_gui_app();
-        GUI::Tab* tab = require_tab(app, type);
-        PresetBundle& bundle = *app.preset_bundle;
-        PresetCollection& collection = collection_for(bundle, type);
+        auto applied = GUI::Ops::apply_preset_settings(
+            type, staged, target_name,
+            filament ? std::optional<int>(slot_number) : std::nullopt,
+            filament ? slot_assignment_snapshot : std::string{});
+        if (!applied)
+            rethrow_refusal(applied.refusal());
 
-        const std::string edited = collection.get_edited_preset().name;
-        if (edited != target_name)
-            throw std::runtime_error("The edited " + std::string(preset_tab_name(type)) + " preset is \"" + edited
-                                     + "\", not this transaction's target \"" + target_name + "\"; nothing was applied");
-
-        if (filament) {
-            const std::string now_assigned = resolved_slot_preset(bundle, slot_number);
-            if (now_assigned != slot_assignment_snapshot)
-                throw std::runtime_error("Filament slot " + std::to_string(slot_number) + " now holds \"" + now_assigned
-                                         + "\", not \"" + slot_assignment_snapshot
-                                         + "\" as when this transaction was created; nothing was applied");
-        }
-
-        tab->apply_preset_config_values(staged);
-
-        result.type = type;
-        result.target_name = target_name;
-        result.selection_changed = selection_changed;
-        result.slot_number = filament ? slot_number : -1;
+        result.type                    = applied.value().type;
+        result.target_name             = applied.value().target_name;
+        result.selection_changed       = selection_changed;
+        result.slot_number             = filament ? slot_number : -1;
         result.slot_assignment_changed = slot_assignment_changed;
-        result.keys.reserve(staged.size());
-        for (const auto& entry : staged)
-            result.keys.push_back(entry.first);
-        result.dirty = collection.get_edited_preset().is_dirty;
-        if (filament) {
-            for (size_t index = 0; index < bundle.filament_presets.size(); ++index) {
-                Preset* preset = bundle.filaments.find_preset(bundle.filament_presets[index], false);
-                if (preset != nullptr && preset->name == target_name)
-                    result.shared_slots.push_back(static_cast<int>(index) + 1);
-            }
-        }
+        result.shared_slots            = std::move(applied.value().shared_slots);
+        result.keys                    = std::move(applied.value().applied_keys);
+        result.dirty                   = applied.value().dirty;
     });
 
     committed = true;
     return result;
 }
 
-void bind_preset_target(Preset::Type type, const std::string& preset_name, PresetTransaction& transaction)
-{
-    GUI::GUI_App& app = require_gui_app();
-    GUI::Tab* tab = require_tab(app, type);
-    PresetCollection& collection = collection_for(*app.preset_bundle, type);
-    const std::string current = collection.get_edited_preset().name;
-    std::string target = current;
-    bool selection_changed = false;
-
-    if (!preset_name.empty()) {
-        GUI::TabPresetComboBox* combo = tab->get_combo_box();
-        std::string resolved = preset_name;
-        if (combo != nullptr && combo->GetCount() > 0)
-            resolved = resolve_preset_in_combo(*combo, collection, preset_name, preset_tab_name(type),
-                                               "preset selector for the selected printer");
-        Preset* requested = collection.find_preset(resolved, false);
-        if (requested == nullptr)
-            throw std::invalid_argument("No " + std::string(preset_tab_name(type)) + " preset named \"" + resolved
-                                        + "\" is available to select");
-        target = requested->name;
-        if (target != current) {
-            if (!tab->select_preset(target))
-                throw SelectionCancelled("Switching the edited " + std::string(preset_tab_name(type)) + " preset to \""
-                                         + target + "\" was canceled; nothing was staged");
-            selection_changed = true;
-        }
-    }
-
-    if (collection.get_edited_preset().name != target)
-        throw std::runtime_error("The edited " + std::string(preset_tab_name(type)) + " preset is \""
-                                 + collection.get_edited_preset().name + "\", not \"" + target
-                                 + "\"; the transaction was not created");
-
-    transaction.type = type;
-    transaction.target_name = target;
-    transaction.selection_changed = selection_changed;
-}
-
 PresetTransaction begin_preset_update(Preset::Type type, const std::string& preset_name)
 {
     PresetTransaction transaction;
-    run_on_ui([&] { bind_preset_target(type, preset_name, transaction); });
+    run_on_ui([&] {
+        auto sel = GUI::Ops::select_preset(type, preset_name);
+        if (!sel)
+            rethrow_refusal(sel.refusal());
+        transaction.type              = sel.value().type;
+        transaction.target_name       = sel.value().target_name;
+        transaction.selection_changed = sel.value().selection_changed;
+    });
     return transaction;
-}
-
-void bind_filament_target(int slot_number, const std::string& preset_name, PresetTransaction& transaction)
-{
-    GUI::GUI_App& app = require_gui_app();
-    PresetBundle& bundle = *app.preset_bundle;
-    GUI::Plater* plater = app.plater();
-
-    if (slot_number >= 1 && static_cast<size_t>(slot_number) <= bundle.filament_presets.size()
-        && bundle.mixed_filaments.is_mixed(static_cast<unsigned>(slot_number), bundle.filament_presets.size()))
-        throw std::invalid_argument("Filament slot " + std::to_string(slot_number)
-                                    + " is a mixed-color virtual slot; it has no single filament preset to edit or assign");
-
-    const std::string assigned_internal = resolved_slot_preset(bundle, slot_number);
-    GUI::Tab* tab = require_tab(app, Preset::TYPE_FILAMENT);
-    const size_t slot_index = static_cast<size_t>(slot_number) - 1;
-    std::string target = assigned_internal;
-
-    if (!preset_name.empty()) {
-        std::vector<GUI::PlaterPresetComboBox*>& slot_combos = plater->sidebar().combos_filament();
-        GUI::PlaterPresetComboBox* slot_combo = slot_index < slot_combos.size() ? slot_combos[slot_index] : nullptr;
-        std::string resolved;
-        if (slot_combo != nullptr && slot_combo->GetCount() > 0) {
-            const ComboPresetMatch match = resolve_combo_preset(*slot_combo, bundle.filaments, preset_name);
-            if (match.ambiguous)
-                throw std::invalid_argument("The filament name \"" + preset_name
-                                            + "\" is ambiguous in the filament preset selector for filament slot "
-                                            + std::to_string(slot_number)
-                                            + "; more than one entry shows it");
-            if (match.item >= 0) {
-                resolved = match.internal_name;
-            } else {
-                Preset* by_name = bundle.filaments.find_preset(preset_name, false);
-                if (by_name == nullptr)
-                    by_name = bundle.filaments.find_preset(bundle.filaments.get_preset_name_by_alias(preset_name), false);
-                if (by_name == nullptr || by_name->name != assigned_internal)
-                    throw std::invalid_argument("Filament preset \"" + preset_name
-                                                + "\" is not offered by the filament preset selector for filament slot "
-                                                + std::to_string(slot_number));
-                resolved = by_name->name;
-            }
-        } else {
-            GUI::TabPresetComboBox* tab_combo = tab->get_combo_box();
-            if (tab_combo != nullptr && tab_combo->GetCount() > 0)
-                resolved = resolve_preset_in_combo(*tab_combo, bundle.filaments, preset_name, "filament",
-                                                   "filament preset selector for the selected printer");
-            else
-                resolved = preset_name;
-        }
-
-        Preset* requested = bundle.filaments.find_preset(resolved, false);
-        if (requested == nullptr)
-            throw std::invalid_argument("No filament preset named \"" + resolved + "\" is available to select");
-        target = requested->name;
-    }
-
-    bool selection_changed = false;
-    if (bundle.filaments.get_edited_preset().name != target) {
-        if (!tab->select_preset(target))
-            throw SelectionCancelled("Switching the edited filament preset to \"" + target + "\" for filament slot "
-                                     + std::to_string(slot_number) + " was canceled; nothing was changed");
-        if (bundle.filaments.get_edited_preset().name != target)
-            throw std::runtime_error("The edited filament preset is \"" + bundle.filaments.get_edited_preset().name
-                                     + "\", not \"" + target + "\"; the transaction was not created");
-        selection_changed = true;
-    }
-
-    bool assignment_changed = false;
-    if (!preset_name.empty() && target != assigned_internal) {
-        if (app.app_config == nullptr)
-            throw std::runtime_error("Application configuration is not available");
-        const bool was_support = GUI::is_support_filament(static_cast<int>(slot_index));
-        bundle.set_filament_preset(slot_index, target);
-        plater->update_project_dirty_from_presets();
-        bundle.export_selections(*app.app_config);
-        plater->sidebar().update_dynamic_filament_list();
-        plater->sidebar().update_color_mix_panel();
-        if (GUI::is_support_filament(static_cast<int>(slot_index)) != was_support)
-            plater->sidebar().auto_calc_flushing_volumes(static_cast<int>(slot_index));
-        std::vector<GUI::PlaterPresetComboBox*>& slot_combos = plater->sidebar().combos_filament();
-        if (slot_index < slot_combos.size() && slot_combos[slot_index] != nullptr)
-            slot_combos[slot_index]->update();
-        if (app.app_config->get("auto_calculate_when_filament_change") == "true")
-            plater->sidebar().auto_calc_flushing_volumes(static_cast<int>(slot_index));
-        plater->on_config_change(bundle.full_config());
-        assignment_changed = true;
-    }
-
-    if (GUI::TabPresetComboBox* combo = tab->get_combo_box())
-        combo->set_filament_idx(slot_number - 1);
-
-    transaction.type = Preset::TYPE_FILAMENT;
-    transaction.filament = true;
-    transaction.slot_number = slot_number;
-    transaction.target_name = target;
-    transaction.selection_changed = selection_changed;
-    transaction.slot_assignment_changed = assignment_changed;
-    transaction.slot_assignment_snapshot = resolved_slot_preset(bundle, slot_number);
 }
 
 PresetTransaction begin_filament_update(int slot_number, const std::string& preset_name)
 {
     PresetTransaction transaction;
-    run_on_ui([&] { bind_filament_target(slot_number, preset_name, transaction); });
+    run_on_ui([&] {
+        auto bound = GUI::Ops::bind_filament_slot(slot_number, preset_name);
+        if (!bound)
+            rethrow_refusal(bound.refusal());
+        transaction.type                     = Preset::TYPE_FILAMENT;
+        transaction.filament                 = true;
+        transaction.slot_number              = bound.value().slot_number;
+        transaction.target_name              = bound.value().target_name;
+        transaction.selection_changed        = bound.value().selection_changed;
+        transaction.slot_assignment_changed  = bound.value().slot_assignment_changed;
+        transaction.slot_assignment_snapshot = bound.value().slot_assignment_snapshot;
+    });
     return transaction;
 }
 

@@ -23,6 +23,8 @@ struct GUI_InitParams
     //BBS: remove start_as_gcodeviewer logic
 	//bool	                    start_as_gcodeviewer;
 	bool                        input_gcode { false };
+    bool                        mcp_enabled { false };
+    int                         mcp_port { 0 };
 };
 
 int GUI_Run(GUI_InitParams &params);

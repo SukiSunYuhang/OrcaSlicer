@@ -18,6 +18,9 @@
 
 #include <nlohmann/json.hpp>
 #include "slic3r/GUI/OpenGLManager.hpp"
+#include "slic3r/GUI/Operations/PlateOps.hpp"
+#include "slic3r/GUI/Operations/ProjectOps.hpp"
+#include "slic3r/GUI/Operations/UiThread.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Plater.hpp"
 
@@ -60,7 +63,7 @@ void require_main_thread(const char* function_name)
         throw std::runtime_error(std::string(function_name) + "() must be called from the UI thread");
 }
 
-void export_3mf_copy(GUI::Plater& plater, const std::string& path)
+void export_3mf_copy(GUI::Plater&, const std::string& path)
 {
     require_main_thread("export_3mf_copy");
     if (!boost::iends_with(path, ".3mf"))
@@ -71,8 +74,9 @@ void export_3mf_copy(GUI::Plater& plater, const std::string& path)
     // The file is written from C++, so raise the audit event Python's open(path, "w") raises.
     if (PySys_Audit("open", "ssi", path.c_str(), "w", 0) < 0)
         throw py::error_already_set();
-    if (!plater.export_3mf_copy(GUI::into_path(GUI::from_u8(path))))
-        throw std::runtime_error("Failed to write " + path);
+    auto res = GUI::Ops::export_3mf_copy(path, /*require_parent_dir=*/false);
+    if (!res)
+        throw std::runtime_error(res.refusal().english());
 }
 
 bool public_model_file_url(const std::string& url)
@@ -160,50 +164,9 @@ std::string space_model_api_root()
     return {};
 }
 
-bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
-
 void run_on_ui(const std::function<void()>& function)
 {
-    if (wxTheApp == nullptr)
-        throw std::runtime_error("The application is not running");
-    if (wxIsMainThread()) {
-        function();
-        return;
-    }
-    if (app_closing())
-        throw std::runtime_error("Snapmaker Orca is closing");
-
-    struct Call
-    {
-        enum : int { Pending, Claimed, Abandoned };
-        std::promise<std::string> prom;
-        std::atomic<int>          state;
-        Call() : state(Pending) {}
-    };
-    auto                     call = std::make_shared<Call>();
-    std::future<std::string> fut  = call->prom.get_future();
-
-    wxTheApp->CallAfter([call, &function] {
-        int expected = Call::Pending;
-        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
-            return;
-        try {
-            function();
-            call->prom.set_value({});
-        } catch (const std::exception& ex) {
-            call->prom.set_value(ex.what());
-        } catch (...) {
-            call->prom.set_value("UI call failed");
-        }
-    });
-    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-        int expected = Call::Pending;
-        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
-            throw std::runtime_error("Snapmaker Orca is closing");
-    }
-    const std::string error = fut.get();
-    if (!error.empty())
-        throw std::runtime_error(error);
+    GUI::Ops::run_on_ui_thread(function, "Snapmaker Orca is closing");
 }
 
 GUI::Plater* current_plater()
@@ -824,17 +787,11 @@ void register_host_scene(py::module_& host)
         if (!(side_mm > 0.0))
             side_mm = 20.0;
         GUI::Plater* plater = current_plater();
-        GUI::ObjectList* list = wxGetApp().obj_list();
-        if (plater == nullptr || list == nullptr)
+        if (plater == nullptr || wxGetApp().obj_list() == nullptr)
             throw std::runtime_error("The plate is not ready");
         // Run after this call returns. The page message handler holds the GIL, and the
         // slicing hook needs that lock; doing the work here deadlocks the UI thread.
-        plater->CallAfter([plater, list, side_mm]() {
-            GUI::Plater::TakeSnapshot snapshot(plater, "Add cube");
-            list->load_mesh_object(make_cube(side_mm, side_mm, side_mm), wxString::FromUTF8("Cube"));
-            if (wxGetApp().mainframe != nullptr)
-                wxGetApp().mainframe->update_title();
-        });
+        plater->CallAfter([side_mm]() { (void)GUI::Ops::add_primitive_cube(side_mm, false); });
     }, py::arg("side_mm") = 20.0, "Add a cube, in millimeters, on the current plate. UI thread only. The cube is added after this call returns.");
     host.def("space_model_api", []() { return space_model_api_root(); },
         "Regional Snapmaker Space model API, https://api-models.snapmaker.cn/api or the .com host. "
@@ -866,10 +823,10 @@ void register_host_scene(py::module_& host)
                 return;
             }
             try {
-                auto objects = plater->load_files(std::vector<std::string>{GUI::into_u8(dialog.GetPath())}, LoadStrategy::LoadModel);
-                model_import_state.status = objects.empty() ? "error" : "complete";
-                if (objects.empty())
-                    model_import_state.error = "No model was imported; check the file and the host message";
+                auto res = GUI::Ops::validate_and_import_models({GUI::into_u8(dialog.GetPath())});
+                model_import_state.status = res ? "complete" : "error";
+                if (!res)
+                    model_import_state.error = res.refusal().english();
             } catch (const std::exception& error) {
                 model_import_state.status = "error";
                 model_import_state.error = error.what();
@@ -890,25 +847,16 @@ void register_host_scene(py::module_& host)
         GUI::Plater* plater = current_plater();
         if (plater == nullptr)
             throw std::runtime_error("The plate is not ready");
-        plater->CallAfter([plater]() { plater->reslice(); });
+        plater->CallAfter([]() { (void)GUI::Ops::start_plate_slice(std::nullopt, /*require_can_slice=*/false); });
     }, "Start slicing the current plate after this call returns. UI thread only.");
     host.def("add_cube_and_slice", [](double side_mm) {
         require_main_thread("add_cube_and_slice");
         if (!(side_mm > 0.0))
             side_mm = 20.0;
         GUI::Plater* plater = current_plater();
-        GUI::ObjectList* list = wxGetApp().obj_list();
-        if (plater == nullptr || list == nullptr)
+        if (plater == nullptr || wxGetApp().obj_list() == nullptr)
             throw std::runtime_error("The plate is not ready");
-        plater->CallAfter([plater, list, side_mm]() {
-            {
-                GUI::Plater::TakeSnapshot snapshot(plater, "Add cube");
-                list->load_mesh_object(make_cube(side_mm, side_mm, side_mm), wxString::FromUTF8("Cube"));
-            }
-            if (wxGetApp().mainframe != nullptr)
-                wxGetApp().mainframe->update_title();
-            plater->reslice();
-        });
+        plater->CallAfter([side_mm]() { (void)GUI::Ops::add_primitive_cube(side_mm, true); });
     }, py::arg("side_mm") = 20.0, "Add a cube and slice after this call returns. UI thread only.");
 
     host.def("plater", []() { return hold_existing(current_plater()); },

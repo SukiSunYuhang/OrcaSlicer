@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Snapmaker Orca MCP 体验指南与功能能力清单 (M0–M2)</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elev: #121826;
+      --bg-card: #161e2e;
+      --bg-code: #0d121d;
+      --border: #253047;
+      --border-soft: #1d263a;
+      --text: #e6edf7;
+      --text-muted: #93a4be;
+      --text-dim: #6f809c;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+      --sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f5f7fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-code: #f0f4fa;
+      --border: #dce3ef;
+      --border-soft: #e9eef6;
+      --text: #152033;
+      --text-muted: #4b5c78;
+      --text-dim: #7384a0;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.1);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.1);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.1);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.1);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 14.5px;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: var(--bg-code);
+      border: 1px solid var(--border-soft);
+      padding: 1px 6px;
+      border-radius: 5px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 268px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--bg-elev);
+      border-right: 1px solid var(--border);
+      padding: 22px 16px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .theme-btn:hover { border-color: var(--accent); }
+
+    .nav-group-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      padding: 0 10px;
+      margin-bottom: 6px;
+    }
+    .nav-links {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .nav-links a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-muted);
+      font-size: 13px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover,
+    .nav-links a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .nav-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      line-height: 1.5;
+    }
+
+    /* Main Content */
+    .main {
+      padding: 32px 40px 80px;
+      max-width: 1180px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, var(--bg-card) 0%, var(--bg-elev) 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 30px;
+      box-shadow: var(--shadow);
+      margin-bottom: 28px;
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .badge-green { background: var(--green-soft); color: var(--green); border-color: rgba(52, 211, 153, 0.28); }
+    .badge-blue { background: var(--accent-soft); color: var(--accent); border-color: rgba(56, 189, 248, 0.28); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(251, 191, 36, 0.28); }
+    .badge-red { background: var(--red-soft); color: var(--red); border-color: rgba(248, 113, 113, 0.28); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: rgba(167, 139, 250, 0.28); }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--text-muted);
+      max-width: 820px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+    .kpi {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-val {
+      font-size: 18px;
+      font-weight: 700;
+      font-family: var(--mono);
+      color: var(--text);
+    }
+    .kpi-lbl {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    section {
+      margin-top: 38px;
+      scroll-margin-top: 20px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 19px;
+      letter-spacing: -0.01em;
+    }
+    .sec-desc { font-size: 13px; color: var(--text-muted); }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+    }
+    .card p { margin: 0 0 10px; color: var(--text-muted); font-size: 13.5px; }
+    .card ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-muted); font-size: 13.5px; }
+    .card li { margin-bottom: 4px; }
+
+    /* Diagram wrapper */
+    .diagram-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .diagram-box svg {
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+      display: block;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      background: var(--bg-code);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Code blocks */
+    .code-wrap {
+      position: relative;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      margin: 10px 0 14px;
+    }
+    .code-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: rgba(255, 255, 255, 0.02);
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text);
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .copy-btn.copied { border-color: var(--green); color: var(--green); }
+    pre {
+      margin: 0;
+      padding: 13px 14px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-dim);
+      background: var(--bg-code);
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Tool Explorer */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .search-input {
+      flex: 1 1 240px;
+      min-width: 200px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      color: var(--text);
+      font-size: 13.5px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .chip-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      color: var(--text-muted);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .tool-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .tool-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .tool-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .tool-name-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .tool-key {
+      font-family: var(--mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .tool-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .tool-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tool-desc {
+      margin: 0 0 10px;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+    .param-table {
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .param-table table { font-size: 12.5px; }
+    .param-table th, .param-table td { padding: 7px 10px; }
+    details.tool-example {
+      margin-top: 10px;
+    }
+    details.tool-example summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      color: var(--accent);
+      font-weight: 600;
+      user-select: none;
+    }
+
+    .callout {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 11px 14px;
+      border-radius: 0 8px 8px 0;
+      font-size: 13.5px;
+      margin: 12px 0;
+    }
+    .callout.warn {
+      border-left-color: var(--amber);
+      background: var(--amber-soft);
+    }
+
+    .scenario-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 12px;
+      margin-right: 8px;
+    }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .main { padding: 20px 18px 60px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div>
+          <div class="brand-title">Snapmaker Orca MCP</div>
+          <div class="brand-sub">体验指南 &amp; 能力清单 (M0–M2)</div>
+        </div>
+        <button class="theme-btn" id="themeToggle" type="button">浅色 / 深色</button>
+      </div>
+
+      <div>
+        <div class="nav-group-label">快速上手</div>
+        <nav class="nav-links">
+          <a href="#overview"><span>1. 概览与通信架构</span><span class="nav-pill">M0–M2</span></a>
+          <a href="#quickstart"><span>2. AI 客户端接入配置</span><span class="nav-pill">Stdio / HTTP</span></a>
+          <a href="#scenarios"><span>3. 5 个实战体验场景</span><span class="nav-pill">Prompt + 代码</span></a>
+        </nav>
+      </div>
+
+      <div>
+        <div class="nav-group-label">能力与参考</div>
+        <nav class="nav-links">
+          <a href="#capabilities"><span>4. MCP 协议与安全特性</span><span class="nav-pill">2026-07-28</span></a>
+          <a href="#tools"><span>5. 23 工具交互目录</span><span class="nav-pill" id="navToolCount">23</span></a>
+          <a href="#plugin-bridge"><span>6. 插件双向集成能力</span><span class="nav-pill">Python</span></a>
+          <a href="#faq"><span>7. 排查、差距与演进预留</span><span class="nav-pill">Gap &amp; Future</span></a>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <div>默认端口：<code>13639</code></div>
+        <div>回环端点：<code>127.0.0.1:13639/mcp</code></div>
+        <div>目录：<code>%APPDATA%\Snapmaker_Orca\mcp</code></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- HERO -->
+      <div class="hero" id="overview">
+        <div class="hero-badges">
+          <span class="badge badge-green">M0–M2 已交付并通过测试</span>
+          <span class="badge badge-blue">MCP 2026-07-28 + 2025-11-25 双纪元</span>
+          <span class="badge badge-purple">GUI/Operations 共底座 + Plugin 双向互通</span>
+        </div>
+        <h1>Snapmaker Orca MCP 体验指南与支持功能清单</h1>
+        <p>
+          本文档面向 AI Agent 接入者、测试工程师与插件开发者，提供开箱即用的客户端接入配置、可复制的端到端实战体验脚本，以及与当前 <code>NativeCommands</code> 注册目录完全一致的 <strong>23 个 MCP 工具 Schema 清单</strong>（已落地 <code>GUI/Operations/</code> 共享底座与上游对齐的 <code>ModalTracker</code> / <code>dialog_*</code> 弹窗应答机制）。
+        </p>
+
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-val">23</div>
+            <div class="kpi-lbl">内置 MCP 工具（7 大分组）</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">13639</div>
+            <div class="kpi-lbl">默认独占回环端口</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">2 种</div>
+            <div class="kpi-lbl">Stdio 桥接 &amp; Streamable HTTP</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">3 态</div>
+            <div class="kpi-lbl">Inspect / Recover / Mutate 守卫</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-val">12 / 12</div>
+            <div class="kpi-lbl">自动化与插件 MCP 单测通过</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ARCHITECTURE -->
+      <section>
+        <div class="sec-head">
+          <h2>1. 架构与分流机制一览</h2>
+          <span class="sec-desc">AI 客户端根据配置选择 Stdio 桥接或 HTTP 直连，最终统一路由到 GUI 主线程执行</span>
+        </div>
+        <div class="diagram-box">
+          <svg viewBox="0 0 980 280" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+              </marker>
+            </defs>
+
+            <!-- Client Box -->
+            <rect x="14" y="42" width="176" height="196" rx="12" fill="#161e2e" stroke="#253047" stroke-width="1.5"/>
+            <text x="102" y="70" text-anchor="middle" fill="#e6edf7" font-size="14" font-weight="700">外部 AI 客户端</text>
+            <text x="102" y="92" text-anchor="middle" fill="#93a4be" font-size="11.5">Codex / Cursor</text>
+            <text x="102" y="110" text-anchor="middle" fill="#93a4be" font-size="11.5">Claude Code / Desktop</text>
+            <rect x="30" y="132" width="144" height="38" rx="8" fill="#0d121d" stroke="#38bdf8" stroke-opacity="0.5"/>
+            <text x="102" y="155" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="600">Stdio（推荐零配置）</text>
+            <rect x="30" y="182" width="144" height="38" rx="8" fill="#0d121d" stroke="#a78bfa" stroke-opacity="0.5"/>
+            <text x="102" y="205" text-anchor="middle" fill="#a78bfa" font-size="12" font-weight="600">Streamable HTTP</text>
+
+            <!-- Stdio Bridge -->
+            <rect x="234" y="28" width="212" height="106" rx="12" fill="#161e2e" stroke="#38bdf8" stroke-width="1.4"/>
+            <text x="340" y="54" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="700">snapmaker-orca --mcp-stdio</text>
+            <text x="340" y="76" text-anchor="middle" fill="#93a4be" font-size="11.5">1. initialize / tools/list 离线秒回</text>
+            <text x="340" y="94" text-anchor="middle" fill="#93a4be" font-size="11.5">2. 读 server.json + token 自动鉴权</text>
+            <text x="340" y="112" text-anchor="middle" fill="#93a4be" font-size="11.5">3. tools/call 时自动懒启动 --mcp</text>
+
+            <!-- HTTP Endpoint -->
+            <rect x="234" y="156" width="212" height="96" rx="12" fill="#161e2e" stroke="#a78bfa" stroke-width="1.4"/>
+            <text x="340" y="182" text-anchor="middle" fill="#a78bfa" font-size="13" font-weight="700">McpEndpoint (127.0.0.1:13639)</text>
+            <text x="340" y="204" text-anchor="middle" fill="#93a4be" font-size="11.5">Windows SO_EXCLUSIVEADDRUSE</text>
+            <text x="340" y="222" text-anchor="middle" fill="#93a4be" font-size="11.5">Host/Origin 回环 + 常时间 Bearer Token</text>
+            <text x="340" y="240" text-anchor="middle" fill="#93a4be" font-size="11.5">Mcp-Method / Mcp-Name 头部校验</text>
+
+            <!-- McpProtocol & McpCore -->
+            <rect x="492" y="34" width="220" height="212" rx="12" fill="#161e2e" stroke="#34d399" stroke-width="1.5"/>
+            <text x="602" y="60" text-anchor="middle" fill="#34d399" font-size="13.5" font-weight="700">libslic3r_automation</text>
+            <text x="602" y="80" text-anchor="middle" fill="#93a4be" font-size="11.5">wx 无关静态核 (可独立单测)</text>
+            <rect x="508" y="94" width="188" height="40" rx="8" fill="#0d121d" stroke="#253047"/>
+            <text x="602" y="118" text-anchor="middle" fill="#e6edf7" font-size="12">McpProtocol (2026-07-28 + Legacy)</text>
+            <rect x="508" y="142" width="188" height="42" rx="8" fill="#0d121d" stroke="#253047"/>
+            <text x="602" y="160" text-anchor="middle" fill="#e6edf7" font-size="12">McpCore + UiInvoker 守卫</text>
+            <text x="602" y="176" text-anchor="middle" fill="#93a4be" font-size="10.5">模态弹窗拦截 / 45s 预算 / 脱敏日志</text>
+            <rect x="508" y="192" width="188" height="40" rx="8" fill="#0d121d" stroke="#253047"/>
+            <text x="602" y="216" text-anchor="middle" fill="#e6edf7" font-size="12">CommandCatalog (23 工具 + 插件源)</text>
+
+            <!-- Execution Targets -->
+            <rect x="756" y="34" width="210" height="98" rx="12" fill="#161e2e" stroke="#253047" stroke-width="1.5"/>
+            <text x="861" y="60" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700">GUI 共享底座 &amp; 工具层</text>
+            <text x="861" y="82" text-anchor="middle" fill="#93a4be" font-size="11.5">GUI/Operations/ 共享业务底座</text>
+            <text x="861" y="100" text-anchor="middle" fill="#93a4be" font-size="11.5">ModalTracker + dialog_* 弹窗应答</text>
+            <text x="861" y="118" text-anchor="middle" fill="#93a4be" font-size="11.5">Preferences AI &amp; Agent Activity</text>
+
+            <rect x="756" y="148" width="210" height="98" rx="12" fill="#161e2e" stroke="#fbbf24" stroke-width="1.4"/>
+            <text x="861" y="174" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="700">Python 插件系统 (M2)</text>
+            <text x="861" y="196" text-anchor="middle" fill="#93a4be" font-size="11.5">PluginHost* 复用 GUI/Operations/</text>
+            <text x="861" y="214" text-anchor="middle" fill="#93a4be" font-size="11.5">register_operation / host.tools</text>
+            <text x="861" y="232" text-anchor="middle" fill="#93a4be" font-size="11.5">tools 权限审计 &amp; 卸载回收</text>
+
+            <!-- Arrows -->
+            <path d="M 190 151 L 212 151 L 212 81 L 232 81" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+            <path d="M 190 201 L 232 201" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+            <path d="M 340 134 L 340 154" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+            <path d="M 446 204 L 490 204" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+            <path d="M 712 84 L 754 84" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+            <path d="M 712 198 L 754 198" fill="none" stroke="#34d399" stroke-width="2" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)"/>
+          </svg>
+        </div>
+      </section>
+
+      <!-- QUICKSTART -->
+      <section id="quickstart">
+        <div class="sec-head">
+          <h2>2. 快速接入体验（推荐优先 Stdio）</h2>
+          <span class="sec-desc">可执行路径：<code>C:\gitlab\plugin\build\Snapmaker_Orca\snapmaker-orca.exe</code></span>
+        </div>
+
+        <div class="callout">
+          <strong>模式选择建议：</strong>对同一个 AI 客户端只保留一种配置即可。<strong>本地开发和日常体验优先用 Stdio</strong>（免配 Token 与端口、改端口不失效、GUI 未启动时也能自动拉起）；仅调试或外部脚本直连时再使用 HTTP 模式。
+        </div>
+
+        <div class="tabs" data-tab-group="clients">
+          <button class="tab-btn active" data-tab="codex">Codex (~/.codex/config.toml)</button>
+          <button class="tab-btn" data-tab="claude">Claude Code CLI</button>
+          <button class="tab-btn" data-tab="json">Cursor / Claude Desktop / 通用 JSON</button>
+          <button class="tab-btn" data-tab="http">HTTP 直连与 PowerShell 调试</button>
+        </div>
+
+        <div class="tab-panel active" data-panel="codex">
+          <div class="card">
+            <h3>方式 A：Stdio 桥接（推荐，无需环境变量和重启进程）</h3>
+            <p>将以下片段写入 <code>%USERPROFILE%\.codex\config.toml</code> 后重开会话即可使用：</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>~/.codex/config.toml (Stdio)</span><button class="copy-btn" type="button">复制</button></div>
+<pre>[mcp_servers.snapmaker-orca]
+command = "C:\\gitlab\\plugin\\build\\Snapmaker_Orca\\snapmaker-orca.exe"
+args = ["--mcp-stdio"]</pre>
+            </div>
+            <h3>方式 B：HTTP 直连（需确保 GUI 已开 MCP，且 Codex 重启后能继承用户环境变量）</h3>
+            <div class="code-wrap">
+              <div class="code-top"><span>~/.codex/config.toml (HTTP)</span><button class="copy-btn" type="button">复制</button></div>
+<pre>[mcp_servers.snapmaker-orca]
+url = "http://127.0.0.1:13639/mcp"
+bearer_token_env_var = "SNAPMAKER_ORCA_MCP_TOKEN"</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="claude">
+          <div class="card">
+            <h3>Claude Code 一键注册命令</h3>
+            <p>也可以在软件 <strong>Preferences → General → AI / MCP Server</strong> 中直接点击 <strong>Copy HTTP</strong> 或 <strong>Copy Stdio</strong> 复制当前环境实时的命令。</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>Claude Code Stdio (推荐)</span><button class="copy-btn" type="button">复制</button></div>
+<pre>claude mcp add --scope user snapmaker-orca -- "C:\gitlab\plugin\build\Snapmaker_Orca\snapmaker-orca.exe" --mcp-stdio</pre>
+            </div>
+            <div class="code-wrap">
+              <div class="code-top"><span>Claude Code HTTP (先将 &lt;TOKEN&gt; 替换为 %APPDATA%\Snapmaker_Orca\mcp\token 内容)</span><button class="copy-btn" type="button">复制</button></div>
+<pre>claude mcp add --transport http --scope user snapmaker-orca http://127.0.0.1:13639/mcp --header "Authorization: Bearer &lt;TOKEN&gt;"</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="json">
+          <div class="card">
+            <h3>Cursor / Claude Desktop / 通用 MCP 客户端 JSON</h3>
+            <div class="code-wrap">
+              <div class="code-top"><span>mcpServers.json (Stdio)</span><button class="copy-btn" type="button">复制</button></div>
+<pre>{
+  "mcpServers": {
+    "snapmaker-orca": {
+      "command": "C:\\gitlab\\plugin\\build\\Snapmaker_Orca\\snapmaker-orca.exe",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="http">
+          <div class="card">
+            <h3>GUI 启动参数 &amp; PowerShell 最小验证脚本</h3>
+            <p>启动带 HTTP MCP 服务的 GUI，再用 PowerShell 向 <code>http://127.0.0.1:13639/mcp</code> 发送 <code>app_state</code> 测试：</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>PowerShell: 启动并直调 HTTP /mcp</span><button class="copy-btn" type="button">复制</button></div>
+<pre># 1. 带 MCP 启动软件（或在 Preferences -&gt; General -&gt; AI / MCP Server 手动开启）
+Start-Process "C:\gitlab\plugin\build\Snapmaker_Orca\snapmaker-orca.exe" -ArgumentList "--mcp"
+
+# 2. 等待 server.json 就绪后读取端口和 Token 调用 app_state
+$disc = Get-Content "$env:APPDATA\Snapmaker_Orca\mcp\server.json" | ConvertFrom-Json
+$tok  = (Get-Content -Raw "$env:APPDATA\Snapmaker_Orca\mcp\token").Trim()
+$body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"app_state","arguments":{}}}'
+Invoke-RestMethod -Uri $disc.url -Method Post -Headers @{ Authorization = "Bearer $tok" } -ContentType "application/json" -Body $body</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-top: 16px;">
+          <div class="card">
+            <h3>GUI 设置入口</h3>
+            <p><strong>Preferences → General → AI / MCP Server</strong></p>
+            <ul>
+              <li>勾选 <code>Enable local MCP server</code> 立即启停</li>
+              <li>默认端口 <code>13639</code>，修改后回车生效</li>
+              <li>支持 <code>Copy HTTP</code> / <code>Copy Stdio</code> / <code>Reset Token</code></li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>实时活动面板</h3>
+            <p><strong>View → Agent Activity</strong></p>
+            <ul>
+              <li>展示每次调用的时间、来源（<code>agent</code> / <code>plugin</code>）</li>
+              <li>记录客户端名称、工具名、状态、耗时（ms）与摘要</li>
+              <li>敏感 Token/路径字段自动脱敏</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>命令行启动参数</h3>
+            <p>适合自动化测试或脚本集成</p>
+            <ul>
+              <li><code>--mcp</code>：本次会话强制启动 MCP HTTP 服务</li>
+              <li><code>--mcp-port &lt;port&gt;</code>：临时覆盖端口（1–65535）</li>
+              <li><code>--mcp-stdio</code>：进入纯净无窗 JSON-RPC 桥接</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENARIOS -->
+      <section id="scenarios">
+        <div class="sec-head">
+          <h2>3. 5 个端到端实战体验场景</h2>
+          <span class="sec-desc">可直接在已接入的 Codex / Cursor / Claude 对话框粘贴执行</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3><span class="scenario-num">1</span>状态自检 &amp; 冷启动验证</h3>
+            <p>验证客户端能通过离线 `tools/list` 发现工具，并在真正执行 `app_state` 时自动拉起软件。</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>Prompt 1</span><button class="copy-btn" type="button">复制</button></div>
+<pre>请检查 Snapmaker Orca 当前运行状态（app_state）、托盘列表（plate_list）以及当前选中的工艺/耗材/打印机预设（preset_list）。</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3><span class="scenario-num">2</span>完整切片闭环（导入 → 改参 → 切片 → 导出）</h3>
+            <p>验证 M1 最小闭环：跨线程安全写入 GUI 预设参数、触发切片并导出 G-code 与 3MF。</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>Prompt 2（请替换为本机绝对路径）</span><button class="copy-btn" type="button">复制</button></div>
+<pre>在 Snapmaker Orca 中完成以下操作：
+1. 导入模型 C:\path\to\model.stl（project_import）；
+2. 读取当前层高 layer_height 和填充率 sparse_infill_density（settings_get），然后将 layer_height 改为 0.2、sparse_infill_density 改为 20%（settings_set）；
+3. 自动排版（plate_arrange）并切片（plate_slice），告诉我预计耗时、层数与警告数；
+4. 导出 G-code 到 C:\path\to\out.gcode（project_export_gcode），并保存工程到 C:\path\to\out.3mf（project_save）。</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3><span class="scenario-num">3</span>AI 管理本地插件生命周期</h3>
+            <p>验证 M2 新增的 5 个插件管理 MCP 工具。</p>
+            <div class="code-wrap">
+              <div class="code-top"><span>Prompt 3</span><button class="copy-btn" type="button">复制</button></div>
+<pre>请刷新并列出 Snapmaker Orca 当前安装的所有插件（plugin_refresh → plugin_list），查看每个插件的加载状态和能力列表；如有未加载的插件请按需启用或重载。</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3><span class="scenario-num">4</span>安全守卫 &amp; 模态弹窗自主应答</h3>
+            <p>验证 <code>Mutate</code> 在模态弹窗打开时的保护机制，以及对齐上游的 <code>dialog_answer</code> / <code>dialog_auto_answer</code> 恢复闭环。</p>
+            <ul>
+              <li>在界面打开 <strong>Preferences</strong>（或启动遇到更新/恢复提示弹窗）不关闭；</li>
+              <li>调用只读工具 <code>app_state</code>：<strong>正常返回当前顶层弹窗标题、正文与按钮列表</strong>；</li>
+              <li>调用变更工具 <code>settings_set</code>：<strong>被 Guard 拦截并提示 <code>blocked_by_dialog</code></strong>；</li>
+              <li>调用 <code>dialog_answer(button="cancel")</code> 可直接关闭顶层弹窗，或预先用 <code>dialog_auto_answer</code> 注册正则自动应答规则，随后即可恢复执行。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 16px;">
+          <h3><span class="scenario-num">5</span>插件系统双向融合体验（Python ↔ MCP 完整示例）</h3>
+          <p>
+            将下列文件保存为 <code>%APPDATA%\Snapmaker_Orca\orca_plugins\mcp_demo_plugin.py</code>（或通过界面安装），即可同时体验：
+            ① 插件通过 <code>orca.register_operation()</code> 向 AI 暴露动态工具 <code>plugin.mcp_demo_plugin.inspect_slice_brief</code>；
+            ② 插件内部在后台工作线程通过 <code>orca.host.tools.call("app_state")</code> 反向调用宿主工具，并触发 <code>tools</code> 安全权限弹窗。
+          </p>
+          <div class="code-wrap">
+            <div class="code-top"><span>mcp_demo_plugin.py (Plugin ↔ MCP 双向示例)</span><button class="copy-btn" type="button">复制</button></div>
+<pre># /// script
+# requires-python = "&gt;=3.12"
+# dependencies = []
+# [tool.orcaslicer.plugin]
+# name = "MCP Demo Plugin"
+# version = "0.1.0"
+# description = "Demonstrate bidirectional MCP tool registration and invocation."
+# author = "Snapmaker"
+# ///
+
+import orca
+
+def inspect_slice_brief(args):
+    # 在 MCP 工具回调（非 UI 线程）内可安全反向调用宿主 MCP 工具
+    state = orca.host.tools.call("app_state", {})
+    plates = orca.host.tools.call("plate_list", {})
+    return {
+        "note": args.get("note", "ok"),
+        "version": state.get("version"),
+        "plate_count": plates.get("plate_count"),
+        "current_plate": plates.get("current_plate"),
+    }
+
+class DemoScriptCap(orca.script.ScriptPluginCapabilityBase):
+    def get_name(self):
+        return "MCPDemoCap"
+
+    def execute(self):
+        return orca.PluginResult.Success
+
+@orca.plugin
+class McpDemoPackage(orca.base):
+    def register_capabilities(self):
+        # 声明 tools 权限：加载时会弹出一次用户授权弹窗并持久化到 .install_state.json
+        orca.request_permissions(tools=True)
+        orca.register_capability(DemoScriptCap)
+        orca.register_operation(
+            "inspect_slice_brief",
+            inspect_slice_brief,
+            title="Inspect Slice Brief via Plugin",
+            description="Sample custom operation exposed by plugin that queries app_state &amp; plate_list.",
+            input_schema={
+                "type": "object",
+                "properties": {"note": {"type": "string", "description": "Optional annotation string."}},
+            },
+            read_only=True,
+            idempotent=True,
+        )</pre>
+          </div>
+          <div class="code-wrap">
+            <div class="code-top"><span>Prompt 5：安装/加载上述插件后对 AI 发出指令</span><button class="copy-btn" type="button">复制</button></div>
+<pre>请先执行 plugin_refresh 和 plugin_enable（plugin_key 为 mcp_demo_plugin，enabled=true），再调用 tool_list(group="Plugins") 确认出现了 plugin.mcp_demo_plugin.inspect_slice_brief，最后用 tool_call 调用它（传 note="hello m2"）。</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- CAPABILITIES -->
+      <section id="capabilities">
+        <div class="sec-head">
+          <h2>4. MCP 支持的核心能力矩阵</h2>
+          <span class="sec-desc">截至 M2 里程碑已落地并与自动化单测绑定的全部协议与工程特性</span>
+        </div>
+        <div class="card" style="padding: 0; overflow: hidden;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 190px;">能力域</th>
+                <th style="width: 280px;">已实现特性</th>
+                <th>技术细节与边界说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>双传输通道</strong></td>
+                <td><code>Stdio Bridge</code> + <code>Streamable HTTP</code></td>
+                <td>支持 <code>--mcp-stdio</code> 无窗口纯净管道桥接与回环 HTTP POST <code>http://127.0.0.1:&lt;port&gt;/mcp</code>；Stdio 离线响应元数据并按需拉起 GUI。</td>
+              </tr>
+              <tr>
+                <td><strong>MCP 协议双纪元</strong></td>
+                <td><code>2026-07-28</code> + <code>2025-11-25</code> / <code>2025-06-18</code></td>
+                <td>实现现代无状态 <code>server/discover</code>、<code>ttlMs=300000</code>、<code>cacheScope="public"</code>、<code>_meta["io.modelcontextprotocol/protocolVersion"]</code>、<code>Mcp-Method</code> / <code>Mcp-Name</code> 头部一致性校验，以及传统 <code>initialize</code> 协商。</td>
+              </tr>
+              <tr>
+                <td><strong>安全与网络隔离</strong></td>
+                <td>Bearer Token + 回环校验 + 独占端口</td>
+                <td>64 字符高熵 Token（Windows 当前用户独占 DACL 权限）；<code>Host</code> / <code>Origin</code> 严格限定回环防 DNS Rebinding；Windows 下使用 <code>SO_EXCLUSIVEADDRUSE</code> 禁止静默双绑（已避开内置 <code>13629</code> 页面服务）；Socket 与子进程禁用句柄继承。</td>
+              </tr>
+              <tr>
+                <td><strong>线程模型、弹窗与守卫</strong></td>
+                <td><code>UiInvoker</code> 三态 Guard + <code>ModalTracker</code> + <code>dialog_*</code></td>
+                <td>通过 <code>ModalTracker</code> 采集顶层模态弹窗标题、正文与按钮，<code>Mutate</code> 在有模态框或后台忙碌时安全拒绝，可通过 <code>dialog_answer</code> / <code>dialog_auto_answer</code> 自主处理；<code>McpCore</code> 提供 45s 响应预算与脱敏日志。</td>
+              </tr>
+              <tr>
+                <td><strong>参数校验与元发现</strong></td>
+                <td>JSON Schema 校验 + 同义词修正 + 拼写纠错</td>
+                <td>调用工具前执行结构化 Schema 校验与参数别名归一化；未知工具返回编辑距离最接近的 <code>did_you_mean</code> 建议；支持 <code>tool_list</code> 分页浏览含动态插件工具。</td>
+              </tr>
+              <tr>
+                <td><strong>插件双向能力 (M2)</strong></td>
+                <td><code>orca.register_operation</code> + <code>orca.host.tools</code></td>
+                <td>插件操作自动挂载至 <code>plugin.&lt;key&gt;.&lt;name&gt;</code>，卸载即清空；插件反向调用受 UI 线程禁调（<code>ui_thread_forbidden</code>）、4 层递归上限、作用域撤销拦截及 <code>tools</code> 持久化权限弹窗保护。</td>
+              </tr>
+              <tr>
+                <td><strong>共享底座与工具覆盖</strong></td>
+                <td><code>GUI/Operations/</code>（6 模块）+ 23 个核心工具（7 大分组）</td>
+                <td>已完成 <code>src/slic3r/GUI/Operations/</code> 共享底座抽取（MCP 工具层与 Python 插件宿主共用）；相比上游 139 个非 CAD 工具与内置 AI 助手全量需求，仍按需留待扩充 <code>ObjectOps</code>、耗材/设备/视图/截图工具族（见第 7 节）。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TOOLS EXPLORER -->
+      <section id="tools">
+        <div class="sec-head">
+          <h2>5. MCP 支持功能与工具完整清单（共 23 个）</h2>
+          <span class="sec-desc">数据与当前 <code>NativeCommands</code> 及 <code>snapmaker-orca.exe --mcp-stdio</code> 返回的 <code>tools/list</code> 完全一致</span>
+        </div>
+
+        <div class="filter-bar">
+          <input id="toolSearch" class="search-input" type="search" placeholder="搜索工具名、功能描述或参数名（如 slice、dialog、preset、plugin）..." />
+          <div class="chip-group" id="groupChips">
+            <button class="chip active" data-group="all" type="button">全部 (23)</button>
+            <button class="chip" data-group="Catalog" type="button">Catalog (3)</button>
+            <button class="chip" data-group="App" type="button">App (3)</button>
+            <button class="chip" data-group="Dialogs" type="button">Dialogs (2)</button>
+            <button class="chip" data-group="Project" type="button">Project (3)</button>
+            <button class="chip" data-group="Plate" type="button">Plate (3)</button>
+            <button class="chip" data-group="Preset" type="button">Preset (4)</button>
+            <button class="chip" data-group="Plugins" type="button">Plugins (5)</button>
+          </div>
+          <div class="chip-group" id="accessChips">
+            <button class="chip active" data-access="all" type="button">所有权限</button>
+            <button class="chip" data-access="readonly" type="button">只读</button>
+            <button class="chip" data-access="mutate" type="button">变更</button>
+            <button class="chip" data-access="destructive" type="button">破坏性</button>
+          </div>
+        </div>
+
+        <div id="toolCountBar" style="font-size: 13px; color: var(--text-muted); margin-bottom: 10px;">
+          当前显示 <strong id="visibleCount">23</strong> / 23 个工具
+        </div>
+
+        <div class="tool-list" id="toolList"></div>
+      </section>
+
+      <!-- PLUGIN BRIDGE DETAILS -->
+      <section id="plugin-bridge">
+        <div class="sec-head">
+          <h2>6. Python 插件双向接口速查（M2）</h2>
+          <span class="sec-desc">供插件开发者在嵌入 Python 环境中交互使用</span>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>暴露给 AI 的注册 API（模块导入/注册阶段）</h3>
+            <ul>
+              <li><code>orca.request_permissions(..., tools=True)</code>：声明插件需要调用 <code>orca.host.tools</code>，加载时弹窗一次性持久化到 <code>.install_state.json</code> 的 <code>permissions.tools</code>。</li>
+              <li><code>orca.register_operation(name, handler, description="", title="", input_schema=None, read_only=False, destructive=False, idempotent=False)</code>：注册动态操作，对外暴露为 <code>plugin.&lt;plugin_key&gt;.&lt;name&gt;</code>，插件卸载或禁用后即刻移除。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>插件反向调用宿主 API（<code>orca.host.tools</code>）</h3>
+            <ul>
+              <li><code>orca.host.tools.list(group="")</code>：列出当前所有可用工具元数据。</li>
+              <li><code>orca.host.tools.describe(name)</code>：获取指定工具完整 Schema 与说明。</li>
+              <li><code>orca.host.tools.call(name, arguments=None)</code>：在工作线程同步调用宿主/其他插件工具（释放 GIL，受 UI 线程与深度=4 保护；失败抛出含 <code>.code</code> 与 <code>.data</code> 的 <code>orca.host.tools.ToolError</code>）。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ, GAP ASSESSMENT & DEFERRED ROADMAP -->
+      <section id="faq">
+        <div class="sec-head">
+          <h2>7. 常见排查、能力差距评估与后续演进</h2>
+          <span class="sec-desc">本地联调排查要点、AI 助手 &amp; 上游差距对照，以及暂缓的新协议预留说明</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>常见联调问题排查</h3>
+            <ul>
+              <li><strong>连接 HTTP 报 404 / MCP server is not available：</strong>确认端口是否为 <code>13639</code>（<code>13629</code> 已被软件内置 WebView 静态资源服务占用），并重启外部客户端以刷新 <code>SNAPMAKER_ORCA_MCP_TOKEN</code>；最省心做法是改用 <code>--mcp-stdio</code>。</li>
+              <li><strong>导入或导出文件路径报错：</strong>所有路径必须传入<strong>绝对 UTF-8 路径</strong>（如 <code>C:\models\part.stl</code>）；<code>project_save</code> 和 <code>project_export_gcode</code> 要求父目录已存在。</li>
+              <li><strong>调用写操作提示 <code>blocked_by_dialog</code>：</strong>先看 <code>app_state</code> 返回的 <code>dialogs</code> 字段，调用 <code>dialog_answer</code> 按下对应按钮或用 <code>dialog_auto_answer</code> 注册规则关闭模态框后即可恢复；切勿重复触发正在跑的异步任务，请用 <code>app_wait</code> 等待。</li>
+              <li><strong>插件调用报 <code>ui_thread_forbidden</code>：</strong>禁止在 wx UI 主线程回调里同步调 <code>orca.host.tools.call()</code>，请放入后台线程或工作任务中调用。</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <h3>后续 MCP 新特性演进预留（暂缓）</h3>
+            <p>主流外部客户端对两周年扩展支持尚不统一（除 Claude Code 外，Cursor / VS Code 仍在演进、Codex CLI 以核心工具调用为主），且内置 AI 助手可直接同进程调用 <code>McpCore</code> 与 <code>GUI/Operations/</code>，以下三项仅作为 <code>McpProtocol</code> 增量预留：</p>
+            <ul>
+              <li><strong><code>io.modelcontextprotocol/tasks</code> (GA)：</strong>未来用 5 态机与 <code>tasks/get</code> / <code>tasks/update</code> / <code>tasks/cancel</code> 替代私有轮询；<strong>当前使用 <code>JobRegistry</code> + <code>app_wait</code> / <code>job_cancel</code></strong>。</li>
+              <li><strong><code>Elicitation</code> (GA)：</strong>未来支持高危/歧义场景 Form/URL 确认；<strong>当前使用显式控制参数、结构化 <code>isError</code> 与 <code>dialog_answer</code> / <code>dialog_auto_answer</code></strong>。</li>
+              <li><strong><code>io.modelcontextprotocol/skills</code> (SEP-2640)：</strong>未来通过 <code>skills/list</code> + <code>skill://</code> 懒加载并校验 SHA-256；<strong>当前使用精简 <code>instructions</code> + <code>tool_describe</code></strong>。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 16px;">
+          <h3>能力差距速览：支持内置 AI 助手 &amp; 对标上游 OrcaSlicer</h3>
+          <p>底层调度骨架（<code>McpCore</code> / <code>CommandCatalog</code> / <code>JobRegistry</code> / <code>ModalTracker</code> / <code>GUI/Operations/</code>）已完整就绪；当前差距集中在业务/算法工具覆盖度与可选预览事务。</p>
+          <div class="grid-2" style="margin-top: 10px;">
+            <div style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width: 170px;">AI 助手底层维度</th>
+                    <th style="width: 90px;">状态</th>
+                    <th>对标 <code>feature/ai-print-assistant</code> 差距说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>调度/校验/封送/弹窗/插件</strong></td>
+                    <td><span class="badge badge-green">已满足</span></td>
+                    <td>同进程直调 <code>McpCore</code> + <code>JobRegistry</code> + <code>ModalTracker</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>基础切片闭环</strong></td>
+                    <td><span class="badge badge-green">已满足</span></td>
+                    <td>现有 23 个工具已覆盖导入、选预设、调参、排盘、切片、导出</td>
+                  </tr>
+                  <tr>
+                    <td><strong>几何编辑 &amp; 特征检测</strong></td>
+                    <td><span class="badge badge-amber">缺失</span></td>
+                    <td>缺 <code>ObjectOps</code> 与 M01–M21 几何/涂色/修改器、特征检测、OpenSCAD 算法工具</td>
+                  </tr>
+                  <tr>
+                    <td><strong>搜参 / Z带分析 / 读G-code</strong></td>
+                    <td><span class="badge badge-amber">部分满足</span></td>
+                    <td>缺关键词搜参、切片 Z 高度带、有界读 G-code 与 18 项保护参数拒绝码</td>
+                  </tr>
+                  <tr>
+                    <td><strong>知识库 / 预览事务 / 截图</strong></td>
+                    <td><span class="badge badge-amber">缺失</span></td>
+                    <td>可按需增量补 <code>knowledge_search</code>、Preview Checkpoint 与 <code>window_screenshot</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width: 175px;">对标上游模块 (非 CAD)</th>
+                    <th style="width: 95px;">覆盖度</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>内核 / 协议 / 弹窗 / 插件融合</strong></td>
+                    <td><span class="badge badge-green">已齐平</span></td>
+                    <td><code>libslic3r_automation</code>、<code>ModalTracker</code> + <code>dialog_*</code>、双向融合已齐平；<code>PluginTools</code> 5/6</td>
+                  </tr>
+                  <tr>
+                    <td><strong><code>GUI/Operations/</code></strong></td>
+                    <td><span class="badge badge-blue">6 / 13</span></td>
+                    <td>已落地 <code>Outcome</code>/<code>UiThread</code>/<code>PresetOps</code>/<code>ProjectOps</code>/<code>PlateOps</code>/<code>PluginOps</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>基础工具族</strong><br>(Catalog/App/Project/Plate/Preset)</td>
+                    <td><span class="badge badge-blue">16 / 51</span></td>
+                    <td>已齐平切片核心闭环；缺 <code>project_new/open</code>、托盘增删切换、预设按对象覆写等</td>
+                  </tr>
+                  <tr>
+                    <td><strong>对象 / 耗材 / 设备 / 视图 / 录屏</strong></td>
+                    <td><span class="badge badge-amber">0 / 73</span></td>
+                    <td>尚未移植 <code>ObjectTools</code>(37)、<code>FilamentTools</code>(10)、<code>PrinterTools</code>(10)、<code>ViewTools</code>(5)、<code>RecordingTools</code>(11)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>非 CAD 工具总计</strong></td>
+                    <td><span class="badge badge-blue">23 / 139</span></td>
+                    <td>排除上游 <code>Design*Tools.cpp</code>（本地无 CAD 内核）；优先补 P1 对象与截图能力</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const TOOLS = [
+      {
+        name: "tool_list",
+        title: "List all tools",
+        group: "Catalog",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "列出 Snapmaker Orca 中注册的所有命令（包括默认列出的核心工具，以及未列出但可调用的动态插件工具）。支持按 group 过滤与分页。",
+        params: [
+          { name: "group", type: "string", required: false, desc: "分组名过滤（如 App, Dialogs, Project, Plate, Preset, Plugins, Catalog）。" },
+          { name: "offset", type: "integer (>= 0)", required: false, desc: "分页起始偏移，默认 0。" },
+          { name: "limit", type: "integer (1..200)", required: false, desc: "返回最大条目数，默认 50。" }
+        ],
+        example: { group: "Plugins", offset: 0, limit: 20 }
+      },
+      {
+        name: "tool_describe",
+        title: "Describe a tool",
+        group: "Catalog",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "返回指定工具的完整元数据、input_schema、guard 等级与只读/破坏性标记，适合按需懒加载参数定义。",
+        params: [
+          { name: "name", type: "string", required: true, desc: "从 tool_list 获取的准确工具名称。" }
+        ],
+        example: { name: "plate_slice" }
+      },
+      {
+        name: "tool_call",
+        title: "Call an unlisted tool",
+        group: "Catalog",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "按名称调用任意工具（尤其用于调用未在顶层 tools/list 展示的插件动态工具 plugin.<key>.<name>）。",
+        params: [
+          { name: "name", type: "string", required: true, desc: "目标工具全名，例如 plugin.mcp_demo_plugin.inspect_slice_brief。" },
+          { name: "arguments", type: "object", required: false, desc: "匹配目标工具 input_schema 的参数对象。" }
+        ],
+        example: { name: "plugin.mcp_demo_plugin.inspect_slice_brief", arguments: { note: "test" } }
+      },
+      {
+        name: "app_state",
+        title: "Inspect application state",
+        group: "App",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "查看 Snapmaker Orca 版本号、data_dir 路径、工程名称、托盘数量与当前选中托盘、对象数量、是否在切片及 MCP 端点信息。",
+        params: [],
+        example: {}
+      },
+      {
+        name: "app_wait",
+        title: "Wait for background job or idle",
+        group: "App",
+        guard: "Recover",
+        readOnly: true,
+        idempotent: false,
+        destructive: false,
+        description: "等待指定后台 MCP job 完成（for=\"job\"），或等待切片与 UI 工作队列变为空闲（for=\"idle\"）。",
+        params: [
+          { name: "for", type: "enum: \"job\" | \"idle\"", required: true, desc: "等待目标类型。" },
+          { name: "job", type: "string", required: false, desc: "当 for='job' 时填入早先返回的任务 ID。" },
+          { name: "timeout_s", type: "number (0.1..600)", required: false, desc: "最大等待秒数，默认 30。" }
+        ],
+        example: { for: "idle", timeout_s: 60 }
+      },
+      {
+        name: "job_cancel",
+        title: "Cancel a background job",
+        group: "App",
+        guard: "Recover",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "向正在运行的后台 MCP 任务（job id）发送协作取消信号。",
+        params: [
+          { name: "job", type: "string", required: true, desc: "要取消的运行中 job ID。" }
+        ],
+        example: { job: "job-1" }
+      },
+      {
+        name: "dialog_answer",
+        title: "Answer a modal dialog",
+        group: "Dialogs",
+        guard: "Recover",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "点击当前顶层模态弹窗的按钮（支持 yes、no、ok、cancel、close、apply、按钮文本或数字控件 ID）；可选通过 dialog.title 校验标题包含指定子串（忽略大小写）。",
+        params: [
+          { name: "button", type: "string", required: true, desc: "要点击的按钮名（yes/no/ok/cancel/close/apply）、按钮文本或数字 ID。" },
+          { name: "dialog", type: "object ({title?: string})", required: false, desc: "可选目标弹窗校验对象；dialog.title 指定弹窗标题必须包含的子串（忽略大小写）。" }
+        ],
+        example: { button: "ok", dialog: { title: "Preferences" } }
+      },
+      {
+        name: "dialog_auto_answer",
+        title: "Answer modal dialogs automatically",
+        group: "Dialogs",
+        guard: "Recover",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "注册会话级模态弹窗自动应答规则，当弹窗标题或正文匹配不区分大小写的 ECMAScript 正则时自动点击按钮；传空数组可清空规则。",
+        params: [
+          { name: "rules", type: "object[] ({match, button, path?, overwrite?})", required: true, desc: "按顺序匹配的规则数组（首条命中生效）；传 [] 清空现有会话规则。文件/目录选择框需传 path 并设 button=\"ok\"。" }
+        ],
+        example: { rules: [{ match: "update|configuration", button: "cancel" }] }
+      },
+      {
+        name: "project_import",
+        title: "Import models or project files",
+        group: "Project",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "将 STL / OBJ / 3MF / STEP / AMF 等模型或工程文件加载到当前托盘，返回导入数量、总对象数与对象列表。",
+        params: [
+          { name: "paths", type: "string[]", required: true, desc: "绝对 UTF-8 文件路径数组，文件必须已存在。" }
+        ],
+        example: { paths: ["C:\\models\\benchy.stl"] }
+      },
+      {
+        name: "project_save",
+        title: "Save project as 3MF",
+        group: "Project",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: true,
+        destructive: false,
+        description: "将当前工程副本无弹窗保存至指定绝对 .3mf 路径（要求父目录已存在且 3D 视图已初始化）。",
+        params: [
+          { name: "path", type: "string", required: true, desc: "以 .3mf 结尾的绝对输出路径。" }
+        ],
+        example: { path: "C:\\models\\output_project.3mf" }
+      },
+      {
+        name: "project_export_gcode",
+        title: "Export sliced G-code",
+        group: "Project",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: true,
+        destructive: false,
+        description: "将已切片托盘生成的 G-code 直接导出复制到指定绝对路径（不弹保存框；若未切片需先运行 plate_slice）。",
+        params: [
+          { name: "path", type: "string", required: true, desc: "导出的 G-code 绝对输出路径。" },
+          { name: "plate_index", type: "integer (>= 0)", required: false, desc: "0 基托盘索引，默认当前选中托盘。" },
+          { name: "overwrite", type: "boolean", required: false, desc: "目标存在时是否覆盖，默认 false。" }
+        ],
+        example: { path: "C:\\models\\benchy.gcode", overwrite: true }
+      },
+      {
+        name: "plate_list",
+        title: "List build plates",
+        group: "Plate",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "列出当前工程的所有构建托盘、激活索引、托盘名称、模型数量、可切片性及 G-code 就绪状态。",
+        params: [],
+        example: {}
+      },
+      {
+        name: "plate_arrange",
+        title: "Arrange objects on plate",
+        group: "Plate",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "对当前（或指定）托盘运行自动排版，默认等待排版工作线程空闲后返回结果。",
+        params: [
+          { name: "plate_index", type: "integer (>= 0)", required: false, desc: "可选 0 基托盘索引，指定后会先切换过去。" },
+          { name: "wait", type: "boolean", required: false, desc: "是否等待排版完成，默认 true。" },
+          { name: "timeout_s", type: "number (0.5..300)", required: false, desc: "等待超时秒数，默认 60。" }
+        ],
+        example: { wait: true, timeout_s: 30 }
+      },
+      {
+        name: "plate_slice",
+        title: "Slice plate",
+        group: "Plate",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "触发指定或当前托盘切片，默认等待切片完成后返回预计耗时（estimated_time_s）、层数（layer_count）、换料次数、越界标识及警告数。",
+        params: [
+          { name: "plate_index", type: "integer (>= 0)", required: false, desc: "可选 0 基托盘索引。" },
+          { name: "wait", type: "boolean", required: false, desc: "是否同步等待切片完成，默认 true。" },
+          { name: "timeout_s", type: "number (1..600)", required: false, desc: "等待超时秒数，默认 120。" }
+        ],
+        example: { plate_index: 0, wait: true, timeout_s: 120 }
+      },
+      {
+        name: "preset_list",
+        title: "List presets",
+        group: "Preset",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "列出工艺（process）、耗材（filament）和/或打印机（printer）预设列表，同时显示当前选中、编辑中名称与是否脏改。",
+        params: [
+          { name: "category", type: "enum: \"all\" | \"process\" | \"filament\" | \"printer\"", required: false, desc: "预设类别过滤，默认 \"all\"。" },
+          { name: "include_hidden", type: "boolean", required: false, desc: "是否包含隐藏预设，默认 false。" }
+        ],
+        example: { category: "process", include_hidden: false }
+      },
+      {
+        name: "preset_select",
+        title: "Select active preset",
+        group: "Preset",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "按展示标签或内部名称切换当前激活的工艺（process）、打印机（printer）或指定耗材槽位（filament）预设。",
+        params: [
+          { name: "category", type: "enum: \"process\" | \"filament\" | \"printer\"", required: true, desc: "预设类别。" },
+          { name: "name", type: "string", required: true, desc: "目标预设的展示名或内部名称。" },
+          { name: "filament_slot", type: "integer (>= 1)", required: false, desc: "当 category=\"filament\" 时的 1 基耗材槽位，默认 1。" }
+        ],
+        example: { category: "process", name: "0.20mm Standard @Snapmaker" }
+      },
+      {
+        name: "settings_get",
+        title: "Read preset setting values",
+        group: "Preset",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "读取当前正在编辑的工艺、耗材或打印机预设中指定配置键的序列化值（不在配置中存在的键记入 missing）。",
+        params: [
+          { name: "category", type: "enum: \"process\" | \"filament\" | \"printer\"", required: true, desc: "预设类别。" },
+          { name: "keys", type: "string[]", required: true, desc: "要查询的参数键列表，如 layer_height。" }
+        ],
+        example: { category: "process", keys: ["layer_height", "sparse_infill_density"] }
+      },
+      {
+        name: "settings_set",
+        title: "Modify preset settings",
+        group: "Preset",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "通过 GUI Tab 校验路径批量修改当前工艺、耗材或打印机预设参数，实时同步界面控件状态并标脏。",
+        params: [
+          { name: "category", type: "enum: \"process\" | \"filament\" | \"printer\"", required: true, desc: "预设类别。" },
+          { name: "values", type: "object (key -> string|number|bool)", required: true, desc: "要修改的键值映射对象。" }
+        ],
+        example: { category: "process", values: { layer_height: "0.2", sparse_infill_density: "20%" } }
+      },
+      {
+        name: "plugin_list",
+        title: "List installed plugins",
+        group: "Plugins",
+        guard: "Inspect",
+        readOnly: true,
+        idempotent: true,
+        destructive: false,
+        description: "列出已发现的 Snapmaker Orca 插件包、版本、启用/加载状态、能力清单及加载错误信息。",
+        params: [
+          { name: "include_invalid", type: "boolean", required: false, desc: "是否包含清单无效的损坏插件包，默认 false。" }
+        ],
+        example: { include_invalid: false }
+      },
+      {
+        name: "plugin_enable",
+        title: "Enable or disable a plugin",
+        group: "Plugins",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "按 plugin_key 加载（enabled=true，含依赖安装与权限弹窗完成等待）或卸载（enabled=false）插件。",
+        params: [
+          { name: "plugin_key", type: "string", required: true, desc: "从 plugin_list 获取的 plugin_key。" },
+          { name: "enabled", type: "boolean", required: true, desc: "true 加载插件，false 卸载插件。" },
+          { name: "wait_s", type: "number (0.5..120)", required: false, desc: "等待加载超时秒数，默认 15。" }
+        ],
+        example: { plugin_key: "mcp_demo_plugin", enabled: true, wait_s: 15 }
+      },
+      {
+        name: "plugin_reload",
+        title: "Reload a plugin",
+        group: "Plugins",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "卸载并重新加载指定 plugin_key 的插件，使其修改后的 Python 代码或新注册 MCP 操作立即生效。",
+        params: [
+          { name: "plugin_key", type: "string", required: true, desc: "目标插件 plugin_key。" },
+          { name: "wait_s", type: "number (0.5..120)", required: false, desc: "等待重载超时秒数，默认 15。" }
+        ],
+        example: { plugin_key: "mcp_demo_plugin", wait_s: 15 }
+      },
+      {
+        name: "plugin_uninstall",
+        title: "Uninstall a plugin",
+        group: "Plugins",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: true,
+        description: "卸载并从本地磁盘删除指定 plugin_key 的插件包目录（破坏性操作）。",
+        params: [
+          { name: "plugin_key", type: "string", required: true, desc: "要永久删除的插件 plugin_key。" }
+        ],
+        example: { plugin_key: "mcp_demo_plugin" }
+      },
+      {
+        name: "plugin_refresh",
+        title: "Rescan plugins directory",
+        group: "Plugins",
+        guard: "Mutate",
+        readOnly: false,
+        idempotent: false,
+        destructive: false,
+        description: "重新扫描插件目录以发现新增、修改或已移除的本地/云端插件清单。",
+        params: [],
+        example: {}
+      }
+    ];
+
+    // Theme Toggle
+    const themeToggle = document.getElementById("themeToggle");
+    themeToggle.addEventListener("click", () => {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    });
+
+    // Tabs
+    document.querySelectorAll(".tabs .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        const container = btn.closest("section");
+        container.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        container.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === target));
+      });
+    });
+
+    // Copy helper
+    function bindCopyButtons(scope = document) {
+      scope.querySelectorAll(".copy-btn").forEach((btn) => {
+        if (btn.dataset.bound) return;
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", async () => {
+          const pre = btn.closest(".code-wrap").querySelector("pre");
+          const text = pre ? pre.textContent : "";
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(text);
+            } else {
+              const ta = document.createElement("textarea");
+              ta.value = text;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand("copy");
+              document.body.removeChild(ta);
+            }
+            const orig = btn.textContent;
+            btn.textContent = "已复制";
+            btn.classList.add("copied");
+            setTimeout(() => {
+              btn.textContent = orig;
+              btn.classList.remove("copied");
+            }, 1400);
+          } catch (_) {
+            btn.textContent = "请手动复制";
+          }
+        });
+      });
+    }
+    bindCopyButtons();
+
+    // Render Tools Catalog
+    let activeGroup = "all";
+    let activeAccess = "all";
+    let searchTerm = "";
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderTools() {
+      const listEl = document.getElementById("toolList");
+      const countEl = document.getElementById("visibleCount");
+      const q = searchTerm.trim().toLowerCase();
+
+      const filtered = TOOLS.filter((t) => {
+        if (activeGroup !== "all" && t.group !== activeGroup) return false;
+        if (activeAccess === "readonly" && !t.readOnly) return false;
+        if (activeAccess === "mutate" && t.readOnly) return false;
+        if (activeAccess === "destructive" && !t.destructive) return false;
+        if (q) {
+          const hay = [
+            t.name,
+            t.title,
+            t.group,
+            t.description,
+            ...t.params.map((p) => p.name + " " + p.desc)
+          ].join(" ").toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      countEl.textContent = String(filtered.length);
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="card"><p style="margin:0">未找到匹配 <code>${escapeHtml(searchTerm)}</code> 的工具，请调整筛选条件。</p></div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((t) => {
+        const badges = [
+          `<span class="badge badge-blue">${escapeHtml(t.group)}</span>`,
+          `<span class="badge badge-purple">Guard: ${escapeHtml(t.guard)}</span>`,
+          t.readOnly
+            ? `<span class="badge badge-green">Read-Only</span>`
+            : `<span class="badge badge-amber">Mutate</span>`,
+          t.idempotent ? `<span class="badge badge-blue">Idempotent</span>` : "",
+          t.destructive ? `<span class="badge badge-red">Destructive</span>` : ""
+        ].filter(Boolean).join("");
+
+        const paramsHtml = t.params.length === 0
+          ? `<div style="font-size:12.5px; color:var(--text-dim)">参数：无（传空对象 <code>{}</code> 即可）</div>`
+          : `<div class="param-table"><table>
+              <thead><tr><th style="width:160px">参数名</th><th style="width:200px">类型 / 约束</th><th style="width:70px">必填</th><th>说明</th></tr></thead>
+              <tbody>
+                ${t.params.map((p) => `<tr>
+                  <td><code>${escapeHtml(p.name)}</code></td>
+                  <td><code>${escapeHtml(p.type)}</code></td>
+                  <td>${p.required ? '<span class="badge badge-amber">必填</span>' : '可选'}</td>
+                  <td>${escapeHtml(p.desc)}</td>
+                </tr>`).join("")}
+              </tbody>
+            </table></div>`;
+
+        const rpcPayload = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: t.name, arguments: t.example }
+        }, null, 2);
+
+        return `<article class="tool-card">
+          <div class="tool-head">
+            <div class="tool-name-row">
+              <span class="tool-key">${escapeHtml(t.name)}</span>
+              <span class="tool-title">${escapeHtml(t.title)}</span>
+            </div>
+            <div class="tool-badges">${badges}</div>
+          </div>
+          <p class="tool-desc">${escapeHtml(t.description)}</p>
+          ${paramsHtml}
+          <details class="tool-example">
+            <summary>查看 JSON-RPC 调用示例</summary>
+            <div class="code-wrap">
+              <div class="code-top"><span>tools/call → ${escapeHtml(t.name)}</span><button class="copy-btn" type="button">复制</button></div>
+              <pre>${escapeHtml(rpcPayload)}</pre>
+            </div>
+          </details>
+        </article>`;
+      }).join("");
+
+      bindCopyButtons(listEl);
+    }
+
+    document.getElementById("toolSearch").addEventListener("input", (e) => {
+      searchTerm = e.target.value;
+      renderTools();
+    });
+
+    document.querySelectorAll("#groupChips .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeGroup = chip.dataset.group;
+        document.querySelectorAll("#groupChips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+        renderTools();
+      });
+    });
+
+    document.querySelectorAll("#accessChips .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeAccess = chip.dataset.access;
+        document.querySelectorAll("#accessChips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+        renderTools();
+      });
+    });
+
+    renderTools();
+  </script>
+</body>
+</html>

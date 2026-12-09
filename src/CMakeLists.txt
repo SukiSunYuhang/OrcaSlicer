@@ -17,6 +17,7 @@ set(PAHO_MQTT_CPP_PATH "${CMAKE_CURRENT_SOURCE_DIR}/mqtt" CACHE PATH "Paho MQTT 
 set(PAHO_MQTT_C_PATH "${CMAKE_CURRENT_SOURCE_DIR}/mqtt/externals/paho-mqtt-c" CACHE PATH "Paho MQTT C path")
 
 add_subdirectory(libslic3r)
+add_subdirectory(libslic3r_automation)
 
 if (SLIC3R_GUI)
     # imgui, imguizmo, and hidapi are now included from deps_src
@@ -421,6 +422,8 @@ else ()
     # Boost on Raspberry-Pi does not link to pthreads explicitely.
     target_link_libraries(Snapmaker_Orca ${CMAKE_DL_LIBS} -lstdc++ Threads::Threads pangoft2-1.0)
 endif ()
+
+target_link_libraries(Snapmaker_Orca libslic3r_automation)
 
 # Add the Slic3r GUI library, libcurl, OpenGL and GLU libraries.
 if (SLIC3R_GUI)

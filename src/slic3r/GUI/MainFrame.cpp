@@ -2973,6 +2973,11 @@ void MainFrame::init_menubar_as_editor()
             },
             this, [this]() { return m_tabpanel->GetSelection() == TabPosition::tp3DEditor || m_tabpanel->GetSelection() == TabPosition::tpPreview; },
             [this]() { return wxGetApp().show_3d_navigator(); }, this);
+        append_menu_check_item(
+            viewMenu, wxID_ANY, _L("Agent Activity"), _L("Show live MCP / AI agent call history panel."),
+            [](wxCommandEvent&) { wxGetApp().toggle_agent_activity_panel(); },
+            this, []() { return true; },
+            []() { return wxGetApp().is_agent_activity_panel_shown(); }, this);
 
         append_menu_item(
             viewMenu, wxID_ANY, _L("Reset Window Layout"), _L("Reset to default window layout"),

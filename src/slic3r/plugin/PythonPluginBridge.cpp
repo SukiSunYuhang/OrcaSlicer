@@ -20,6 +20,8 @@
 #include "PythonInterpreter.hpp"
 #include "PluginFsUtils.hpp"
 #include "PluginConfig.hpp"
+#include "PluginJsonPy.hpp"
+#include "PluginOperations.hpp"
 #include "PyPluginPackage.hpp"
 #include "PyPluginTrampoline.hpp"
 #include "pluginTypes/pages/PagesPluginCapability.hpp"
@@ -114,6 +116,7 @@ void PythonPluginBridge::begin_plugin_capture(const std::string& plugin_key)
         g_pending_package.erase(plugin_key);
         g_pending_permissions.erase(plugin_key);
     }
+    PluginOperations::instance().discard_staged(plugin_key);
     // From now until finalize/cancel, @orca.plugin and register_capability() calls made by
     // Python code on this thread are attributed to this plugin.
     g_active_plugin_key = plugin_key;
@@ -140,10 +143,13 @@ std::vector<CapturedCapability> PythonPluginBridge::finalize_plugin_capture(cons
                 g_active_plugin_key.clear();
         };
         auto discard_pending_for_key = [&capture_key]() {
-            std::lock_guard<std::mutex> lock(g_registry_mutex);
-            g_pending_capabilities.erase(capture_key);
-            g_pending_package.erase(capture_key);
-            g_pending_permissions.erase(capture_key);
+            {
+                std::lock_guard<std::mutex> lock(g_registry_mutex);
+                g_pending_capabilities.erase(capture_key);
+                g_pending_package.erase(capture_key);
+                g_pending_permissions.erase(capture_key);
+            }
+            PluginOperations::instance().discard_staged(capture_key);
         };
 
         try {
@@ -188,7 +194,8 @@ std::vector<CapturedCapability> PythonPluginBridge::finalize_plugin_capture(cons
             const bool has_permission_request =
                 !requested_permissions.fs_read.empty() || !requested_permissions.fs_readwrite.empty() ||
                 !requested_permissions.network_http.empty() || !requested_permissions.network_socket.empty() ||
-                !requested_permissions.process.empty() || !requested_permissions.threading.empty();
+                !requested_permissions.process.empty() || !requested_permissions.threading.empty() ||
+                !requested_permissions.tools.empty();
             if (has_permission_request) {
                 bool granted = false;
                 {
@@ -303,6 +310,8 @@ std::vector<CapturedCapability> PythonPluginBridge::finalize_plugin_capture(cons
         }
     }
 
+    PluginOperations::instance().commit_staged(capture_key, plugin_key);
+
     BOOST_LOG_TRIVIAL(info) << "Instantiated " << capabilities.size() << " Python capability instance(s) for key " << plugin_key;
     return capabilities;
 }
@@ -314,6 +323,7 @@ void PythonPluginBridge::cancel_plugin_capture(const std::string& plugin_key)
 
     if (!gil) {
         discard_pending_capture_without_python(plugin_key);
+        PluginOperations::instance().discard_staged(plugin_key);
         if (g_active_plugin_key == plugin_key)
             g_active_plugin_key.clear();
         return;
@@ -327,6 +337,7 @@ void PythonPluginBridge::cancel_plugin_capture(const std::string& plugin_key)
         g_pending_package.erase(plugin_key);
         g_pending_permissions.erase(plugin_key);
     }
+    PluginOperations::instance().discard_staged(plugin_key);
 
     if (g_active_plugin_key == plugin_key)
         g_active_plugin_key.clear();
@@ -354,6 +365,7 @@ void PythonPluginBridge::clear_pending_captures()
         g_pending_package.clear();
         g_pending_permissions.clear();
         g_active_plugin_key.clear();
+        PluginOperations::instance().clear_all();
         return;
     }
 
@@ -363,6 +375,7 @@ void PythonPluginBridge::clear_pending_captures()
     g_pending_package.clear();
     g_pending_permissions.clear();
     g_active_plugin_key.clear();
+    PluginOperations::instance().clear_all();
 }
 
 void bind_python_api(pybind11::module_& m)
@@ -558,6 +571,49 @@ void bind_python_api(pybind11::module_& m)
         R"pbdoc(Register a PluginCapability subclass while OrcaSlicer loads your module.)pbdoc");
 
     m.def(
+        "register_operation",
+        [](const std::string& name,
+           py::object         handler,
+           const std::string& description,
+           const std::string& title,
+           py::object         input_schema,
+           bool               read_only,
+           bool               destructive,
+           bool               idempotent) {
+            if (g_active_plugin_key.empty())
+                throw py::value_error("register_operation() called outside plugin discovery context");
+            if (!handler || PyCallable_Check(handler.ptr()) == 0)
+                throw py::value_error("register_operation() handler must be callable");
+
+            nlohmann::json schema = nlohmann::json{{"type", "object"}, {"additionalProperties", true}};
+            if (!input_schema.is_none()) {
+                if (!py::isinstance<py::dict>(input_schema))
+                    throw py::value_error("register_operation(input_schema=...) must be a dict or None");
+                schema = py_to_json(input_schema);
+            }
+
+            PluginOperationSpec spec;
+            spec.name         = name;
+            spec.title        = title;
+            spec.description  = description;
+            spec.input_schema = std::move(schema);
+            spec.read_only    = read_only;
+            spec.destructive  = destructive;
+            spec.idempotent   = idempotent;
+            spec.handler      = std::move(handler);
+            PluginOperations::instance().stage(g_active_plugin_key, std::move(spec));
+        },
+        py::arg("name"),
+        py::arg("handler"),
+        py::arg("description") = std::string{},
+        py::arg("title") = std::string{},
+        py::arg("input_schema") = py::none(),
+        py::arg("read_only") = false,
+        py::arg("destructive") = false,
+        py::arg("idempotent") = false,
+        R"pbdoc(Register a custom MCP tool operation while OrcaSlicer loads your plugin.)pbdoc");
+
+    m.def(
         "request_permissions",
         [](const std::vector<std::string>& fs_read,
            const std::vector<std::string>& fs_readwrite,
@@ -565,7 +621,8 @@ void bind_python_api(pybind11::module_& m)
            const std::vector<std::string>& network_socket,
            const std::vector<std::string>& process,
            bool                            threading,
-           const std::vector<std::string>& network) {
+           const std::vector<std::string>& network,
+           bool                            tools) {
             if (g_active_plugin_key.empty())
                 throw py::value_error("request_permissions() called outside plugin discovery context");
 
@@ -617,6 +674,10 @@ void bind_python_api(pybind11::module_& m)
             if (threading && std::find(requested.threading.begin(), requested.threading.end(),
                                        kThreadPermissionTarget) == requested.threading.end())
                 requested.threading.emplace_back(kThreadPermissionTarget);
+
+            if (tools && std::find(requested.tools.begin(), requested.tools.end(),
+                                   kToolsPermissionTarget) == requested.tools.end())
+                requested.tools.emplace_back(kToolsPermissionTarget);
         },
         py::arg("fs_read") = std::vector<std::string>{},
         py::arg("fs_readwrite") = std::vector<std::string>{},
@@ -625,6 +686,7 @@ void bind_python_api(pybind11::module_& m)
         py::arg("process") = std::vector<std::string>{},
         py::arg("threading") = false,
         py::arg("network") = std::vector<std::string>{},
+        py::arg("tools") = false,
         R"pbdoc(Request permissions while OrcaSlicer loads your module.
 
 Each bucket takes the target strings the plugin expects the corresponding audit event to

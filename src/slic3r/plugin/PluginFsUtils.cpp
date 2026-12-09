@@ -822,6 +822,7 @@ bool read_install_state(const boost::filesystem::path& plugin_dir, PluginInstall
             read_string_list("network_socket", parsed.permissions.network_socket);
             read_string_list("process", parsed.permissions.process);
             read_string_list("threading", parsed.permissions.threading);
+            read_string_list("tools", parsed.permissions.tools);
             read_string_list("events", parsed.permissions.events);
         }
 
@@ -890,6 +891,7 @@ bool write_install_state(const boost::filesystem::path& plugin_dir, const Plugin
         {"network_socket", state.permissions.network_socket},
         {"process", state.permissions.process},
         {"threading", state.permissions.threading},
+        {"tools", state.permissions.tools},
         {"events", state.permissions.events},
     };
 

@@ -107,6 +107,11 @@ class HMSQuery;
 class ModelMallDialog;
 class PingCodeBindDialog;
 class NetworkErrorDialog;
+class AgentActivityPanel;
+namespace Mcp {
+class AutomationRuntime;
+class McpEndpoint;
+} // namespace Mcp
 
 enum FileType
 {
@@ -466,6 +471,13 @@ private:
 
     bool show_3d_navigator() const { return app_config->get_bool("show_3d_navigator"); }
     void toggle_show_3d_navigator() const { app_config->set_bool("show_3d_navigator", !show_3d_navigator()); }
+
+    Mcp::AutomationRuntime* automation_runtime() { return m_automation.get(); }
+    Mcp::AutomationRuntime* ensure_automation_runtime();
+    Mcp::McpEndpoint*       mcp_endpoint() { return m_mcp_endpoint.get(); }
+    void                    apply_mcp_settings();
+    void                    toggle_agent_activity_panel();
+    bool                    is_agent_activity_panel_shown() const;
 
     wxString get_inf_dialog_contect () {return m_info_dialog_content;};
 
@@ -969,7 +981,10 @@ public:
     Fltviews&       fltviews() { return m_fltviews; }
 
 private:
-    Fltviews m_fltviews;
+    Fltviews                             m_fltviews;
+    std::unique_ptr<Mcp::AutomationRuntime> m_automation;
+    std::unique_ptr<Mcp::McpEndpoint>       m_mcp_endpoint;
+    AgentActivityPanel*                     m_agent_activity_panel { nullptr };
 };
 
 DECLARE_APP(GUI_App)

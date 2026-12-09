@@ -13,9 +13,11 @@
 #include "PluginFsUtils.hpp"
 #include "PluginHooks.hpp"
 #include "PluginAuditManager.hpp"
+#include "PluginOperations.hpp"
 #include "PyPluginTrampoline.hpp"
 #include "PythonInterpreter.hpp"
 #include "PythonPluginBridge.hpp"
+#include "slic3r/GUI/Mcp/McpPluginCaller.hpp"
 
 #include "libslic3r/Semver.hpp"
 #include "pybind11/pytypes.h"
@@ -76,6 +78,7 @@ PluginManager& PluginManager::instance()
     // release module, sys.modules, and sys.path ownership safely. Touch the async Script runtime
     // next, so ~PluginManager can still drain it during its own shutdown().
     PythonInterpreter::instance();
+    PluginOperations::instance();
     ScriptAsyncRuntime::instance();
     static PluginManager inst;
     return inst;
@@ -176,6 +179,7 @@ void PluginManager::shutdown()
 
     unload_all_plugins();
     PythonPluginBridge::instance().clear_pending_captures();
+    PluginOperations::instance().clear_all();
 
     // Every async Script run has been drained by unload_all_plugins above; wait for every
     // invocation worker before the interpreter is allowed to finalize.
@@ -987,6 +991,7 @@ void PluginManager::load_plugin_impl(const std::string& plugin_key, bool skip_de
     std::string error;
     bool registration_failed = false;
     if (!plugin_loader::load(descriptor, skip_deps, capabilities_to_enable, registry_precheck, plugin, error, &registration_failed)) {
+        PluginOperations::instance().remove_plugin(plugin_key);
         if (error == LOAD_CANCELLED)
             return; // cancelled: nothing materialized survives, and no error is recorded
         if (registration_failed)
@@ -1033,6 +1038,7 @@ void PluginManager::load_plugin_impl(const std::string& plugin_key, bool skip_de
     }
 
     if (!committed) {
+        PluginOperations::instance().remove_plugin(plugin_key);
         // Outside the lock: this runs on_unload() and DECREFs the module.
         plugin_loader::unload(plugin);
         if (!cancelled)
@@ -1040,6 +1046,8 @@ void PluginManager::load_plugin_impl(const std::string& plugin_key, bool skip_de
         return;
     }
 
+    GUI::Mcp::allow_plugin_scope(plugin_key);
+    PluginOperations::instance().activate_plugin(plugin_key);
     clear_plugin_error(plugin_key);
 
     {
@@ -1092,6 +1100,9 @@ bool PluginManager::unload_plugin(const std::string& plugin_key)
 
     notify_plugin_load_state_changed(cancelled);
 
+    GUI::Mcp::revoke_plugin_scope(plugin_key);
+    PluginOperations::instance().remove_plugin(plugin_key);
+
     // Teardown runs outside m_mutex: it calls into Python and must not hold the registry lock.
     plugin_loader::unload(removed);
 
@@ -1132,6 +1143,11 @@ void PluginManager::unload_all_plugins()
     // Broadcast cancellation to every plugin before waiting. This keeps bulk unload from
     // starving a later plugin while an earlier plugin uses the full cancellation grace period.
     cancel_and_wait_for_capabilities(capabilities);
+
+    for (const std::string& key : removed_keys) {
+        GUI::Mcp::revoke_plugin_scope(key);
+        PluginOperations::instance().remove_plugin(key);
+    }
 
     for (Plugin& plugin : removed)
         plugin_loader::unload(plugin);

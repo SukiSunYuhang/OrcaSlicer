@@ -6,6 +6,7 @@
 #include "I18N.hpp"
 
 #include "GCode/Thumbnails.hpp"
+#include <cstdlib>
 #include <set>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/format.hpp>
@@ -8578,7 +8579,8 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
     BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_DEFINITION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ)) \
     int print_config_static_initializer() { \
         /* Putting a trace here to avoid the compiler to optimize out this function. */ \
-        BOOST_LOG_TRIVIAL(trace) << "Initializing StaticPrintConfigs"; \
+        if (!std::getenv("SNAPMAKER_ORCA_MCP_STDIO")) \
+            BOOST_LOG_TRIVIAL(trace) << "Initializing StaticPrintConfigs"; \
         BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ)) \
         return 1; \
     }
@@ -9058,6 +9060,24 @@ CLIMiscConfigDef::CLIMiscConfigDef()
     def->tooltip = L("Allow 3mf with newer version to be sliced.");
     def->cli_params = "option";
     def->set_default_value(new  ConfigOptionBool(false));
+
+    def = this->add("mcp", coBool);
+    def->label = L("Enable MCP HTTP server");
+    def->tooltip = L("Start the built-in MCP HTTP server for this session.");
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("mcp_port", coInt);
+    def->label = L("MCP HTTP port");
+    def->tooltip = L("Override the listening TCP port for the MCP HTTP server (0 uses configured port).");
+    def->min = 0;
+    def->max = 65535;
+    def->cli_params = "port";
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("mcp_stdio", coBool);
+    def->label = L("Run MCP stdio bridge");
+    def->tooltip = L("Run an MCP JSON-RPC stdio bridge over stdin/stdout forwarding requests to the running GUI instance.");
+    def->set_default_value(new ConfigOptionBool(false));
 }
 
 const CLIActionsConfigDef    cli_actions_config_def;

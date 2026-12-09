@@ -94,7 +94,10 @@ using namespace nlohmann;
 
 #ifdef SLIC3R_GUI
     #include "slic3r/GUI/GUI_Init.hpp"
+    #include "slic3r/GUI/Mcp/NativeCommands.hpp"
 #endif /* SLIC3R_GUI */
+#include "libslic3r_automation/CommandCatalog.hpp"
+#include "libslic3r_automation/McpStdioBridge.hpp"
 
 using namespace Slic3r;
 
@@ -1074,6 +1077,51 @@ int CLI::run(int argc, char **argv)
         return CLI_ENVIRONMENT_ERROR;
     }
 
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::string(argv[i]) == "--mcp-stdio") {
+            std::string default_datadir;
+            try {
+                boost::system::error_code ec;
+                boost::filesystem::path app_folder = boost::dll::program_location(ec).parent_path();
+#ifdef __APPLE__
+                app_folder = app_folder.parent_path().parent_path().parent_path();
+#endif
+                if (!ec && boost::filesystem::exists(app_folder / "data_dir")) {
+                    default_datadir = (app_folder / "data_dir").string();
+                } else {
+#ifdef _WIN32
+                    if (const char* appdata = boost::nowide::getenv("APPDATA"))
+                        default_datadir = (boost::filesystem::path(appdata) / SLIC3R_APP_KEY).string();
+#elif defined(__APPLE__)
+                    if (const char* home = boost::nowide::getenv("HOME"))
+                        default_datadir = (boost::filesystem::path(home) / "Library/Application Support" / SLIC3R_APP_KEY).string();
+#else
+                    const char* xdg  = boost::nowide::getenv("XDG_CONFIG_HOME");
+                    const char* home = boost::nowide::getenv("HOME");
+                    if (xdg && *xdg)
+                        default_datadir = (boost::filesystem::path(xdg) / SLIC3R_APP_KEY).string();
+                    else if (home && *home)
+                        default_datadir = (boost::filesystem::path(home) / ".config" / SLIC3R_APP_KEY).string();
+#endif
+                }
+            } catch (...) {}
+
+            auto catalog_fn = []() -> const Slic3r::Automation::CommandCatalog& {
+#ifdef SLIC3R_GUI
+                return Slic3r::GUI::Mcp::NativeCommands::instance();
+#else
+                static Slic3r::Automation::CommandCatalog empty_cat = [] {
+                    Slic3r::Automation::CommandCatalog c;
+                    c.seal();
+                    return c;
+                }();
+                return empty_cat;
+#endif
+            };
+            return Slic3r::Automation::run_stdio_bridge(argc, argv, catalog_fn, SLIC3R_VERSION, default_datadir);
+        }
+    }
+
     if (!this->setup(argc, argv))
     {
         boost::nowide::cerr << "setup params error" << std::endl;
@@ -1161,6 +1209,8 @@ int CLI::run(int argc, char **argv)
         params.argv = argv;
         params.load_configs = load_configs;
         params.extra_config = std::move(m_extra_config);
+        params.mcp_enabled  = m_config.opt_bool("mcp");
+        params.mcp_port     = m_config.opt_int("mcp_port");
 
         std::vector<std::string>    gcode_files;
         std::vector<std::string>    non_gcode_files;
@@ -6421,14 +6471,28 @@ __declspec(dllexport) int __stdcall Snapmaker_Orca_get_privacy_policy() { return
 #else /* _MSC_VER */
 int main(int argc, char **argv)
 {
-    initSentry();
-    auto soft_start_time = get_time_timestamp();    
-    auto res = CLI().run(argc, argv);
-    auto soft_end_time = get_time_timestamp();    
+    bool mcp_stdio = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::string(argv[i]) == "--mcp-stdio") {
+            mcp_stdio = true;
+            break;
+        }
+    }
 
-    std::string softEndTime = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
-    sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
-    exitSentry();
+    long long soft_start_time = 0;
+    if (!mcp_stdio) {
+        initSentry();
+        soft_start_time = get_time_timestamp();
+    } else {
+        boost::nowide::setenv("SNAPMAKER_ORCA_MCP_STDIO", "1", 1);
+    }
+    auto res = CLI().run(argc, argv);
+    if (!mcp_stdio) {
+        auto soft_end_time = get_time_timestamp();
+        std::string softEndTime = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
+        sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
+        exitSentry();
+    }
 
     return res;
 }

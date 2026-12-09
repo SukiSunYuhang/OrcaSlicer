@@ -97,6 +97,7 @@ endif()
 
 
 add_subdirectory(plugin_host)
+add_subdirectory(automation)
 
 add_subdirectory(libnest2d)
 add_subdirectory(libslic3r)

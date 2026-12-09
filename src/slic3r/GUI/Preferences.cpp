@@ -6,6 +6,11 @@
 #include "MsgDialog.hpp"
 #include "I18N.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r_automation/McpOptions.hpp"
+#include "libslic3r_automation/McpSetup.hpp"
+#include "slic3r/GUI/Mcp/McpEndpoint.hpp"
+#include <wx/clipbrd.h>
+#include <wx/stdpaths.h>
 #include <wx/language.h>
 #include <wx/notebook.h>
 #include "Notebook.hpp"
@@ -792,6 +797,10 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxWindow *pa
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " sync_user_preset: " << (sync ? "true" : "false");
         }
 
+        if (param == "mcp_enabled") {
+            wxGetApp().apply_mcp_settings();
+        }
+
         #ifdef __WXMSW__
         if (param == "associate_3mf") {
              bool pbool = app_config->get("associate_3mf") == "true" ? true : false;
@@ -1356,6 +1365,86 @@ wxWindow* PreferencesDialog::create_general_page()
     auto item_develop_mode  = create_item_checkbox(_L("Develop mode"), page, _L("Develop mode"), 50, "developer_mode");
     auto item_skip_ams_blacklist_check  = create_item_checkbox(_L("Skip AMS blacklist check"), page, _L("Skip AMS blacklist check"), 50, "skip_ams_blacklist_check");
 
+    auto title_mcp        = create_item_title(_L("AI / MCP Server"), page, _L("Localhost Model Context Protocol server for AI assistants"));
+    auto item_mcp_enabled = create_item_checkbox(_L("Enable local MCP server"), page,
+        _L("Allow local AI assistants to inspect and control Snapmaker Orca over localhost HTTP / stdio"), 50, "mcp_enabled");
+
+    auto status_mcp_text = new wxStaticText(page, wxID_ANY, wxEmptyString);
+    status_mcp_text->SetForegroundColour(DESIGN_GRAY600_COLOR);
+    status_mcp_text->SetFont(::Label::Body_13);
+
+    auto refresh_mcp_status = [status_mcp_text]() {
+        Mcp::McpEndpoint* ep = wxGetApp().mcp_endpoint();
+        if (ep != nullptr && ep->serving()) {
+            status_mcp_text->SetLabel(wxString::Format(_L("Listening on %s"), wxString::FromUTF8(ep->url())));
+        } else if (ep != nullptr && ep->port_held_by_other_window()) {
+            status_mcp_text->SetLabel(_L("Port held by another Snapmaker Orca window (retrying...)"));
+        } else {
+            status_mcp_text->SetLabel(_L("MCP server is stopped"));
+        }
+    };
+    refresh_mcp_status();
+
+    auto item_mcp_port = create_item_input(
+        _L("Port:"), _L("(default 13639)"), page,
+        _L("Loopback TCP port for MCP HTTP endpoint (1-65535)."),
+        "mcp_port",
+        [this, refresh_mcp_status](wxString val) {
+            std::string port_str = std::string(val.mb_str());
+            int port = 0;
+            try {
+                port = std::stoi(port_str);
+            } catch (...) {}
+            if (port <= 0 || port > 65535)
+                this->app_config->set("mcp_port", std::to_string(Automation::kDefaultPort));
+            this->app_config->save();
+            wxGetApp().apply_mcp_settings();
+            refresh_mcp_status();
+        });
+
+    auto copy_text_to_clipboard = [](const std::string& text) {
+        if (wxTheClipboard && wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
+            wxTheClipboard->Close();
+        }
+    };
+
+    auto item_mcp_copy_http = create_item_button(
+        _L("Copy Claude Code HTTP command"), _L("Copy HTTP"), page,
+        _L("Copies `claude mcp add` HTTP command with bearer token"), _L("Copy HTTP setup"),
+        [copy_text_to_clipboard, refresh_mcp_status]() {
+            Mcp::McpEndpoint* ep = wxGetApp().mcp_endpoint();
+            if (ep == nullptr || !ep->serving()) {
+                wxGetApp().apply_mcp_settings();
+                ep = wxGetApp().mcp_endpoint();
+                refresh_mcp_status();
+            }
+            if (ep != nullptr && ep->serving()) {
+                const std::string exe = wxStandardPaths::Get().GetExecutablePath().ToUTF8().data();
+                copy_text_to_clipboard(Automation::agent_setup(Automation::Agent::ClaudeCode, Automation::Transport::Http,
+                                                               ep->url(), ep->token(), exe));
+            }
+        });
+
+    auto item_mcp_copy_stdio = create_item_button(
+        _L("Copy MCP stdio JSON config"), _L("Copy Stdio"), page,
+        _L("Copies JSON mcpServers snippet using --mcp-stdio"), _L("Copy Stdio JSON"),
+        [copy_text_to_clipboard]() {
+            const std::string exe = wxStandardPaths::Get().GetExecutablePath().ToUTF8().data();
+            copy_text_to_clipboard(Automation::agent_setup(Automation::Agent::OtherApps, Automation::Transport::Stdio, {}, {}, exe));
+        });
+
+    auto item_mcp_reset_token = create_item_button(
+        _L("Rotate bearer authentication token"), _L("Reset Token"), page,
+        _L("Generates a new MCP bearer token and replaces the token file"), _L("Reset Token"),
+        [refresh_mcp_status]() {
+            if (Mcp::McpEndpoint* ep = wxGetApp().mcp_endpoint()) {
+                std::string err;
+                ep->reset_token(err);
+                refresh_mcp_status();
+            }
+        });
+
     sizer_page->Add(title_general_settings, 0, wxEXPAND, 0);
     sizer_page->Add(item_language, 0, wxTOP, FromDIP(3));
     sizer_page->Add(item_region, 0, wxTOP, FromDIP(3));
@@ -1437,6 +1526,14 @@ wxWindow* PreferencesDialog::create_general_page()
     sizer_page->Add(title_develop_mode, 0, wxTOP | wxEXPAND, FromDIP(20));
     sizer_page->Add(item_develop_mode, 0, wxTOP, FromDIP(3));
     sizer_page->Add(item_skip_ams_blacklist_check, 0, wxTOP, FromDIP(3));
+
+    sizer_page->Add(title_mcp, 0, wxTOP | wxEXPAND, FromDIP(20));
+    sizer_page->Add(item_mcp_enabled, 0, wxTOP, FromDIP(3));
+    sizer_page->Add(item_mcp_port, 0, wxTOP, FromDIP(3));
+    sizer_page->Add(status_mcp_text, 0, wxTOP | wxLEFT, FromDIP(23));
+    sizer_page->Add(item_mcp_copy_http, 0, wxTOP, FromDIP(3));
+    sizer_page->Add(item_mcp_copy_stdio, 0, wxTOP, FromDIP(3));
+    sizer_page->Add(item_mcp_reset_token, 0, wxTOP, FromDIP(3));
 
 
     sizer_page->Add(title_user_experience, 0, wxTOP, FromDIP(20));

@@ -1750,6 +1750,12 @@ void Tab::apply_preset_config_values(const std::vector<std::pair<std::string, st
     reload_config();
     update_dirty();
     update();
+    if (m_type == Preset::TYPE_PRINT) {
+        for (Tab* tab : wxGetApp().model_tabs_list) {
+            if (auto* model_tab = dynamic_cast<TabPrintModel*>(tab))
+                model_tab->update_model_config();
+        }
+    }
 }
 
 static wxString support_combo_value_for_config(const DynamicPrintConfig &config, bool is_fff)

@@ -19,6 +19,9 @@ struct PluginPermissions;
 // request_permissions(threading=True) declaration use this fixed target.
 inline constexpr const char* kThreadPermissionTarget = "thread";
 
+// Tool invocation permission target used by request_permissions(tools=True) and orca.host.tools.
+inline constexpr const char* kToolsPermissionTarget = "tools";
+
 struct AuditDecision {
     bool        allowed = true;
     std::string reason;
@@ -51,6 +54,7 @@ enum class AuditEventCategory {
     ProcessCreate,
     ProcessReplace,
     Threading,
+    Tools,
 };
 
 // Returns true if candidate resolves to a path inside allowed_root.
@@ -174,6 +178,10 @@ public:
     // permission.
     bool request_network_permissions(const std::string& plugin_key,
                                      const std::vector<std::string>& urls);
+
+    // Checks whether `plugin_key` has persisted permission to call `orca.host.tools`.
+    // When missing and `prompt_if_missing` is true, prompts the user via request_permissions().
+    bool check_tools_permission(const std::string& plugin_key, bool prompt_if_missing = true);
 
     // Canonical scheme://host form used to store and match network permissions. Returns an empty
     // string unless `url` is an absolute http(s) URL with a host. The path, query, fragment,

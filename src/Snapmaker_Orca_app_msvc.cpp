@@ -231,8 +231,21 @@ int wmain(int argc, wchar_t** argv)
     // the application will be killed even if "Ignore" button is pressed.
     _set_error_mode(_OUT_TO_MSGBOX);
 
-    initSentry();
-    auto        soft_start_time = get_time_timestamp();        
+    bool mcp_stdio = false;
+    for (int i = 1; i < argc; ++i) {
+        if (wcscmp(argv[i], L"--mcp-stdio") == 0) {
+            mcp_stdio = true;
+            break;
+        }
+    }
+
+    long long soft_start_time = 0;
+    if (!mcp_stdio) {
+        initSentry();
+        soft_start_time = get_time_timestamp();
+    } else {
+        _wputenv_s(L"SNAPMAKER_ORCA_MCP_STDIO", L"1");
+    }
 
     std::vector<wchar_t*> argv_extended;
     argv_extended.emplace_back(argv[0]);
@@ -265,12 +278,15 @@ int wmain(int argc, wchar_t** argv)
     argv_extended.emplace_back(nullptr);
 
 #ifdef SLIC3R_GUI
+    bool load_mesa = false;
     OpenGLVersionCheck opengl_version_check;
-    bool               load_mesa =
-        // Forced from the command line.
-        force_mesa ||
-        // Try to load the default OpenGL driver and test its context version.
-        !opengl_version_check.load_opengl_dll() || !opengl_version_check.is_version_greater_or_equal_to(2, 0);
+    if (!mcp_stdio) {
+        load_mesa =
+            // Forced from the command line.
+            force_mesa ||
+            // Try to load the default OpenGL driver and test its context version.
+            !opengl_version_check.load_opengl_dll() || !opengl_version_check.is_version_greater_or_equal_to(2, 0);
+    }
 #endif /* SLIC3R_GUI */
 
     wchar_t path_to_exe[MAX_PATH + 1] = {0};
@@ -325,12 +341,13 @@ int wmain(int argc, wchar_t** argv)
     //	printf("Loading Slic3r library: %S\n", path_to_slic3r);
     HINSTANCE hInstance_Slic3r = LoadLibraryExW(path_to_slic3r, nullptr, 0);
     if (hInstance_Slic3r == nullptr) {
-        printf("Snapmaker_Orca.dll was not loaded, error=%d\n", GetLastError());
-
-        auto soft_end_time = get_time_timestamp();
-        std::string softEndTime = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
-        sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
-        exitSentry();
+        if (!mcp_stdio) {
+            printf("Snapmaker_Orca.dll was not loaded, error=%d\n", GetLastError());
+            auto soft_end_time = get_time_timestamp();
+            std::string softEndTime = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
+            sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
+            exitSentry();
+        }
         return -1;
     }
 
@@ -363,25 +380,30 @@ int wmain(int argc, wchar_t** argv)
 #endif
                                                                                         ));
     if (Snapmaker_Orca_main == nullptr || set_app_sentry_initialized == nullptr || get_app_privacy_policy == nullptr) {
-        printf("could not locate the application entry points in Snapmaker_Orca.dll\n");
-        auto        soft_end_time = get_time_timestamp();
-        std::string softEndTime   = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
-        sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
-        exitSentry();
+        if (!mcp_stdio) {
+            printf("could not locate the application entry points in Snapmaker_Orca.dll\n");
+            auto        soft_end_time = get_time_timestamp();
+            std::string softEndTime   = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
+            sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
+            exitSentry();
+        }
         return -1;
     }
 
     // Share the actual initialization result; do not initialize the SDK twice.
-    set_app_sentry_initialized(get_sentry_flags() ? 1 : 0);
+    if (!mcp_stdio)
+        set_app_sentry_initialized(get_sentry_flags() ? 1 : 0);
     // argc minus the trailing nullptr of the argv
     auto res = Snapmaker_Orca_main((int) argv_extended.size() - 1, argv_extended.data());
-    // The GUI updates the DLL's consent flag. Honor it for the launcher log too.
-    set_privacy_policy(get_app_privacy_policy() != 0);
-    set_app_sentry_initialized(0);
-    auto        soft_end_time = get_time_timestamp();
-    std::string softEndTime   = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
-    sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
-    exitSentry();
+    if (!mcp_stdio) {
+        // The GUI updates the DLL's consent flag. Honor it for the launcher log too.
+        set_privacy_policy(get_app_privacy_policy() != 0);
+        set_app_sentry_initialized(0);
+        auto        soft_end_time = get_time_timestamp();
+        std::string softEndTime   = BP_SOFT_WORKS_TIME + std::string(":") + get_works_time(soft_end_time - soft_start_time);
+        sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
+        exitSentry();
+    }
     return res;
 }
 }

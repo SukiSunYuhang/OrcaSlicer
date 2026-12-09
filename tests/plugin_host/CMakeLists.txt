@@ -43,3 +43,10 @@ target_compile_definitions(slicing_pipeline_tests PRIVATE
 add_plugin_test(plugin_audit_tests test_common "plugin_audit: "
     test_plugin_audit.cpp
 )
+
+add_plugin_test(plugin_mcp_tests Catch2::Catch2WithMain "plugin_mcp: "
+    test_plugin_mcp_bridge.cpp
+)
+if (WIN32)
+    target_link_libraries(plugin_mcp_tests PRIVATE Setupapi.lib)
+endif ()

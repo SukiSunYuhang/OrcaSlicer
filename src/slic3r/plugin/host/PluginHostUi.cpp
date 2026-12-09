@@ -8,6 +8,7 @@
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/Operations/UiThread.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
@@ -23,6 +24,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/log/trivial.hpp>
 #include <nlohmann/json.hpp>
+#include <pybind11/pybind11.h>
 
 #include <algorithm>
 #include <atomic>
@@ -552,50 +554,11 @@ void forget_window(int id)
 }
 
 // wxTheApp is rechecked because it goes null while a worker may still be waiting on the UI thread.
-bool app_closing() { return wxTheApp == nullptr || GUI::wxGetApp().is_closing(); }
+bool app_closing() { return GUI::Ops::is_app_closing(); }
 
 void run_on_ui(const std::function<void()>& fn)
 {
-    if (wxTheApp == nullptr)
-        throw std::runtime_error("The application is not running");
-    if (wxIsMainThread()) {
-        fn();
-        return;
-    }
-    if (app_closing())
-        throw std::runtime_error("Snapmaker Orca is closing");
-
-    struct Call
-    {
-        enum : int { Pending, Claimed, Abandoned };
-        std::promise<std::string> prom;
-        std::atomic<int>          state;
-        Call() : state(Pending) {}
-    };
-    auto                       call = std::make_shared<Call>();
-    std::future<std::string>   fut  = call->prom.get_future();
-
-    wxTheApp->CallAfter([call, &fn] {
-        int expected = Call::Pending;
-        if (!call->state.compare_exchange_strong(expected, Call::Claimed))
-            return;
-        try {
-            fn();
-            call->prom.set_value({});
-        } catch (const std::exception& ex) {
-            call->prom.set_value(ex.what());
-        } catch (...) {
-            call->prom.set_value("create_window failed");
-        }
-    });
-    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-        int expected = Call::Pending;
-        if (app_closing() && call->state.compare_exchange_strong(expected, Call::Abandoned))
-            throw std::runtime_error("Snapmaker Orca is closing");
-    }
-    const std::string error = fut.get();
-    if (!error.empty())
-        throw std::runtime_error(error);
+    GUI::Ops::run_on_ui_thread(fn, "Snapmaker Orca is closing");
 }
 
 wxString plugin_base_url()
@@ -1024,6 +987,7 @@ py::object hold_existing(T* value)
     return py::cast(std::unique_ptr<T, py::nodelete>(value));
 }
 
+#ifdef ORCA_WIDGET_INSPECTOR
 void copy_browser_asset(const boost::filesystem::path& from, const boost::filesystem::path& to)
 {
     boost::system::error_code ec;
@@ -1031,6 +995,7 @@ void copy_browser_asset(const boost::filesystem::path& from, const boost::filesy
     if (ec)
         throw std::runtime_error("Failed to copy " + from.string() + ": " + ec.message());
 }
+#endif
 
 } // namespace
 
@@ -1240,6 +1205,84 @@ void register_host_ui(py::module_& host)
         py::arg("instance_index") = 0, py::arg("drop_to_bed") = true, py::arg("take_snapshot") = true,
         "Set one object instance's absolute Euler XYZ rotation (in radians), optionally drop it to the bed "
         "and record an Undo snapshot, then refresh the 3D view. Returns rotation, offset and size_mm.");
+    ui.def(
+        "set_object_scale",
+        [](size_t object_id, double sx, double sy, double sz, int instance_index, bool drop_to_bed, bool take_snapshot) {
+            if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) || sx <= 0.0 || sy <= 0.0 || sz <= 0.0)
+                throw py::value_error("scale factors must be finite positive numbers");
+            if (instance_index < 0)
+                throw py::value_error("instance_index must be >= 0");
+
+            std::string error;
+            Vec3d out_scale   = Vec3d::Ones();
+            Vec3d out_offset  = Vec3d::Zero();
+            Vec3d out_size_mm = Vec3d::Zero();
+            {
+                py::gil_scoped_release release;
+                run_on_ui([&] {
+                    try {
+                        GUI::Plater* plater = GUI::wxGetApp().plater();
+                        if (plater == nullptr)
+                            throw std::runtime_error("Plater is not available");
+                        ModelObject* found         = nullptr;
+                        size_t       found_obj_idx = 0;
+                        const auto&  objects       = plater->model().objects;
+                        for (size_t i = 0; i < objects.size(); ++i) {
+                            ModelObject* object = objects[i];
+                            if (object != nullptr && object->id().valid() && object->id().id == object_id) {
+                                found         = object;
+                                found_obj_idx = i;
+                                break;
+                            }
+                        }
+                        if (found == nullptr)
+                            throw std::runtime_error("That graphic is not on the current plate");
+                        const size_t inst_idx = static_cast<size_t>(instance_index);
+                        if (inst_idx >= found->instances.size() || found->instances[inst_idx] == nullptr)
+                            throw std::out_of_range("instance_index is out of range");
+
+                        GUI::PartPlateList& plate_list = plater->get_partplate_list();
+                        const int           plate_idx  = plate_list.find_instance(found_obj_idx, inst_idx);
+                        if (plate_idx >= 0 && plate_idx < plate_list.get_plate_count() && plate_list.is_locked(plate_idx))
+                            throw std::runtime_error("This plate is locked");
+
+                        std::unique_ptr<GUI::Plater::TakeSnapshot> snapshot;
+                        if (take_snapshot)
+                            snapshot = std::make_unique<GUI::Plater::TakeSnapshot>(plater, "Scale object");
+
+                        ModelInstance* instance = found->instances[inst_idx];
+                        instance->set_scaling_factor(Vec3d(sx, sy, sz));
+                        found->invalidate_bounding_box();
+                        if (drop_to_bed)
+                            found->ensure_on_bed();
+
+                        out_scale   = instance->get_scaling_factor();
+                        out_offset  = instance->get_offset();
+                        out_size_mm = found->instance_bounding_box(*instance).size();
+
+                        LifecycleEventContext ctx;
+                        ctx.code = LifecycleEvtCode::Ok;
+                        ctx.msg  = "scaled";
+                        fire_lifecycle_event(LifecycleEvent::ObjectTransformed, ctx);
+                        plater->update();
+                    } catch (const std::exception& ex) {
+                        error = ex.what();
+                    }
+                });
+            }
+            if (!error.empty())
+                throw std::runtime_error(error);
+
+            py::dict result;
+            result["scale"]   = py::make_tuple(out_scale.x(), out_scale.y(), out_scale.z());
+            result["offset"]  = py::make_tuple(out_offset.x(), out_offset.y(), out_offset.z());
+            result["size_mm"] = py::make_tuple(out_size_mm.x(), out_size_mm.y(), out_size_mm.z());
+            return result;
+        },
+        py::arg("object_id"), py::arg("sx"), py::arg("sy"), py::arg("sz"),
+        py::arg("instance_index") = 0, py::arg("drop_to_bed") = true, py::arg("take_snapshot") = true,
+        "Set one object instance's absolute XYZ scaling factors (1.0 = 100%), optionally drop it to the bed "
+        "and record an Undo snapshot, then refresh the 3D view. Returns scale, offset and size_mm.");
     ui.def(
         "cut_object_by_plane",
         [](size_t object_id, double nx, double ny, double nz, double offset, int instance_index,
@@ -1723,6 +1766,7 @@ void register_host_ui(py::module_& host)
     }, "The plate's current Print, or None when no plater is open. Call on the UI thread.");
 }
 
+#ifdef ORCA_WIDGET_INSPECTOR
 void open_host_api_browser()
 {
     try {
@@ -1771,6 +1815,7 @@ void open_host_api_browser()
         wxMessageBox(wxString::FromUTF8(ex.what()), _L("Host API"), wxOK | wxICON_ERROR, GUI::wxGetApp().mainframe);
     }
 }
+#endif
 
 void close_host_ui_for_plugin(const std::string& plugin_key)
 {

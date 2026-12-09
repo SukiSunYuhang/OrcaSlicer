@@ -363,6 +363,7 @@ static const char* category_name(AuditEventCategory category)
     case AuditEventCategory::ProcessCreate:  return "ProcessCreate";
     case AuditEventCategory::ProcessReplace: return "ProcessReplace";
     case AuditEventCategory::Threading:      return "Threading";
+    case AuditEventCategory::Tools:          return "Tools";
     case AuditEventCategory::None:           break;
     }
     return "None";
@@ -821,6 +822,31 @@ bool PluginAuditManager::request_network_permissions(const std::string&         
     return request_permissions(plugin_key, requested);
 }
 
+bool PluginAuditManager::check_tools_permission(const std::string& plugin_key, bool prompt_if_missing)
+{
+    if (plugin_key.empty())
+        return false;
+
+    PluginDescriptor descriptor;
+    if (!PluginManager::instance().try_get_plugin_descriptor(plugin_key, descriptor) || descriptor.plugin_root.empty())
+        return false;
+
+    PluginInstallState state;
+    if (read_install_state(boost::filesystem::path(descriptor.plugin_root), state)) {
+        if (std::find(state.permissions.tools.begin(), state.permissions.tools.end(), kToolsPermissionTarget) !=
+            state.permissions.tools.end()) {
+            return true;
+        }
+    }
+
+    if (!prompt_if_missing)
+        return false;
+
+    PluginPermissions req;
+    req.tools.emplace_back(kToolsPermissionTarget);
+    return request_permissions(plugin_key, req);
+}
+
 void PluginAuditManager::report_violation(const AuditViolation& violation)
 {
     m_last_violation     = violation;
@@ -1077,6 +1103,9 @@ std::vector<std::string> audit_targets(const std::string& event_name, AuditEvent
         // started function's repr embeds an address that changes every run.
         targets.emplace_back(kThreadPermissionTarget);
         return targets;
+    case AuditEventCategory::Tools:
+        targets.emplace_back(kToolsPermissionTarget);
+        return targets;
     default:
         break;
     }
@@ -1114,6 +1143,7 @@ std::vector<std::string>* permission_list_for(AuditEventCategory category, bool 
     case AuditEventCategory::Socket:        return &permissions.network_socket;
     case AuditEventCategory::ProcessCreate: return &permissions.process;
     case AuditEventCategory::Threading:     return &permissions.threading;
+    case AuditEventCategory::Tools:         return &permissions.tools;
     case AuditEventCategory::ProcessReplace: return &permissions.process;
     default:                                return nullptr;
     }
@@ -1334,6 +1364,8 @@ wxString audit_message(AuditEventCategory category, const wxString& plugin_name,
                                 plugin_name, target_list);
     case AuditEventCategory::Threading:
         return wxString::Format(_L("Plugin \"%s\" is requesting permission to create a thread."), plugin_name);
+    case AuditEventCategory::Tools:
+        return wxString::Format(_L("Plugin \"%s\" is requesting permission to invoke Snapmaker Orca automation tools (orca.host.tools)."), plugin_name);
     case AuditEventCategory::ProcessReplace:
         return wxString::Format(_L("Plugin \"%s\" is requesting to replace the running application with:\n%s"), plugin_name, target_list);
     default:
@@ -1393,6 +1425,7 @@ static const char* audit_category_name(AuditEventCategory category)
     case AuditEventCategory::ProcessCreate: return "ProcessCreate";
     case AuditEventCategory::ProcessReplace: return "ProcessReplace";
     case AuditEventCategory::Threading: return "Threading";
+    case AuditEventCategory::Tools: return "Tools";
     default: return "None";
     }
 }
@@ -1618,6 +1651,7 @@ bool PluginAuditManager::request_permissions(const std::string& plugin_key, cons
     collect_missing(AuditEventCategory::Socket, requested.network_socket, state.permissions.network_socket);
     collect_missing(AuditEventCategory::ProcessCreate, requested.process, state.permissions.process);
     collect_missing(AuditEventCategory::Threading, requested.threading, state.permissions.threading);
+    collect_missing(AuditEventCategory::Tools, requested.tools, state.permissions.tools);
 
     if (missing_buckets.empty())
         return true;

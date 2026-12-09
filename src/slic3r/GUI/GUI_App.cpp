@@ -22,6 +22,11 @@
 #include "slic3r/plugin/PluginManager.hpp"
 #include "slic3r/plugin/PythonInterpreter.hpp"
 #include "slic3r/plugin/host/PluginHostUi.hpp"
+#include "slic3r/GUI/AgentActivityPanel.hpp"
+#include "slic3r/GUI/Mcp/AutomationRuntime.hpp"
+#include "slic3r/GUI/Mcp/McpEndpoint.hpp"
+#include "libslic3r_automation/McpOptions.hpp"
+#include <future>
 
 // Localization headers: include libslic3r version first so everything in this file
 // uses the slic3r/GUI version (the macros will take precedence over the functions).
@@ -1275,6 +1280,8 @@ void GUI_App::post_init()
         BOOST_LOG_TRIVIAL(error) << "Plugin startup failed: " << ex.what();
     }
 
+    this->apply_mcp_settings();
+
     BOOST_LOG_TRIVIAL(info) << "finished post_init";
 //BBS: remove the single instance currently
 #ifdef _WIN32
@@ -1289,6 +1296,112 @@ wxDEFINE_EVENT(EVT_CHECK_NEW_VERSION_SF, wxCommandEvent);
 wxDEFINE_EVENT(EVT_SHOW_DIALOG, wxCommandEvent);
 wxDEFINE_EVENT(EVT_CONNECT_LAN_MODE_PRINT, wxCommandEvent);
 IMPLEMENT_APP(GUI_App)
+
+Mcp::AutomationRuntime* GUI_App::ensure_automation_runtime()
+{
+    if (this->is_closing())
+        return nullptr;
+    if (wxIsMainThread()) {
+        if (!m_automation)
+            m_automation = std::make_unique<Mcp::AutomationRuntime>();
+        m_automation->start();
+        return m_automation.get();
+    }
+
+    auto prom   = std::make_shared<std::promise<Mcp::AutomationRuntime*>>();
+    auto future = prom->get_future();
+    this->CallAfter([this, prom]() {
+        try {
+            prom->set_value(this->is_closing() ? nullptr : this->ensure_automation_runtime());
+        } catch (...) {
+            prom->set_value(nullptr);
+        }
+    });
+    while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        if (this->is_closing())
+            return nullptr;
+    }
+    return future.get();
+}
+
+void GUI_App::apply_mcp_settings()
+{
+    if (this->is_closing() || app_config == nullptr)
+        return;
+
+    const bool cli_enable = (init_params != nullptr && init_params->mcp_enabled);
+    const bool cfg_enable = app_config->get_bool("mcp_enabled");
+    const bool wanted     = cli_enable || cfg_enable;
+
+    int port = Automation::kDefaultPort;
+    if (init_params != nullptr && init_params->mcp_port > 0) {
+        port = init_params->mcp_port;
+    } else {
+        const std::string port_str = app_config->get("mcp_port");
+        if (!port_str.empty()) {
+            try {
+                const int parsed = std::stoi(port_str);
+                if (parsed > 0 && parsed <= 65535)
+                    port = parsed;
+            } catch (...) {}
+        }
+        if (m_page_http_server.is_started() && port == static_cast<int>(m_page_http_server.get_port())) {
+            BOOST_LOG_TRIVIAL(warning) << "Configured MCP port " << port
+                                       << " collides with built-in page HTTP server; falling back to "
+                                       << Automation::kDefaultPort;
+            port = Automation::kDefaultPort;
+            if (port_str == "13629") {
+                app_config->set("mcp_port", std::to_string(port));
+                app_config->save();
+            }
+        }
+    }
+
+    if (!wanted) {
+        if (m_mcp_endpoint)
+            m_mcp_endpoint->close();
+        if (m_automation)
+            m_automation->stop();
+        return;
+    }
+
+    if (!m_automation)
+        m_automation = std::make_unique<Mcp::AutomationRuntime>();
+    m_automation->start();
+
+    if (!m_mcp_endpoint) {
+        m_mcp_endpoint = std::make_unique<Mcp::McpEndpoint>(*m_automation, [](const std::string& reason) {
+            BOOST_LOG_TRIVIAL(warning) << "MCP endpoint startup/retry warning: " << reason;
+        });
+    }
+
+    std::string err;
+    if (!m_mcp_endpoint->open(port, err))
+        BOOST_LOG_TRIVIAL(warning) << "MCP endpoint listen failed on port " << port << ": " << err;
+}
+
+bool GUI_App::is_agent_activity_panel_shown() const
+{
+    return m_agent_activity_panel != nullptr && m_agent_activity_panel->IsShown();
+}
+
+void GUI_App::toggle_agent_activity_panel()
+{
+    if (this->is_closing())
+        return;
+    if (!m_automation)
+        m_automation = std::make_unique<Mcp::AutomationRuntime>();
+    if (m_agent_activity_panel == nullptr)
+        m_agent_activity_panel = new AgentActivityPanel(mainframe, m_automation->activity());
+
+    if (m_agent_activity_panel->IsShown()) {
+        m_agent_activity_panel->Hide();
+    } else {
+        m_agent_activity_panel->refresh_entries();
+        m_agent_activity_panel->Show();
+        m_agent_activity_panel->Raise();
+    }
+}
 
 //BBS: remove GCodeViewer as seperate APP logic
 //GUI_App::GUI_App(EAppMode mode)
@@ -2441,6 +2554,21 @@ bool GUI_App::OnInit()
 int GUI_App::OnExit()
 {
     WidgetInspector::disable();
+
+    if (m_agent_activity_panel != nullptr) {
+        m_agent_activity_panel->Destroy();
+        m_agent_activity_panel = nullptr;
+    }
+    if (m_mcp_endpoint) {
+        m_mcp_endpoint->drain(std::chrono::milliseconds(2000));
+        m_mcp_endpoint->close();
+        m_mcp_endpoint.reset();
+    }
+    if (m_automation) {
+        m_automation->drain(std::chrono::milliseconds(2000));
+        m_automation->stop();
+        m_automation.reset();
+    }
 
     ::Slic3r::SnapLog::v1::SnapLogClient::instance().shutdown();
 

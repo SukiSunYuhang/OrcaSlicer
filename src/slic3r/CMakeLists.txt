@@ -746,10 +746,61 @@ endif()
 if(WIN32 AND SLIC3R_WIDGET_INSPECTOR)
     list(APPEND SLIC3R_GUI_SOURCES
         GUI/WidgetInspector.cpp
-        GUI/WidgetInspector.hpp
-        plugin/host/PluginHostUi.cpp
-        plugin/host/PluginHostUi.hpp)
+        GUI/WidgetInspector.hpp)
 endif()
+
+list(APPEND SLIC3R_GUI_SOURCES
+    GUI/AgentActivityPanel.cpp
+    GUI/AgentActivityPanel.hpp
+    GUI/Operations/FilamentOps.cpp
+    GUI/Operations/FilamentOps.hpp
+    GUI/Operations/ObjectOps.cpp
+    GUI/Operations/ObjectOps.hpp
+    GUI/Operations/Outcome.cpp
+    GUI/Operations/Outcome.hpp
+    GUI/Operations/PlateOps.cpp
+    GUI/Operations/PlateOps.hpp
+    GUI/Operations/PluginOps.cpp
+    GUI/Operations/PluginOps.hpp
+    GUI/Operations/PreferenceOps.cpp
+    GUI/Operations/PreferenceOps.hpp
+    GUI/Operations/PresetOps.cpp
+    GUI/Operations/PresetOps.hpp
+    GUI/Operations/PrinterOps.cpp
+    GUI/Operations/PrinterOps.hpp
+    GUI/Operations/ProjectOps.cpp
+    GUI/Operations/ProjectOps.hpp
+    GUI/Operations/UiThread.cpp
+    GUI/Operations/UiThread.hpp
+    GUI/Mcp/AutomationRuntime.cpp
+    GUI/Mcp/AutomationRuntime.hpp
+    GUI/Mcp/McpEndpoint.cpp
+    GUI/Mcp/McpEndpoint.hpp
+    GUI/Mcp/McpPluginCaller.cpp
+    GUI/Mcp/McpPluginCaller.hpp
+    GUI/Mcp/McpTools.hpp
+    GUI/Mcp/ModalTracker.cpp
+    GUI/Mcp/ModalTracker.hpp
+    GUI/Mcp/NativeCommands.cpp
+    GUI/Mcp/NativeCommands.hpp
+    GUI/Mcp/ScreenCapture.cpp
+    GUI/Mcp/ScreenCapture.hpp
+    GUI/Mcp/UiInspector.cpp
+    GUI/Mcp/UiInspector.hpp
+    GUI/Mcp/Tools/AppTools.cpp
+    GUI/Mcp/Tools/CatalogTools.cpp
+    GUI/Mcp/Tools/DialogTools.cpp
+    GUI/Mcp/Tools/FilamentTools.cpp
+    GUI/Mcp/Tools/GuiTools.cpp
+    GUI/Mcp/Tools/ObjectTools.cpp
+    GUI/Mcp/Tools/PlateTools.cpp
+    GUI/Mcp/Tools/PluginTools.cpp
+    GUI/Mcp/Tools/PresetTools.cpp
+    GUI/Mcp/Tools/PrinterTools.cpp
+    GUI/Mcp/Tools/ProjectTools.cpp
+    GUI/Mcp/Tools/RecordingTools.cpp
+    GUI/Mcp/Tools/ViewTools.cpp
+)
 
 list(APPEND SLIC3R_GUI_SOURCES
     plugin/CloudPluginService.cpp
@@ -759,6 +810,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     plugin/PluginHooks.cpp
     plugin/PluginLoader.cpp
     plugin/PluginManager.cpp
+    plugin/PluginOperations.cpp
+    plugin/PluginOperations.hpp
     plugin/PluginResolver.cpp
     plugin/PythonInterpreter.cpp
     plugin/PythonPluginBridge.cpp
@@ -766,6 +819,10 @@ list(APPEND SLIC3R_GUI_SOURCES
     plugin/host/PluginHostScene.cpp
     plugin/host/PluginHostPresets.cpp
     plugin/host/PluginHostPresets.hpp
+    plugin/host/PluginHostTools.cpp
+    plugin/host/PluginHostTools.hpp
+    plugin/host/PluginHostUi.cpp
+    plugin/host/PluginHostUi.hpp
     plugin/host/PluginPages.cpp
     plugin/host/PluginPages.hpp
     plugin/pluginTypes/pages/PagesPluginCapability.cpp
@@ -877,7 +934,7 @@ if(NOT TARGET pybind11::embed)
     add_library(pybind11::embed ALIAS pybind11_embed)
 endif()
 
-target_link_libraries(libslic3r_gui libslic3r cereal::cereal imgui imguizmo minilzo GLEW::GLEW OpenGL::GL hidapi ${wxWidgets_LIBRARIES} glfw libcurl OpenSSL::SSL OpenSSL::Crypto noise::noise nanosvg pybind11::embed)
+target_link_libraries(libslic3r_gui libslic3r libslic3r_automation cereal::cereal imgui imguizmo minilzo GLEW::GLEW OpenGL::GL hidapi ${wxWidgets_LIBRARIES} glfw libcurl OpenSSL::SSL OpenSSL::Crypto noise::noise nanosvg pybind11::embed)
 
 # Root fix for the L3 layer: app-layer symbols referenced by the GUI library
 # (sentryReportLog / common::get_flutter_version / common::get_profile_version /

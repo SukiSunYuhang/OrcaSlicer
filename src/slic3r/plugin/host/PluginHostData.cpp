@@ -1,5 +1,6 @@
 #include "PluginHostData.hpp"
 #include "PluginHostPresets.hpp"
+#include "PluginHostTools.hpp"
 #include "PluginHostUi.hpp"
 
 #include "libslic3r/BoundingBox.hpp"
@@ -696,6 +697,7 @@ void register_host_data(py::module_& host)
     }, "Return the storage directory of the plugin making this call.");
 
     register_host_ui(host);
+    register_host_tools(host);
 }
 
 template <class T>
