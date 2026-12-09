@@ -98,6 +98,8 @@ public:
     std::string travel_to_z(double z, const std::string &comment = std::string(), bool force = false);
     void        travel_to_z(GCodeString& out, double z, std::string_view comment = {}, bool force = false);
     bool        will_move_z(double z) const;
+    // BBS: check whether a full spiral-lift circle stays inside the bed printable area.
+    bool spiral_arc_within_bed(const Vec2d& center, double radius) const;
     std::string extrude_to_xy(const Vec2d &point, double dE, const std::string &comment = std::string(), bool force_no_extrusion = false);
     void extrude_to_xy(GCodeString& out, const Vec2d& point, double dE, std::string_view comment = {}, bool force_no_extrusion = false);
     //BBS: generate G2 or G3 extrude which moves by arc
@@ -221,6 +223,11 @@ public:
       // BBS: x, y offset for gcode generated
       double m_x_offset{0};
       double m_y_offset{0};
+
+      // BBS: cache the bed printable-area bounding box so spiral lift can keep its arc inside the bed.
+      Vec2d m_bed_min = Vec2d::Zero();
+      Vec2d m_bed_max = Vec2d::Zero();
+      bool  m_bed_bbox_valid = false;
 
       std::string m_gcode_label_objects_start;
       std::string m_gcode_label_objects_end;
