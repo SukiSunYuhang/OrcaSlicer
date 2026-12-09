@@ -159,7 +159,7 @@ double Extruder::filament_flow_ratio() const
 // Return a "retract_before_wipe" percentage as a factor clamped to <0, 1>
 double Extruder::retract_before_wipe() const
 {
-    return std::min(1., std::max(0., m_config->retract_before_wipe.get_at(m_id) * 0.01));
+    return std::min(1., std::max(0., get_value_at(*m_config, m_config->retract_before_wipe, ConfigFlowDomain::Filament, m_id) * 0.01));
 }
 
 double Extruder::retraction_length() const
@@ -190,7 +190,7 @@ int Extruder::deretract_speed() const
 
 double Extruder::retract_restart_extra() const
 {
-    return m_config->retract_restart_extra.get_at(m_id);
+    return get_value_at(*m_config, m_config->retract_restart_extra, ConfigFlowDomain::Filament, m_id);
 }
 
 double Extruder::retract_length_toolchange() const
@@ -200,7 +200,7 @@ double Extruder::retract_length_toolchange() const
 
 double Extruder::retract_restart_extra_toolchange() const
 {
-    return m_config->retract_restart_extra_toolchange.get_at(m_id);
+    return get_value_at(*m_config, m_config->retract_restart_extra_toolchange, ConfigFlowDomain::Filament, m_id);
 }
 
 double Extruder::travel_slope() const
