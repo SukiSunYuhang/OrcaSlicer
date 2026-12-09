@@ -4375,6 +4375,25 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
         QueueEvent(evt);
     }
 
+    // Deferred preset-updater results: re-run the check / deliver the deferred
+    // notifications now that the new frame is ready (MR !767 review P2).
+    if (m_pending_preset_check) {
+        m_pending_preset_check = false;
+        check_updates(m_pending_preset_check_by_user);
+    }
+    if (m_pending_plugin_notify) {
+        m_pending_plugin_notify = false;
+        if (plater_ != nullptr)
+            plater()->get_notification_manager()->push_notification(
+                GUI::NotificationType::BBLPluginUpdateAvailable);
+    }
+    if (m_pending_printer_notify) {
+        m_pending_printer_notify = false;
+        if (plater_ != nullptr)
+            plater()->get_notification_manager()->push_notification(
+                GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
+    }
+
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "recreate_GUI exit";
 }
 

@@ -875,8 +875,12 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
             }
             GUI::wxGetApp().CallAfter([isAuto_check]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
-                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
                     return;
+                if (app.is_recreating_gui()) {
+                    app.defer_preset_check(!isAuto_check);
+                    return;
+                }
                 app.check_config_updates_from_updater(!isAuto_check);
             });
         })
@@ -1274,7 +1278,9 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
             // a settled window (MR !767 review, P2).
             if (force_upgrade && app.app_config != nullptr)
                 app.app_config->set("update_network_plugin", "true");
-            else if (!app.is_recreating_gui()) {
+            else if (app.is_recreating_gui())
+                app.defer_plugin_notify();
+            else {
                 Slic3r::GUI::Plater *plater = app.plater();
                 if (plater != nullptr)
                     plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
@@ -1358,8 +1364,12 @@ void PresetUpdater::priv::sync_printer_config(std::string http_url)
             // windows that the worker-side flags cannot cover (MR !62 review).
             GUI::wxGetApp().CallAfter([]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
-                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
                     return;
+                if (app.is_recreating_gui()) {
+                    app.defer_printer_notify();
+                    return;
+                }
                 Slic3r::GUI::Plater *plater = app.plater();
                 if (plater != nullptr)
                     plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
