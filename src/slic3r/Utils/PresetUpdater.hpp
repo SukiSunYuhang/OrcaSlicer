@@ -68,6 +68,11 @@ public:
     /// Ask the background sync thread to abort in-flight transfers as early as
     /// possible (called from GUI_App::shutdown); ~PresetUpdater still joins.
     void cancel_active();
+
+    /// Cancel the background sync thread and wait for it to exit. Called from
+    /// GUI_App::OnExit so the worker is gone BEFORE wxWidgets cleanup - no
+    /// worker callback can run in any wx-teardown window (MR !767 review).
+    void cancel_and_join();
 public:
 	struct priv;
 	std::unique_ptr<priv> p;

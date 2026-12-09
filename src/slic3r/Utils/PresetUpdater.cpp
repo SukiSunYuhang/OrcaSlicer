@@ -1267,13 +1267,18 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
             return;
         GUI::wxGetApp().CallAfter([force_upgrade]() {
             Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
-            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
                 return;
-            Slic3r::GUI::Plater *plater = app.plater();
+            // The app-level upgrade flag is not window-bound - keep setting it
+            // across recreate_GUI; only the plater-bound notification waits for
+            // a settled window (MR !767 review, P2).
             if (force_upgrade && app.app_config != nullptr)
                 app.app_config->set("update_network_plugin", "true");
-            else if (plater != nullptr)
-                plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+            else if (!app.is_recreating_gui()) {
+                Slic3r::GUI::Plater *plater = app.plater();
+                if (plater != nullptr)
+                    plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+            }
         });
     }
 }
@@ -1928,17 +1933,17 @@ void PresetUpdater::sync_config_async()
 	}
 
 	p->cancel = false;
-	// Snapshot URL / installed preset version on the main thread - the worker
-	// must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
-	std::string profile_update_url = GUI::wxGetApp().app_config
-	                                    ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
-	                                    : std::string();
-	Semver current_preset_version = GUI::wxGetApp().preset_bundle
-	                                ? GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
-	                                : get_version_from_json(data_dir() + "/system/Snapmaker.json");
-	p->thread = std::thread([this, profile_update_url, current_preset_version]() {
-		BOOST_LOG_TRIVIAL(debug) << "[Orca Updater] sync_config_async started";
-		this->p->sync_config(false, profile_update_url, current_preset_version);
+    // Snapshot URL / installed preset version on the main thread - the worker
+    // must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
+    std::string profile_update_url = GUI::wxGetApp().app_config
+        ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
+        : std::string();
+    Semver current_preset_version = GUI::wxGetApp().preset_bundle
+        ? GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
+        : get_version_from_json(data_dir() + "/system/Snapmaker.json");
+    p->thread = std::thread([this, profile_update_url, current_preset_version]() {
+        BOOST_LOG_TRIVIAL(debug) << "[Orca Updater] sync_config_async started";
+        this->p->sync_config(false, profile_update_url, current_preset_version);
 		// Note: check_config_updates_from_updater will be called automatically after download completes in download_profiles_resource_async
 	});
 }
@@ -1947,6 +1952,15 @@ void PresetUpdater::cancel_active()
 {
     if (p)
         p->cancel = true;
+}
+
+void PresetUpdater::cancel_and_join()
+{
+    if (!p)
+        return;
+    p->cancel = true;
+    if (p->thread.joinable())
+        p->thread.join();
 }
 
 void PresetUpdater::on_update_notification_confirm()

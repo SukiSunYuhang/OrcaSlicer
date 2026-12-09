@@ -2509,6 +2509,13 @@ int GUI_App::OnExit()
     SSWCP::shutdown_timeout_workers();
     Moonraker_Mqtt::shutdown_timeout_workers();
 
+    // Same pattern for the preset updater worker: cancel + join it BEFORE
+    // wxWidgets cleanup - after this point no worker callback can run in any
+    // wx-teardown window, whatever the global app pointer ordering is
+    // (Sentry SNAPMAKER_ORCA-PEB, MR !767 review).
+    if (preset_updater != nullptr)
+        preset_updater->cancel_and_join();
+
     if (m_device_manager) {
         delete m_device_manager;
         m_device_manager = nullptr;
