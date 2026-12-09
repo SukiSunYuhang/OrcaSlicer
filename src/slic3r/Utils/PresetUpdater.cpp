@@ -1,6 +1,7 @@
 #include "PresetUpdater.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <functional>
@@ -633,6 +634,7 @@ void PresetUpdater::priv::sync_resources(std::string http_url, std::map<std::str
         .on_error([&](std::string body, std::string error, unsigned status) {
             BOOST_LOG_TRIVIAL(error) << boost::format("[Orca Updater]: status=%1%, error=%2%, body=%3%") % status % error % body;
         })
+        .timeout_max(TIMEOUT_CONNECT)
         .perform_sync();
 
     for (auto & resource_it : resources) {
@@ -867,12 +869,14 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
             
             // The app can be destroyed while this download callback runs on the worker thread;
             // posting via a dead app dereferences null (Sentry SNAPMAKER_ORCA-PEB).
-            if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
-                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, drop CallAfter post";
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing()) {
+                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead/closing, drop CallAfter post";
                 return;
             }
             GUI::wxGetApp().CallAfter([isAuto_check]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                    return;
                 app.check_config_updates_from_updater(!isAuto_check);
             });
         })
@@ -1256,19 +1260,23 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
     bool result = get_cached_plugins_version(cached_version, force_upgrade);
     if (result) {
         BOOST_LOG_TRIVIAL(info) << format("[Orca Updater] found new plugins: %1%, prompt to update, force_upgrade %2%", cached_version, force_upgrade);
-        // plater dies with the main frame, earlier than m_app_alive covers - drop
-        // the notification instead of touching it during shutdown (MR !62 review).
+        // plater / notification_manager / app_config are main-thread state - marshal
+        // everything and re-check the close / recreate windows in the callback
+        // (MR !62 review).
         if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
             return;
-        if (force_upgrade) {
-            auto app_config = GUI::wxGetApp().app_config;
-            if (!app_config)
-                GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+        GUI::wxGetApp().CallAfter([force_upgrade]() {
+            Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+                return;
+            Slic3r::GUI::Plater *plater = app.plater();
+            if (plater == nullptr)
+                return;
+            if (force_upgrade && app.app_config != nullptr)
+                app.app_config->set("update_network_plugin", "true");
             else
-                app_config->set("update_network_plugin", "true");
-        }
-        else
-            GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+                plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+        });
     }
 }
 
@@ -1340,11 +1348,19 @@ void PresetUpdater::priv::sync_printer_config(std::string http_url)
         waiting_printer_updates = get_printer_config_updates(true);
         if (waiting_printer_updates.updates.size() > 0) {
             has_waiting_printer_updates = true;
-            // plater dies with the main frame, earlier than m_app_alive covers - drop
-            // the notification instead of touching it during shutdown (MR !62 review).
             if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
                 return;
-            GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
+            // Marshal to the main thread: plater / notification_manager are
+            // main-thread state, and the callback re-checks the close / recreate
+            // windows that the worker-side flags cannot cover (MR !62 review).
+            GUI::wxGetApp().CallAfter([]() {
+                Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
+                    return;
+                Slic3r::GUI::Plater *plater = app.plater();
+                if (plater != nullptr)
+                    plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
+            });
         }
     }
 }
@@ -1746,8 +1762,11 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
     std::string profile_update_url = GUI::wxGetApp().app_config
                                          ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
                                          : std::string();
-    Semver current_preset_version = preset_bundle ? preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
-                                                  : get_version_from_json(data_dir() + "/system/Snapmaker.json");
+    // The installed version is only consumed when vendors is non-empty (i.e.
+    // preset_bundle != nullptr) - skip the file read / JSON parse otherwise.
+    Semver current_preset_version;
+    if (preset_bundle != nullptr)
+        current_preset_version = preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE);
 
 	p->thread = std::thread([this, vendors, http_url, language, plugin_version, profile_update_url,
 	                         current_preset_version]() {
