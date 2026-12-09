@@ -4379,7 +4379,12 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
     // notifications now that the new frame is ready (MR !767 review P2).
     if (m_pending_preset_check) {
         m_pending_preset_check = false;
-        check_updates(m_pending_preset_check_by_user);
+        // Re-post instead of running inline: check_updates() can open a modal
+        // MsgUpdateConfig (or Close() on incompat) - it must not nest inside
+        // recreate_GUI()'s stack while the progress dialog is alive; the
+        // sibling version prompt re-posts the same way (MR !767 review).
+        const bool by_user = m_pending_preset_check_by_user;
+        CallAfter([by_user]() { wxGetApp().check_updates(by_user); });
     }
     if (m_pending_plugin_notify) {
         m_pending_plugin_notify = false;
