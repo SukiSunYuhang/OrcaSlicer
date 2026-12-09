@@ -875,7 +875,7 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
             }
             GUI::wxGetApp().CallAfter([isAuto_check]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
-                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
                     return;
                 app.check_config_updates_from_updater(!isAuto_check);
             });
@@ -1270,11 +1270,9 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
             if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing() || app.is_recreating_gui())
                 return;
             Slic3r::GUI::Plater *plater = app.plater();
-            if (plater == nullptr)
-                return;
             if (force_upgrade && app.app_config != nullptr)
                 app.app_config->set("update_network_plugin", "true");
-            else
+            else if (plater != nullptr)
                 plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
         });
     }
