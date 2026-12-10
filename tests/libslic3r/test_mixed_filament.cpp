@@ -7089,38 +7089,20 @@ TEST_CASE("Local-Z sublayers carry runtime object-skip labels", "[MixedFilament]
     config.apply(mixed_region_print_config(single_custom_mixed_definition(1, 2, stable_id)));
     config.set("dithering_local_z_mode", true);
     config.set("exclude_object", true);
-    config.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor")->value = gcfKlipper;
+    config.set_deserialize_strict("gcode_flavor", "klipper");
 
     Print print;
     print.is_BBL_printer() = false;
     print.set_status_silent();
     print.apply(model, config);
-    config = print.full_print_config();
-    try {
-        print.process();
-    } catch (const std::exception &e) {
-        printf("[local-z-skip-diag] process exception=%s\n", e.what());
-        fflush(stdout);
-    }
+    print.process();
     REQUIRE(print.objects().size() == 1);
-    const PrintObject *print_object = print.objects().front();
-    if (! print_object->is_step_done(posSlice)) {
-        SKIP("slicing did not finish in this environment (known local aborts)");
-    }
+    REQUIRE(print.objects().front()->is_step_done(posSlice));
 
-    const std::string gcode_path = "local_z_skip_labels_diag.gcode";
-    std::remove(gcode_path.c_str());
-    try {
-        print.export_gcode(gcode_path, nullptr);
-    } catch (const std::exception &e) {
-        printf("[local-z-skip-diag] export exception=%s\n", e.what());
-        fflush(stdout);
-    }
+    const std::string gcode_path = boost::filesystem::unique_path("local-z-skip-labels-%%%%-%%%%.gcode").string();
+    REQUIRE(print.export_gcode(gcode_path, nullptr) == gcode_path);
     std::ifstream input(gcode_path, std::ios::binary);
-    if (! input.good()) {
-        std::remove(gcode_path.c_str());
-        SKIP("gcode export did not finish in this environment");
-    }
+    REQUIRE(input.good());
     std::vector<std::string> lines;
     for (std::string line; std::getline(input, line);)
         lines.push_back(line);

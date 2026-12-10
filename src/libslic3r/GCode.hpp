@@ -41,6 +41,7 @@ namespace Slic3r {
 
 // Forward declarations.
 class GCode;
+struct LocalZObjectSpacing;
 
 namespace { struct Item; }
 struct PrintInstance;
@@ -127,6 +128,11 @@ public:
                             double local_z_nominal_layer_z = -1.);
     GCodeString        finish_local_z_toolchanges(GCode& gcodegen, double local_z_nominal_layer_z);
     size_t             unplanned_direct_switches() const { return m_unplanned_direct_switches; }
+    // The next nominal tool change of the current layer that tool_change() has not used yet.
+    int                nominal_tool_change_idx() const { return m_tool_change_idx; }
+    // The first nominal tool change planned on the current layer at or after start_idx that loads
+    // to_tool, coming from from_tool unless that is negative. Returns -1 when the tower has none.
+    int                find_nominal_tool_change(int from_tool, int to_tool, int start_idx) const;
     bool is_empty_wipe_tower_gcode(GCode &gcodegen, int extruder_id, bool finish_layer);
     GCodeString finalize(GCode &gcodegen);
     std::vector<float> used_filament_length() const;
@@ -300,7 +306,7 @@ public:
     bool is_BBL_Printer();
 
     // SoftFever
-    std::string set_object_info(Print* print);
+    std::string set_object_info(Print* print, bool emit_cancel_commands = true);
 
     // append full config to the given string
     static void append_full_config(const Print& print, std::string& str);
@@ -383,6 +389,9 @@ private:
 
     static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);
+    // Where the objects of one print height stand, for the Local-Z schedule. The prime tower planner and the export
+    // must build it the same way, so that they schedule the same tool changes.
+    static LocalZObjectSpacing local_z_object_spacing(const std::vector<LayerToPrint>& layers, const PrintConfig& config);
 
     void generate_skirt(GCodeString&                     gcode,
                         const Print&                     print,
@@ -525,6 +534,10 @@ private:
         //BBS: Unique id to label object to support skiping during printing
         const size_t             label_object_id;
 	};
+
+    bool set_instance_origin(const InstanceToPrint& instance);
+    void queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor);
+    void queue_object_end_label(const InstanceToPrint& instance, GCodeFlavor flavor);
 
 	std::vector<InstanceToPrint> sort_print_object_instances(
 		std::vector<ObjectByExtruder> 					&objects_by_extruder,

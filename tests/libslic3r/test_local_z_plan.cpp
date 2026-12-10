@@ -4,14 +4,18 @@
 
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/LocalZ/LocalZHeight.hpp"
 #include "libslic3r/LocalZ/LocalZPassOrder.hpp"
+#include "libslic3r/LocalZ/LocalZSchedule.hpp"
 #include "libslic3r/Slicing.hpp"
 
 #include <boost/filesystem.hpp>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include <set>
@@ -342,6 +346,393 @@ TEST_CASE("Local-Z independent intervals exclude purge overrides even with no pa
     const std::string gcode((std::istreambuf_iterator<char>(stream)), {});
     CHECK(gcode.find("phase-b disabled") == std::string::npos);
     CHECK(gcode.find("local-z phase-b path passes begin") != std::string::npos);
+}
+
+namespace {
+
+// The stay of one tool in exported G-code, from the tool change that loads it to the next one.
+struct ToolVisit
+{
+    size_t layer = 0;
+    int    tool  = -1;
+    // Extrudes anything outside the prime tower.
+    bool prints_object = false;
+};
+
+struct ToolVisits
+{
+    std::vector<ToolVisit> visits;
+    size_t                 layer_count = 0;
+    std::set<size_t>       tower_layers;
+    bool                   has_local_z_passes = false;
+};
+
+ToolVisits read_tool_visits(const ExportFile& file, const DynamicPrintConfig& config)
+{
+    GCodeReader reader;
+    reader.apply_config(config);
+    ToolVisits result;
+    bool       in_tower      = false;
+    bool       tower_feature = false;
+    int        loaded_tool   = -1;
+    const bool parsed        = reader.parse_file(file.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        const auto comment = line.comment();
+        const auto cmd     = line.cmd();
+        if (comment == "LAYER_CHANGE")
+            ++result.layer_count;
+        else if (comment == " local-z phase-b path passes begin")
+            result.has_local_z_passes = true;
+        else if (comment.rfind("TYPE:", 0) == 0)
+            tower_feature = comment == "TYPE:Prime tower";
+        else if (comment == " WIPE_TOWER_START") {
+            in_tower = true;
+            result.tower_layers.insert(result.layer_count);
+        } else if (comment == " WIPE_TOWER_END")
+            in_tower = false;
+        else if (cmd.size() > 1 && cmd.front() == 'T') {
+            int         tool;
+            const char* end    = cmd.data() + cmd.size();
+            const auto  number = std::from_chars(cmd.data() + 1, end, tool);
+            if (number.ec == std::errc{} && number.ptr == end && tool >= 0 && tool != loaded_tool) {
+                if (result.layer_count > 0)
+                    result.visits.push_back({result.layer_count, tool, false});
+                loaded_tool = tool;
+            }
+        } else if (!result.visits.empty() && !in_tower && !tower_feature && line.extruding(state) && line.dist_XY(state) > 0.)
+            result.visits.back().prints_object = true;
+    });
+    REQUIRE(parsed);
+    return result;
+}
+
+} // namespace
+
+// Two objects with different mixes: without Local-Z each layer would print them with one component of each mix,
+// and the tool order lists those. The Local-Z passes print both objects completely with all four tools, so after
+// them nothing is left for the listed tools. The prime tower used to be given a change to such a tool anyway,
+// which loaded and purged it at the end of the layer only to swap it out at the start of the next one.
+TEST_CASE("Local-Z layers do not load a tool that has nothing left to print", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    add_mixed_cube(model, 3.);
+    ModelObject* other = add_mixed_cube(model, 3.);
+    other->instances.front()->set_offset(Vec3d(30., 0., 0.));
+    other->config.set("extruder", 6);
+    auto config = local_z_config();
+    // Mixed filament 5 mixes filaments 1 and 2, mixed filament 6 mixes filaments 3 and 4.
+    config.set("mixed_filament_definitions", "1,2,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u101,cm0;"
+                                             "3,4,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u102,cm0");
+    config.set("enable_prime_tower", true);
+    config.set("wipe_tower_no_sparse_layers", false);
+    config.set("prime_volume", 15.);
+    config.set("machine_start_gcode", "G90\nM83\n");
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    const ToolVisits visits = read_tool_visits(output, config);
+    REQUIRE(visits.has_local_z_passes);
+    REQUIRE(visits.layer_count > 5);
+    size_t idle_visits = 0;
+    for (const ToolVisit& visit : visits.visits)
+        if (visit.layer > 1 && !visit.prints_object) {
+            UNSCOPED_INFO("tool " << visit.tool << " is loaded on layer " << visit.layer << " and prints nothing");
+            ++idle_visits;
+        }
+    CHECK(idle_visits == 0);
+    // The tool that stays loaded finishes the tower layer.
+    for (size_t layer = 1; layer <= visits.layer_count; ++layer) {
+        CAPTURE(layer);
+        CHECK(visits.tower_layers.count(layer) == 1);
+    }
+}
+
+namespace {
+
+// The two bodies use distinct mixes. A triangle painted on each side has its own cadence,
+// so a tool can finish its higher pass while the other object's lower pass is still waiting.
+DynamicPrintConfig make_local_z_tool_pass_plate(Model& model, double height = 3.05)
+{
+    auto config = local_z_config();
+    config.set("mixed_filament_definitions", "2,4,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0;"
+                                             "1,3,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u2,cm0;"
+                                             "1,2,1,1,28,0,g,w,m2,z0,xa0,xb0,d0,o0,u3,cm0;"
+                                             "4,2,1,1,50,0,g42,w50/50,m0,z0,xa0,xb0,d0,o0,u4,cm3,r1/1.0000/0.0000");
+    config.set("dithering_local_z_whole_objects", true);
+    config.set("dithering_local_z_independent_layer_height", true);
+    config.set("initial_layer_print_height", 0.25);
+    config.option<ConfigOptionFloats>("min_layer_height")->values.assign(4, 0.08);
+    config.option<ConfigOptionEnum<SupportType>>("support_type")->value = stNormalAuto;
+    config.set("enable_prime_tower", true);
+    config.set("wipe_tower_no_sparse_layers", false);
+    config.set("prime_volume", 15.);
+    config.set("machine_start_gcode", "G90\nM83\n");
+    config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.);
+    for (int i = 0; i < 2; ++i) {
+        ModelObject* obj = add_mixed_cube(model, height);
+        obj->config.set("extruder", 5 + i);
+        obj->instances.front()->set_offset(Vec3d(80. + i * 30., 80., 0.));
+        ModelVolume*     volume = obj->volumes.front();
+        TriangleSelector selector(volume->mesh());
+        // Facet 8 of make_cube() is the upper triangle on its negative-X face.
+        selector.set_facet(8, static_cast<EnforcerBlockerType>(8 - i));
+        REQUIRE(volume->mmu_segmentation_facets.set(selector));
+    }
+    return config;
+}
+
+auto tower_transitions(const Print& print)
+{
+    const auto&                                   tower = print.wipe_tower_data();
+    std::vector<std::vector<std::pair<int, int>>> transitions;
+    for (const auto* changes : {&tower.local_z_tool_changes, &tower.tool_changes})
+        for (const auto& layer : *changes) {
+            auto& row = transitions.emplace_back();
+            for (const auto& change : layer)
+                row.emplace_back(change.initial_tool, change.new_tool);
+        }
+    return transitions;
+}
+
+} // namespace
+
+TEST_CASE("Local-Z tower planning follows spacing and skirt edits", "[LocalZ][WipeTower][Invalidation]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    Print              print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    const auto before = tower_transitions(print);
+    REQUIRE_FALSE(before.empty());
+
+    SECTION("Moving a second cube to a two millimetre gap") { model.objects.back()->instances.front()->set_offset(Vec3d(92., 80., 0.)); }
+    SECTION("Adding a combined skirt to the first eight layers")
+    {
+        config.set("skirt_height", 8);
+        config.set("skirt_loops", 1);
+    }
+    print.apply(model, config);
+    CHECK_FALSE(print.is_step_done(psWipeTower));
+    print.process();
+    Print fresh;
+    fresh.is_BBL_printer() = false;
+    fresh.set_status_silent();
+    fresh.apply(model, config);
+    fresh.process();
+    const auto expected = tower_transitions(fresh);
+    REQUIRE(before != expected);
+    CHECK(tower_transitions(print) == expected);
+}
+
+TEST_CASE("Local-Z dedicated tower filament extrudes at each nominal height", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    Print print;
+    SECTION("WipeTower2") { print.is_BBL_printer() = false; }
+    SECTION("BBL wipe tower") { print.is_BBL_printer() = true; }
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+
+    GCodeReader reader;
+    reader.apply_config(config);
+    bool             in_tower  = false;
+    double            nominal_z = 0.;
+    std::set<double>  tower_planes;
+    double            max_height_error = 0.;
+    const std::string layer_tag        = print.is_BBL_printer() ? "; Z_HEIGHT: " : ";Z:";
+    const bool        parsed = reader.parse_file(output.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        if (line.raw().rfind(layer_tag, 0) == 0)
+            nominal_z = std::stod(line.raw().substr(layer_tag.size()));
+        else if (line.comment() == " WIPE_TOWER_START")
+            in_tower = true;
+        else if (line.comment() == " WIPE_TOWER_END")
+            in_tower = false;
+        else if (in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON) {
+            tower_planes.insert(nominal_z);
+            max_height_error = std::max(max_height_error, std::abs(double(line.new_Z(state)) - nominal_z));
+        }
+    });
+    REQUIRE(parsed);
+    REQUIRE(tower_planes.size() > 5);
+    CHECK(max_height_error <= 0.001);
+}
+
+namespace {
+
+size_t check_local_z_tower_clearance(Model& model, const DynamicPrintConfig& config)
+{
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+
+    GCodeReader reader;
+    reader.apply_config(config);
+    BoundingBoxf footprint;
+    size_t       crossings               = 0;
+    bool         in_local_z              = false;
+    bool         in_tower                = false;
+    double       tower_z                 = 0.;
+    size_t       lower_object_extrusions = 0;
+    double       max_penetration         = 0.;
+    const bool   parsed = reader.parse_file(output.path.string(), [&](GCodeReader& state, const GCodeReader::GCodeLine& line) {
+        if (line.raw().rfind(";Z:", 0) == 0)
+            footprint.reset();
+        else if (line.comment() == " local-z phase-b path passes begin")
+            in_local_z = true;
+        else if (line.comment() == " local-z phase-b path passes end")
+            in_local_z = false;
+        else if (line.comment() == " WIPE_TOWER_START")
+            in_tower = true;
+        else if (line.comment() == " WIPE_TOWER_END")
+            in_tower = false;
+        if (!(line.cmd_is("G0") || line.cmd_is("G1")) || !(line.has_x() || line.has_y() || line.has_z()))
+            return;
+
+        const Vec2d  start(state.x(), state.y());
+        const Vec2d  delta(line.dist_X(state), line.dist_Y(state));
+        const double dz    = line.dist_Z(state);
+        const double end_z = state.z() + dz;
+        if (footprint.defined) {
+            // Clip the whole move to the printed tower footprint so a sloping approach or departure is checked at its lowest point.
+            std::pair<double, double> interval;
+            if (Geometry::liang_barsky_line_clipping_interval(start, delta, footprint, interval)) {
+                if (in_local_z && !in_tower && std::min(start.x(), double(line.new_X(state))) < footprint.min.x() &&
+                    std::max(start.x(), double(line.new_X(state))) > footprint.max.x())
+                    ++crossings;
+                const double lowest = state.z() + std::min(interval.first * dz, interval.second * dz);
+                max_penetration     = std::max(max_penetration, tower_z - lowest);
+            }
+            if (!in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON && end_z < tower_z - 0.001)
+                ++lower_object_extrusions;
+        }
+        if (in_tower && line.extruding(state) && line.dist_XY(state) > EPSILON) {
+            footprint.merge(start);
+            footprint.merge(Vec2d(start + delta));
+            tower_z = end_z;
+        }
+    });
+    REQUIRE(parsed);
+    REQUIRE(lower_object_extrusions > 0);
+    CHECK(max_penetration <= 0.001);
+    return crossings;
+}
+
+} // namespace
+
+TEST_CASE("Local-Z tower travel clears previously deposited tower lines", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    SECTION("Zero Z-hop") {}
+    SECTION("Configured Z-hop") { config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 0.4); }
+    check_local_z_tower_clearance(model, config);
+}
+
+TEST_CASE("Local-Z travel between objects and copies clears the prime tower with Z-hop disabled", "[LocalZ][GCode][WipeTower]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    config.set("wipe_tower_filament", 1);
+    config.set_deserialize_strict("filament_adhesiveness_category", "100,100,100,100");
+    config.set_deserialize_strict("filament_z_hop", "0,0,0,0");
+    config.set_deserialize_strict("wipe_tower_x", "95");
+    config.set_deserialize_strict("wipe_tower_y", "97");
+    model.objects.front()->instances.front()->set_offset(Vec3d(35., 100., 0.));
+    SECTION("Separate objects") { model.objects.back()->instances.front()->set_offset(Vec3d(195., 100., 0.)); }
+    SECTION("Copies of the same object")
+    {
+        model.delete_object(size_t(1));
+        model.objects.front()->add_instance(*model.objects.front()->instances.front())->set_offset(Vec3d(195., 100., 0.));
+    }
+    const size_t crossings = check_local_z_tower_clearance(model, config);
+    REQUIRE(crossings > 0);
+}
+
+TEST_CASE("Local-Z nominal infill only loads tools with surviving paths", "[LocalZ][WipeTower][GCode]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model);
+    ModelObject*       plain  = add_mixed_cube(model, 3.05);
+    plain->instances.front()->set_offset(Vec3d(50., 80., 0.));
+    plain->config.set("extruder", 1);
+    plain->config.set("sparse_infill_filament", 1);
+    plain->config.set("solid_infill_filament", 4);
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    const ToolVisits visits = read_tool_visits(output, config);
+    REQUIRE(visits.layer_count > 5);
+    REQUIRE_FALSE(visits.visits.empty());
+    for (const ToolVisit& visit : visits.visits)
+        if (visit.layer > 1) {
+            CAPTURE(visit.layer, visit.tool);
+            CHECK(visit.prints_object);
+        }
+}
+
+TEST_CASE("Local-Z clearance travel stays within printable height", "[LocalZ][GCode][Schedule]")
+{
+    LocalZTestSettings settings;
+    Model              model;
+    auto               config = make_local_z_tool_pass_plate(model, 1.65);
+    config.set("enable_prime_tower", false);
+    double max_travel = 0.;
+    SECTION("The printer has too little headroom for an early pass near the top")
+    {
+        config.set("printable_height", 1.66);
+        max_travel = 1.66;
+    }
+    SECTION("A disabled five millimetre hop contributes no optional clearance")
+    {
+        config.set("printable_height", 20.);
+        config.option<ConfigOptionFloats>("z_hop")->values.assign(4, 5.);
+        config.option<ConfigOptionFloats>("retract_lift_below")->values.assign(4, 0.1);
+        max_travel = 1.65 + LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM;
+    }
+    Print print;
+    print.is_BBL_printer() = false;
+    print.set_status_silent();
+    print.apply(model, config);
+    print.process();
+    ExportFile           output;
+    GCodeProcessorResult result;
+    print.export_gcode(output.path.string(), &result, nullptr);
+    double highest_travel = 0.;
+    for (const auto& move : result.moves)
+        if (move.type == EMoveType::Travel)
+            highest_travel = std::max(highest_travel, double(move.position.z()));
+    CHECK(highest_travel >= 1.64);
+    CHECK(highest_travel <= max_travel + 0.001);
 }
 
 TEST_CASE("Local-Z whole-object masks follow compensated outer walls", "[LocalZ][LocalZPlan][GCode]")

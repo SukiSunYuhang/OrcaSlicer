@@ -239,6 +239,19 @@ struct MMU_Graph
         for (const Polygon &polygon : color_poly_tmp)
             for (const Point &pt : polygon.points) closest_contour_point.insert(CPoint(Vec2d(pt.x(), pt.y()), &polygon - &color_poly_tmp.front(), &pt - &polygon.points.front()));
 
+        auto may_snap_to_corner = [&color_poly_tmp](const CPoint& corner, const auto& vertex, double distance_squared) {
+            if (vertex_equal_to_point(vertex, corner.point_double()))
+                return true;
+            const Points& ring = color_poly_tmp[corner.m_contour_idx].points;
+            const size_t  i    = corner.m_point_idx;
+            const Point&  prev = ring[(i + ring.size() - 1) % ring.size()];
+            const Point&  next = ring[(i + 1) % ring.size()];
+            // Cap snapping at 1% of the shorter incident edge so a small paint divider keeps its own vertex.
+            const double short_edge_squared = std::min((ring[i] - prev).cast<double>().squaredNorm(),
+                                                       (ring[i] - next).cast<double>().squaredNorm());
+            return distance_squared < Slic3r::sqr(0.01) * short_edge_squared;
+        };
+
         for (const voronoi_diagram<double>::vertex_type &vertex : vd.vertices()) {
             vertex.color(-1);
             Vec2d vertex_point_double = Vec2d(vertex.x(), vertex.y());
@@ -256,9 +269,18 @@ struct MMU_Graph
                 assert(vertex.color() != vertex.incident_edge()->twin()->cell()->source_index());
                 vertex.color(this->get_border_arc(vertex.incident_edge()->twin()->cell()->source_index()).from_idx);
             } else if (bbox.contains(vertex_point)) {
-                if (auto [contour_pt, c_dist_sqr] = closest_contour_point.find(vertex_point); contour_pt != nullptr && c_dist_sqr < Slic3r::sqr(3 * SCALED_EPSILON)) {
+                // Never snap a color-divider vertex (an edge separating two differently
+                // painted cells) onto a contour corner: the merge would collapse the paint
+                // boundary and leave part of the slice without a region.
+                const bool is_color_divider =
+                    this->get_border_arc(vertex.incident_edge()->cell()->source_index()).color !=
+                    this->get_border_arc(vertex.incident_edge()->twin()->cell()->source_index()).color;
+                if (auto [contour_pt, c_dist_sqr] = closest_contour_point.find(vertex_point);
+                    !is_color_divider && contour_pt != nullptr && c_dist_sqr < Slic3r::sqr(3 * SCALED_EPSILON) &&
+                    may_snap_to_corner(*contour_pt, vertex, c_dist_sqr)) {
                     vertex.color(this->get_global_index(contour_pt->m_contour_idx, contour_pt->m_point_idx));
-                } else if (auto [voronoi_pt, v_dist_sqr] = closest_voronoi_point.find(vertex_point); voronoi_pt == nullptr || v_dist_sqr >= Slic3r::sqr(SCALED_EPSILON / 10.0)) {
+                } else if (auto [voronoi_pt, v_dist_sqr] = closest_voronoi_point.find(vertex_point);
+                           voronoi_pt == nullptr || v_dist_sqr >= Slic3r::sqr(SCALED_EPSILON / 10.0)) {
                     closest_voronoi_point.insert(CPoint(vertex_point_double, this->nodes_count()));
                     vertex.color(this->nodes_count());
                     this->nodes.push_back({vertex_point_double});
@@ -1636,7 +1658,7 @@ static inline Line clip_finite_voronoi_edge(const Voronoi::VD::edge_type &edge, 
 
 static inline bool has_same_color(const ColoredLine &cl1, const ColoredLine &cl2) { return cl1.color == cl2.color; }
 
-static MMU_Graph build_graph(size_t layer_idx, const std::vector<std::vector<ColoredLine>> &color_poly)
+static MMU_Graph build_graph(const std::vector<ColoredLines> &color_poly)
 {
     const Polygons color_poly_tmp = colored_points_to_polygon(color_poly);
     const Points   points         = to_points(color_poly_tmp);
@@ -1798,7 +1820,8 @@ static MMU_Graph build_graph(size_t layer_idx, const std::vector<std::vector<Col
                         }
                     }
                 }
-            } else if (Point intersection; line_intersection_with_epsilon(contour_line, edge_line, &intersection)) {
+            } else if (Point intersection; contour_line.intersection(edge_line, &intersection)) {
+                // Both vertices are off the outline. Split their divider only if it crosses the actual contour segment.
                 mark_processed(edge_it);
                 Vec2d real_v0_double = graph.nodes[edge_it->vertex0()->color()].point;
                 Vec2d real_v1_double = graph.nodes[edge_it->vertex1()->color()].point;
@@ -2049,6 +2072,14 @@ static void export_colorized_polygons_to_svg(const std::string &path, const std:
 }
 #endif // MM_SEGMENTATION_DEBUG_COLORIZED_POLYGONS
 
+std::vector<ExPolygons> segment_painted_contours(const std::vector<ColoredLines> &contours, size_t num_facets_states)
+{
+    MMU_Graph graph = build_graph(contours);
+    remove_multiple_edges_in_vertices(graph, contours);
+    graph.remove_nodes_with_one_arc();
+    return extract_colored_segments(graph, num_facets_states);
+}
+
 // Check if all ColoredLine representing a single layer uses the same color.
 static bool has_layer_only_one_color(const std::vector<ColoredLines> &colored_polygons)
 {
@@ -2273,11 +2304,7 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(
                     // If the whole layer is painted using the same color, it is not needed to construct a Voronoi diagram for the segmentation of this layer.
                     segmented_regions[layer_idx][size_t(color_poly.front().front().color)] = input_expolygons[layer_idx];
                 } else {
-                    MMU_Graph graph = build_graph(layer_idx, color_poly);
-                    remove_multiple_edges_in_vertices(graph, color_poly);
-                    graph.remove_nodes_with_one_arc();
-                    segmented_regions[layer_idx] = extract_colored_segments(graph, num_facets_states);
-                    //segmented_regions[layer_idx] = extract_colored_segments(color_poly, num_extruders, layer_idx);
+                    segmented_regions[layer_idx] = segment_painted_contours(color_poly, num_facets_states);
                 }
 
 #ifdef MM_SEGMENTATION_DEBUG_REGIONS

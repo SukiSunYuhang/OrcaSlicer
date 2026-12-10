@@ -19,6 +19,8 @@ class LayerTools;
 namespace CustomGCode { struct Item; }
 class PrintRegion;
 
+bool uses_solid_infill_filament(const PrintRegion& region, ExtrusionRole role);
+
 // Object of this class holds information about whether an extrusion is printed immediately
 // after a toolchange (as part of infill/perimeter wiping) or not. One extrusion can be a part
 // of several copies - this has to be taken into account.

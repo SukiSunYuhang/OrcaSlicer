@@ -621,10 +621,10 @@ GCodeString WipeTowerIntegration::append_tcr(GCode& gcodegen, const WipeTower::T
     // BBS: add partplate logic
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
-    // BBS: toolchange gcode will move to start_pos,
-    // so only perform movement when printing sparse partition to support upper layer.
-    // start_pos is the position in plate coordinate.
-    if (!tcr.priming && tcr.is_finish_first) {
+    // Toolchange G-code normally moves to start_pos. Travel there first if the tower starts with a sparse partition
+    // or the nozzle still needs to return to the nominal layer height.
+    const bool nominal_z_pending = z == -1. && (gcodegen.m_need_change_layer_lift_z || gcodegen.writer().get_zhop() > EPSILON);
+    if (!tcr.priming && (tcr.is_finish_first || nominal_z_pending)) {
         // Move over the wipe tower.
         gcode += gcodegen.retract();
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
@@ -899,14 +899,16 @@ GCodeString WipeTowerIntegration::append_tcr2(GCode& gcodegen, const WipeTower::
 
     Vec2f plate_origin_2d(m_plate_origin(0), m_plate_origin(1));
 
-    // Until the deferred layer-change travel is emitted, the writer holds the previous layer's Z. The tower
-    // belongs to the layer being printed, so a tool change that opens a layer uses that layer's height.
-    double current_z = gcodegen.m_need_change_layer_lift_z ? gcodegen.m_nominal_z : gcodegen.writer().get_position().z();
-    if (z == -1.) // in case no specific z was provided, print at current_z pos
+    // A deferred layer change or an active travel lift leaves the nozzle away from the nominal plane.
+    // Carry the lift to the tower, then lower there before emitting any part of the block.
+    const bool nominal_z_pending = z == -1. && !tcr.priming &&
+                                   (gcodegen.m_need_change_layer_lift_z || gcodegen.writer().get_zhop() > EPSILON);
+    const double current_z = nominal_z_pending ? gcodegen.m_nominal_z : gcodegen.writer().get_position().z();
+    if (z == -1.)
         z = current_z;
 
     const bool will_go_down = !is_approx(z, current_z);
-    if (!tcr.priming && (tcr.is_finish_first || will_go_down)) {
+    if (!tcr.priming && (tcr.is_finish_first || will_go_down || nominal_z_pending)) {
         // Move over the wipe tower.
         gcode += gcodegen.retract();
         gcodegen.m_avoid_crossing_perimeters.use_external_mp_once();
@@ -1458,6 +1460,18 @@ GCodeString WipeTowerIntegration::prime(GCode& gcodegen)
     return gcode;
 }
 
+static constexpr std::string_view LOCAL_Z_TOWER_TRAVEL_COMMENT = "Local-Z travel above the wipe tower";
+
+// Carry the lift above the obstacle until the nozzle reaches its destination and unretracts.
+static void lift_for_local_z_travel(GCodeString& gcode, GCode& generator, double obstacle_z, double destination_z, std::string_view comment)
+{
+    GCodeWriter& writer = generator.writer();
+    gcode += generator.retract();
+    const double clearance = std::max(LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM, writer.configured_z_hop(writer.get_position().z()));
+    const double travel_z  = std::min(obstacle_z + clearance, generator.config().printable_height.value);
+    writer.lift_for_travel(gcode, travel_z, destination_z, comment);
+}
+
 GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, bool finish_layer,
                                               bool local_z_unplanned, double local_z_nominal_layer_z)
 {
@@ -1470,13 +1484,8 @@ GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, 
             return false;
 
         const int current_tool = gcodegen.writer().extruder() != nullptr ? int(gcodegen.writer().extruder()->id()) : -1;
-        auto      matches_runtime_transition = [current_tool, requested_extruder_id](const WipeTower::ToolChangeResult& candidate) {
-            return candidate.new_tool == requested_extruder_id && (current_tool < 0 || candidate.initial_tool == current_tool);
-        };
-
-        const size_t start_idx = std::min(size_t(std::max(0, m_tool_change_idx)), toolchanges.size());
-        auto         it_match  = std::find_if(toolchanges.begin() + start_idx, toolchanges.end(), matches_runtime_transition);
-        if (it_match == toolchanges.end()) {
+        const int matched_idx  = this->find_nominal_tool_change(current_tool, requested_extruder_id, m_tool_change_idx);
+        if (matched_idx < 0) {
             BOOST_LOG_TRIVIAL(error) << "Wipe tower nominal sequence has no forward runtime transition"
                                      << " layer_idx=" << m_layer_idx << " tool_change_idx=" << m_tool_change_idx
                                      << " current_tool=" << current_tool << " requested=" << requested_extruder_id
@@ -1484,13 +1493,12 @@ GCodeString WipeTowerIntegration::tool_change(GCode& gcodegen, int extruder_id, 
             return false;
         }
 
-        const int matched_idx = int(std::distance(toolchanges.begin(), it_match));
         if (matched_idx != m_tool_change_idx) {
             BOOST_LOG_TRIVIAL(warning) << "Wipe tower nominal toolchange state mismatch, advancing"
                                        << " layer_idx=" << m_layer_idx << " tool_change_idx=" << m_tool_change_idx
                                        << " current_tool=" << current_tool << " requested=" << requested_extruder_id
-                                       << " matched_idx=" << matched_idx << " matched_initial_tool=" << it_match->initial_tool
-                                       << " matched_new_tool=" << it_match->new_tool;
+                                       << " matched_idx=" << matched_idx << " matched_initial_tool=" << toolchanges[matched_idx].initial_tool
+                                       << " matched_new_tool=" << toolchanges[matched_idx].new_tool;
         }
         m_tool_change_idx = matched_idx;
         return true;
@@ -1836,10 +1844,23 @@ GCodeString WipeTowerIntegration::finish_local_z_toolchanges(GCode& gcodegen, do
         BOOST_LOG_TRIVIAL(debug) << "Emitting trailing preplanned Local-Z wipe tower transition"
                                  << " layer_idx=" << m_layer_idx << " local_z_tool_change_idx=" << (local_z_tool_change_idx - 1)
                                  << " initial_tool=" << local_z_tcr.initial_tool << " new_tool=" << local_z_tcr.new_tool;
+        lift_for_local_z_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
         gcode += gcodegen.is_BBL_Printer() ? append_tcr(gcodegen, local_z_tcr, int(local_z_tcr.new_tool), local_z_nominal_layer_z) :
                                              append_tcr2(gcodegen, local_z_tcr, int(local_z_tcr.new_tool), local_z_nominal_layer_z);
+        lift_for_local_z_travel(gcode, gcodegen, local_z_nominal_layer_z, local_z_nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
     }
     return gcode;
+}
+
+int WipeTowerIntegration::find_nominal_tool_change(int from_tool, int to_tool, int start_idx) const
+{
+    if (m_layer_idx < 0 || m_layer_idx >= int(m_tool_changes.size()))
+        return -1;
+    const std::vector<WipeTower::ToolChangeResult>& tool_changes = m_tool_changes[m_layer_idx];
+    for (size_t idx = size_t(std::max(0, start_idx)); idx < tool_changes.size(); ++idx)
+        if (tool_changes[idx].new_tool == to_tool && (from_tool < 0 || tool_changes[idx].initial_tool == from_tool))
+            return int(idx);
+    return -1;
 }
 
 bool WipeTowerIntegration::is_empty_wipe_tower_gcode(GCode& gcodegen, int extruder_id, bool finish_layer)
@@ -2121,6 +2142,32 @@ std::vector<GCode::LayerToPrint> GCode::collect_layers_to_print(const PrintObjec
     }
 
     return layers_to_print;
+}
+
+LocalZObjectSpacing GCode::local_z_object_spacing(const std::vector<LayerToPrint>& layers, const PrintConfig& config)
+{
+    LocalZObjectSpacing spacing;
+    spacing.clearance = scale_(LOCAL_Z_EARLY_PASS_CLEARANCE_MM);
+    spacing.max_step  = LOCAL_Z_EARLY_PASS_MAX_STEP_MM;
+    spacing.max_early_print_z = config.printable_height.value - config.z_offset.value - LOCAL_Z_EARLY_PASS_TRAVEL_CLEARANCE_MM;
+    spacing.footprints.resize(layers.size());
+    for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx) {
+        const LayerToPrint& layer = layers[layer_idx];
+        if (layer.object_layer == nullptr)
+            continue;
+        // The instances printed for this layer, see sort_print_object_instances(). The box covers the whole object,
+        // so it holds every extrusion of the object at any height.
+        const PrintObject* object = layer.original_object != nullptr ? layer.original_object : layer.object();
+        if (object == nullptr)
+            continue;
+        const BoundingBox object_box = object->bounding_box();
+        for (const PrintInstance& instance : object->instances()) {
+            BoundingBox box = object_box;
+            box.translate(instance.shift);
+            spacing.footprints[layer_idx].emplace_back(box);
+        }
+    }
+    return spacing;
 }
 
 // Prepare for non-sequential printing of multiple objects: Support resp. object layers with nearly identical print_z
@@ -2932,9 +2979,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream& file, ThumbnailsGenerato
 
     file.write_format("; EXECUTABLE_BLOCK_START\n");
 
-    // SoftFever
-    if (m_enable_exclude_object)
-        file.write(set_object_info(&print));
+    if (m_enable_exclude_object || m_config.gcode_label_objects)
+        file.write(set_object_info(&print, m_enable_exclude_object));
 
     // adds tags for time estimators
     file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::First_Line_M73_Placeholder).c_str());
@@ -5326,6 +5372,55 @@ const std::string& GCode::cached_instance_name(const PrintObject* object, size_t
     return found->second;
 }
 
+bool GCode::set_instance_origin(const InstanceToPrint& instance)
+{
+    const Point&                               offset = instance.print_object.instances()[instance.instance_id].shift;
+    const std::pair<const PrintObject*, Point> copy{&instance.print_object, offset};
+    const bool                                 changed_instance = m_last_obj_copy != copy;
+    if (changed_instance) {
+        m_avoid_crossing_perimeters.use_external_mp_once();
+        m_last_obj_copy = copy;
+    }
+    // Brim extrusion can reset the origin even when the object copy stays the same.
+    set_origin(unscale(offset));
+    return changed_instance;
+}
+
+void GCode::queue_object_start_label(const InstanceToPrint& instance, GCodeFlavor flavor)
+{
+    if (!m_enable_exclude_object)
+        return;
+
+    const auto& copy = instance.print_object.instances()[instance.instance_id];
+    if (is_BBL_Printer()) {
+        m_writer.set_object_start_str("; start printing object, unique label id: " + std::to_string(instance.label_object_id) + "\nM624 " +
+                                      _encode_label_ids_to_base64({instance.label_object_id}) + "\n");
+    } else if (flavor == gcfKlipper) {
+        m_writer.set_object_start_str("EXCLUDE_OBJECT_START NAME=" + cached_instance_name(&instance.print_object, copy.id) + "\n");
+    } else if (flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware || flavor == gcfRepRapFirmware) {
+        m_writer.set_object_start_str("M486 S" + std::to_string(copy.unique_id) + "\n");
+    }
+}
+
+void GCode::queue_object_end_label(const InstanceToPrint& instance, GCodeFlavor flavor)
+{
+    // A pending start means the writer emitted no labeled extrusion for this object.
+    if (!m_writer.is_object_start_str_empty()) {
+        m_writer.set_object_start_str("");
+        return;
+    }
+    if (!m_enable_exclude_object)
+        return;
+
+    if (is_BBL_Printer()) {
+        m_writer.set_object_end_str("; stop printing object, unique label id: " + std::to_string(instance.label_object_id) + "\nM625\n");
+    } else if (flavor == gcfKlipper) {
+        const auto& copy = instance.print_object.instances()[instance.instance_id];
+        m_writer.set_object_end_str("EXCLUDE_OBJECT_END NAME=" + cached_instance_name(&instance.print_object, copy.id) + "\n");
+    } else if (flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware || flavor == gcfRepRapFirmware) {
+        m_writer.set_object_end_str("M486 S-1\n");
+    }
+}
 void GCode::generate_skirt(GCodeString&                     gcode,
                            const Print&                     print,
                            const ExtrusionEntityCollection& skirt,
@@ -5778,11 +5873,8 @@ LayerResult GCode::process_layer(const Print& print,
             if (layer_tools.extruder_override != 0)
                 return layer_tools.extruder_override;
             const ExtrusionRole role = entities.entities.empty() ? erNone : entities.entities.front()->role();
-            if (role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON)
-                return unsigned(region.config().sparse_infill_filament.value);
-            if (is_solid_infill(role))
-                return unsigned(region.config().solid_infill_filament.value);
-            return unsigned(region.config().sparse_infill_filament.value);
+            return uses_solid_infill_filament(region, role) ? unsigned(region.config().solid_infill_filament.value) :
+                                                              unsigned(region.config().sparse_infill_filament.value);
         }
         return layer_tools.extruder_override == 0 ? unsigned(region.config().wall_filament.value) : layer_tools.extruder_override;
     };
@@ -5792,11 +5884,8 @@ LayerResult GCode::process_layer(const Print& print,
                                                  const PrintRegion&                                  region) -> int {
         if (entity_type == GCode::ObjectByExtruder::Island::Region::INFILL) {
             const ExtrusionRole role = entities.entities.empty() ? erNone : entities.entities.front()->role();
-            if (role == erSolidInfill && std::abs(region.config().sparse_infill_density.value - 100.) < EPSILON)
-                return int(layer_tools.sparse_infill_filament(region));
-            if (is_solid_infill(role))
-                return int(layer_tools.solid_infill_filament(region));
-            return int(layer_tools.sparse_infill_filament(region));
+            return uses_solid_infill_filament(region, role) ? int(layer_tools.solid_infill_filament(region)) :
+                                                              int(layer_tools.sparse_infill_filament(region));
         }
         return int(layer_tools.wall_filament(region));
     };
@@ -5842,7 +5931,6 @@ LayerResult GCode::process_layer(const Print& print,
             return configured_filament_id;
         return 0;
     };
-    const float      local_z_base_mask_expand         = float(scale_(LOCAL_Z_BASE_MASK_EXPAND_MM));
     const bool       local_z_infill_enabled           = print.full_print_config().opt_bool("dithering_local_z_infill");
 
     struct LocalZPassBucket {
@@ -5886,79 +5974,38 @@ LayerResult GCode::process_layer(const Print& print,
             const LocalZInterval* it_interval = print_object->local_z_interval_for_layer(layer_id);
             if (it_interval == nullptr || !it_interval->is_managed(plans))
                 continue;
-            const bool independent_layer_height = it_interval->independent_layer_height && !it_interval->managed_masks.empty();
 
             LocalZLayerContext& ctx = local_z_layer_contexts[layer_to_print_idx];
-            ctx.enabled = true;
             const size_t first_idx = it_interval->first_sublayer_idx;
             const size_t end_idx   = std::min(plans.size(), first_idx + it_interval->sublayer_count);
-            size_t       split_plan_count                    = 0;
-            size_t       split_plan_with_raw_masks           = 0;
-            size_t       split_plan_with_compensated_masks   = 0;
-            size_t       raw_mask_polygon_count              = 0;
-            size_t       compensated_mask_polygon_count      = 0;
-            ExPolygons   raw_mixed_masks_union               = independent_layer_height ? it_interval->managed_masks : ExPolygons();
-            for (size_t plan_idx = first_idx; plan_idx < end_idx; ++plan_idx) {
-                const SubLayerPlan& plan = plans[plan_idx];
-                if (!plan.split_interval)
-                    continue;
-                ++split_plan_count;
-
+            // The prime tower planner works from the same masks; see collect_nominal_layer_tools() in Print.cpp.
+            PreparedLocalZLayerMasks layer_masks = prepare_local_z_layer_masks(*it_interval, plans);
+            ctx.enabled                            = layer_masks.enabled;
+            ctx.raw_mixed_masks_union              = std::move(layer_masks.raw_union);
+            ctx.mixed_masks_union                  = std::move(layer_masks.pass_union);
+            ctx.mixed_masks_union_for_base_exclude = std::move(layer_masks.compensated_base_exclude);
+            ctx.pass_buckets.reserve(layer_masks.passes.size());
+            for (PreparedLocalZLayerMasks::Pass& pass : layer_masks.passes) {
                 LocalZPassBucket bucket;
-                bucket.plan = &plan;
-                auto       prepared_masks             = prepare_local_z_pass_masks(plan);
-                const bool pass_has_raw_masks         = prepared_masks.raw_polygon_count != 0;
-                const bool pass_has_compensated_masks = prepared_masks.compensated_polygon_count != 0;
-                raw_mask_polygon_count += prepared_masks.raw_polygon_count;
-                compensated_mask_polygon_count += prepared_masks.compensated_polygon_count;
-                append(raw_mixed_masks_union, prepared_masks.raw_union);
-                bucket.compensated_masks_by_extruder = std::move(prepared_masks.by_extruder);
-                if (pass_has_raw_masks)
-                    ++split_plan_with_raw_masks;
-                if (pass_has_compensated_masks) {
-                    ++split_plan_with_compensated_masks;
-                    ctx.pass_buckets.emplace_back(std::move(bucket));
-
-                    const LocalZPassBucket& appended_bucket = ctx.pass_buckets.back();
-                    for (const ExPolygons& masks : appended_bucket.compensated_masks_by_extruder)
-                        append(ctx.mixed_masks_union, masks);
-                }
+                bucket.plan                          = pass.plan;
+                bucket.compensated_masks_by_extruder = std::move(pass.by_extruder);
+                ctx.pass_buckets.emplace_back(std::move(bucket));
             }
-            if (!raw_mixed_masks_union.empty() && raw_mixed_masks_union.size() > 1)
-                raw_mixed_masks_union = union_ex(raw_mixed_masks_union);
-            ctx.raw_mixed_masks_union = raw_mixed_masks_union;
-            if (!ctx.mixed_masks_union.empty() && ctx.mixed_masks_union.size() > 1) {
-                ExPolygons merged_masks = union_ex(ctx.mixed_masks_union);
-                if (!merged_masks.empty())
-                    ctx.mixed_masks_union = std::move(merged_masks);
-                else if (!raw_mixed_masks_union.empty())
-                    ctx.mixed_masks_union = raw_mixed_masks_union;
-            }
-            if (ctx.mixed_masks_union.empty() && !raw_mixed_masks_union.empty())
-                ctx.mixed_masks_union = raw_mixed_masks_union;
-            const ExPolygons &base_exclude_source = !ctx.raw_mixed_masks_union.empty() ? ctx.raw_mixed_masks_union : ctx.mixed_masks_union;
-            if (!base_exclude_source.empty()) {
-                ctx.mixed_masks_union_for_base_exclude =
-                    local_z_compensate_masks(base_exclude_source, local_z_base_mask_expand, true);
-            }
-            if ((!independent_layer_height && ctx.pass_buckets.empty()) || ctx.mixed_masks_union.empty()) {
-                ctx.enabled = false;
-                if (local_z_rejected_context_logs < 50) {
-                    ++local_z_rejected_context_logs;
-                    BOOST_LOG_TRIVIAL(warning) << "Local-Z context rejected"
-                                               << " print_z=" << print_z
-                                               << " layer_id=" << layer_id
-                                               << " first_idx=" << first_idx
-                                               << " end_idx=" << end_idx
-                                               << " interval_sublayer_count=" << it_interval->sublayer_count
-                                               << " split_plan_count=" << split_plan_count
-                                               << " split_plan_with_raw_masks=" << split_plan_with_raw_masks
-                                               << " split_plan_with_compensated_masks=" << split_plan_with_compensated_masks
-                                               << " raw_mask_polygon_count=" << raw_mask_polygon_count
-                                               << " compensated_mask_polygon_count=" << compensated_mask_polygon_count
-                                               << " pass_buckets=" << ctx.pass_buckets.size()
-                                               << " mixed_mask_count=" << ctx.mixed_masks_union.size();
-                }
+            if (!ctx.enabled && local_z_rejected_context_logs < 50) {
+                ++local_z_rejected_context_logs;
+                BOOST_LOG_TRIVIAL(warning) << "Local-Z context rejected"
+                                           << " print_z=" << print_z
+                                           << " layer_id=" << layer_id
+                                           << " first_idx=" << first_idx
+                                           << " end_idx=" << end_idx
+                                           << " interval_sublayer_count=" << it_interval->sublayer_count
+                                           << " split_plan_count=" << layer_masks.split_plan_count
+                                           << " split_plan_with_raw_masks=" << layer_masks.split_plan_with_raw_masks
+                                           << " split_plan_with_compensated_masks=" << layer_masks.split_plan_with_compensated_masks
+                                           << " raw_mask_polygon_count=" << layer_masks.raw_polygon_count
+                                           << " compensated_mask_polygon_count=" << layer_masks.compensated_polygon_count
+                                           << " pass_buckets=" << ctx.pass_buckets.size()
+                                           << " mixed_mask_count=" << ctx.mixed_masks_union.size();
             }
             // Bind borrowed geometry after all mask vectors have reached their final
             // positions. These masks remain immutable during this process_layer call.
@@ -6473,18 +6520,6 @@ LayerResult GCode::process_layer(const Print& print,
                     local_z_pass_refs.push_back(LocalZPassRef{layer_to_print_idx, &bucket});
             }
         }
-        std::sort(local_z_pass_refs.begin(), local_z_pass_refs.end(), [](const LocalZPassRef& lhs, const LocalZPassRef& rhs) {
-            assert(lhs.bucket != nullptr && rhs.bucket != nullptr);
-            assert(lhs.bucket->plan != nullptr && rhs.bucket->plan != nullptr);
-            if (lhs.bucket->plan->print_z != rhs.bucket->plan->print_z)
-                return lhs.bucket->plan->print_z < rhs.bucket->plan->print_z;
-            if (lhs.layer_to_print_idx != rhs.layer_to_print_idx)
-                return lhs.layer_to_print_idx < rhs.layer_to_print_idx;
-            return lhs.bucket->plan->pass_index < rhs.bucket->plan->pass_index;
-        });
-    }
-
-    if (local_z_perimeter_phase_b_enabled) {
         BOOST_LOG_TRIVIAL(info) << "Local-Z phase-b prepared"
                                 << " print_z=" << print_z
                                 << " path_passes=" << local_z_pass_refs.size();
@@ -6505,61 +6540,24 @@ LayerResult GCode::process_layer(const Print& print,
             layer_extruders.emplace_back(by_extruder_entry.first);
     }
 
-    const double nominal_layer_z          = print_z + m_config.z_offset.value;
-    int          nominal_layer_start_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
+    const GCodeFlavor gcode_flavor                 = print.config().gcode_flavor.value;
+    const double      nominal_layer_z              = print_z + m_config.z_offset.value;
+    int               nominal_layer_start_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
 
     if (!local_z_pass_refs.empty()) {
-        int  local_z_phase_b_active_extruder = (m_writer.extruder() != nullptr) ? int(m_writer.extruder()->id()) : -1;
         BOOST_LOG_TRIVIAL(info) << "Local-Z phase-b emitting"
                                 << " print_z=" << print_z
                                 << " path_passes=" << local_z_pass_refs.size();
         gcode += "; local-z phase-b path passes begin\n";
-        auto local_z_object_start = [&](const InstanceToPrint& instance_to_print) {
-            const auto& inst = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-            if (!m_enable_exclude_object)
-                return;
-            if (is_BBL_Printer()) {
-                m_writer.set_object_start_str(std::string("; start printing object, unique label id: ") +
-                                              std::to_string(instance_to_print.label_object_id) + "\n" + "M624 " +
-                                              _encode_label_ids_to_base64({instance_to_print.label_object_id}) + "\n");
-            }
-            else {
-                const auto gflavor = print.config().gcode_flavor.value;
-                if (gflavor == gcfKlipper) {
-                    m_writer.set_object_start_str(std::string("EXCLUDE_OBJECT_START NAME=") +
-                                                  cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                }
-                else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                    m_writer.set_object_start_str(std::string("M486 S") + std::to_string(inst.unique_id) + "\n");
-                }
-            }
-        };
-        auto local_z_object_end = [&](const InstanceToPrint& instance_to_print) {
-            const auto& inst = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-            if (!m_writer.is_object_start_str_empty()) {
-                m_writer.set_object_start_str("");
-            }
-            else if (m_enable_exclude_object) {
-                if (is_BBL_Printer()) {
-                    m_writer.set_object_end_str(std::string("; stop printing object, unique label id: ") +
-                                                std::to_string(instance_to_print.label_object_id) + "\n" + "M625\n");
-                }
-                else {
-                    const auto gflavor = print.config().gcode_flavor.value;
-                    if (gflavor == gcfKlipper) {
-                        m_writer.set_object_end_str(std::string("EXCLUDE_OBJECT_END NAME=") +
-                                                    cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                    }
-                    else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                        m_writer.set_object_end_str(std::string("M486 S-1\n"));
-                    }
-                }
-            }
-        };
         auto emit_local_z_toolchange = [&](unsigned int extruder_id, double toolchange_print_z) {
             m_writer.add_object_end_labels(gcode);
             if (has_wipe_tower && m_wipe_tower) {
-                gcode += m_wipe_tower->tool_change(*this, int(extruder_id), false, true, print_z + m_config.z_offset.value);
+                if (m_writer.need_toolchange(extruder_id)) {
+                    lift_for_local_z_travel(gcode, *this, nominal_layer_z, nominal_layer_z, LOCAL_Z_TOWER_TRAVEL_COMMENT);
+                    gcode += m_wipe_tower->tool_change(*this, int(extruder_id), false, true, nominal_layer_z);
+                    lift_for_local_z_travel(gcode, *this, nominal_layer_z, toolchange_print_z + m_config.z_offset.value,
+                                            LOCAL_Z_TOWER_TRAVEL_COMMENT);
+                }
                 // Local-Z phase-b uses the wipe tower outside the normal per-layer
                 // extruder loop, so mirror the usual toolchange bookkeeping here.
                 // This forces the next object path to refresh WIDTH/HEIGHT tags
@@ -6571,6 +6569,9 @@ LayerResult GCode::process_layer(const Print& print,
             }
         };
 
+        // The tallest pass printed so far at this print height. The schedule may print a pass of one object ahead of
+        // lower passes of other objects (see build_local_z_schedule()), and the nozzle must not come down near it.
+        double local_z_highest_pass_z = -std::numeric_limits<double>::infinity();
         auto emit_local_z_pass_for_extruder = [&](const LocalZPassRef& pass_ref, unsigned int local_extruder_id) {
             assert(pass_ref.bucket != nullptr && pass_ref.bucket->plan != nullptr);
             auto by_extruder_it = pass_ref.bucket->by_extruder.find(local_extruder_id);
@@ -6600,11 +6601,21 @@ LayerResult GCode::process_layer(const Print& print,
                                      << " pass_flow_height=" << pass_plan.flow_height
                                      << " extruder=" << local_extruder_id;
             m_writer.add_object_end_labels(gcode);
-            if (std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
+            // A pass printed ahead stands above this one. The nozzle then travels to and from each instance above the
+            // passes printed ahead: it rises where it is, inside an instance or far from those passes, and comes down
+            // only at the start of the next extrusion, where unretract() undoes the lift. The schedule printed those
+            // passes only on objects well away from this one, and the travels within an instance stay inside its
+            // bounding box, but a travel to or from it may cross them.
+            const bool below_printed_pass = pass_z + EPSILON < local_z_highest_pass_z;
+            const auto lift_above_passes_printed_ahead = [&]() {
+                lift_for_local_z_travel(gcode, *this, local_z_highest_pass_z, pass_z, "Local-Z travel above the passes printed ahead");
+            };
+            if (!below_printed_pass && std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
                 gcode += this->retract(false, false, LiftType::NormalLift);
                 m_writer.travel_to_z(gcode, pass_z, "Local-Z path pass");
             }
-            if (std::abs(m_writer.get_position().z() - pass_z) > EPSILON) {
+            // A lift still pending from the pass before is undone at the start of this one.
+            if (!below_printed_pass && std::abs(m_writer.get_position().z() - m_writer.get_zhop() - pass_z) > EPSILON) {
                 BOOST_LOG_TRIVIAL(warning) << "Local-Z pass z restore"
                                            << " print_z=" << print_z
                                            << " layer_id=" << pass_plan.layer_id
@@ -6636,25 +6647,28 @@ LayerResult GCode::process_layer(const Print& print,
                 m_config.reduce_crossing_wall.value = false;
                 m_avoid_crossing_perimeters.disable_once();
 
-                const auto& inst  = instance_to_print.print_object.instances()[instance_to_print.instance_id];
-                const Point& offset = inst.shift;
-                std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                if (m_last_obj_copy != this_object_copy)
-                    m_avoid_crossing_perimeters.use_external_mp_once();
-                m_last_obj_copy = this_object_copy;
-                this->set_origin(unscale(offset));
-
-                local_z_object_start(instance_to_print);
+                const bool changed_instance = set_instance_origin(instance_to_print);
+                // The tower can already reach nominal Z even when both instances are on the same lower pass.
+                if (changed_instance && m_wipe_tower && pass_z + EPSILON < nominal_layer_z)
+                    lift_for_local_z_travel(gcode, *this, std::max(nominal_layer_z, local_z_highest_pass_z), pass_z,
+                                              LOCAL_Z_TOWER_TRAVEL_COMMENT);
+                else if (below_printed_pass)
+                    lift_above_passes_printed_ahead();
+                queue_object_start_label(instance_to_print, gcode_flavor);
                 for (ObjectByExtruder::Island& island : instance_to_print.object_by_extruder.islands) {
                     this->extrude_perimeters(gcode, print, island.by_region, first_layer, false);
                     this->extrude_infill(gcode, print, island.by_region, false);
                     this->extrude_perimeters(gcode, print, island.by_region, first_layer, true);
                     this->extrude_infill(gcode, print, island.by_region, true);
                 }
-                local_z_object_end(instance_to_print);
+                queue_object_end_label(instance_to_print, gcode_flavor);
                 m_config.reduce_crossing_wall.value = saved_reduce_crossing_wall;
             }
+            // Whatever comes next, another pass, the prime tower or the next layer, starts its travel up there too.
+            if (below_printed_pass && !instances_to_print.empty())
+                lift_above_passes_printed_ahead();
 
+            local_z_highest_pass_z = std::max(local_z_highest_pass_z, pass_z);
             m_nominal_z   = saved_nominal_z;
             m_last_layer_z = saved_last_layer_z;
         };
@@ -6666,7 +6680,8 @@ LayerResult GCode::process_layer(const Print& print,
             schedule_inputs.push_back({ref.layer_to_print_idx, plan.pass_index, plan.print_z, plan.dependency_group, plan.dependency_order,
                                        local_z_bucket_extruders(*ref.bucket)});
         }
-        const auto schedule = build_local_z_schedule(schedule_inputs, local_z_phase_b_active_extruder);
+        const LocalZObjectSpacing local_z_spacing = local_z_object_spacing(layers, print.config());
+        const auto schedule = build_local_z_schedule(schedule_inputs, nominal_layer_start_extruder, &local_z_spacing);
         if (schedule.used_dependency_fallback)
             BOOST_LOG_TRIVIAL(warning) << "Local-Z emission scheduler used height-order fallback";
         for (const auto& phase : schedule.phases) {
@@ -6674,13 +6689,12 @@ LayerResult GCode::process_layer(const Print& print,
             for (size_t pass_index : phase.passes)
                 emit_local_z_pass_for_extruder(local_z_pass_refs[pass_index], phase.extruder_id);
         }
-        local_z_phase_b_active_extruder = schedule.final_extruder;
+        nominal_layer_start_extruder = schedule.final_extruder;
 
         if (has_wipe_tower && m_wipe_tower) {
             gcode += m_wipe_tower->finish_local_z_toolchanges(*this, print_z + m_config.z_offset.value);
-            local_z_phase_b_active_extruder = m_writer.extruder() != nullptr ? int(m_writer.extruder()->id()) : -1;
+            nominal_layer_start_extruder = m_writer.extruder() != nullptr ? int(m_writer.extruder()->id()) : -1;
         }
-        nominal_layer_start_extruder = local_z_phase_b_active_extruder;
 
         m_writer.add_object_end_labels(gcode);
         if (std::abs(m_writer.get_position().z() - nominal_layer_z) > EPSILON) {
@@ -6694,6 +6708,43 @@ LayerResult GCode::process_layer(const Print& print,
         auto it = std::find(layer_extruders.begin(), layer_extruders.end(), unsigned(nominal_layer_start_extruder));
         if (it != layer_extruders.end())
             std::rotate(layer_extruders.begin(), it, layer_extruders.end());
+    }
+    // The tool list of a Local-Z layer holds the tool each mixed filament resolves to without
+    // Local-Z, but the Local-Z passes above may have printed everything such a tool had. Leave out
+    // a tool with nothing to print, unless the prime tower has a block planned for the change to
+    // it: Print::_make_wipe_tower() leaves out the same tools when it plans the tower. Without
+    // this, the tool is loaded and purged on the tower only to be swapped out at the next layer.
+    // generate_skirt() prints the combined skirt with the tools of the layer, so keep them all
+    // where it may print.
+    const bool skirt_on_layer = print.config().skirt_type == stCombined && !print.skirt().empty() && print.has_skirt() &&
+                                layer_tools.has_skirt &&
+                                (print.has_infinite_skirt() || m_skirt_done.size() < size_t(print.config().skirt_height.value));
+    if (!local_z_pass_refs.empty() && !first_layer && !skirt_on_layer && !m_config.wipe_tower_no_sparse_layers.value) {
+        std::vector<unsigned int> nominal_extruders;
+        int                       loaded_tool    = nominal_layer_start_extruder;
+        int                       tower_plan_idx = has_wipe_tower ? m_wipe_tower->nominal_tool_change_idx() : 0;
+        for (unsigned int extruder_id : layer_extruders) {
+            bool keep = by_extruder.find(extruder_id) != by_extruder.end();
+            if (has_wipe_tower && int(extruder_id) != loaded_tool) {
+                const int planned_idx = m_wipe_tower->find_nominal_tool_change(loaded_tool, int(extruder_id), tower_plan_idx);
+                if (planned_idx >= 0) {
+                    keep           = true;
+                    tower_plan_idx = planned_idx + 1;
+                }
+            }
+            if (!keep)
+                continue;
+            nominal_extruders.push_back(extruder_id);
+            loaded_tool = int(extruder_id);
+        }
+        // The loaded tool still finishes the tower layer.
+        if (nominal_extruders.empty() && has_wipe_tower && nominal_layer_start_extruder >= 0)
+            nominal_extruders.push_back(unsigned(nominal_layer_start_extruder));
+        if (nominal_extruders.size() != layer_extruders.size())
+            BOOST_LOG_TRIVIAL(debug) << "Local-Z layer leaves out tools without nominal work"
+                                     << " print_z=" << print_z << " listed=" << layer_extruders.size()
+                                     << " kept=" << nominal_extruders.size();
+        layer_extruders = std::move(nominal_extruders);
     }
     // Extrude the skirt, brim, support, perimeters, infill ordered by the extruders.
     for (unsigned int extruder_id : layer_extruders) {
@@ -6892,23 +6943,7 @@ LayerResult GCode::process_layer(const Print& print,
                     gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " + std::to_string(inst.id) + "\n";
                 }
-                // exclude objects
-                if (m_enable_exclude_object) {
-                    if (is_BBL_Printer()) {
-                        m_writer.set_object_start_str(std::string("; start printing object, unique label id: ") +
-                                                      std::to_string(instance_to_print.label_object_id) + "\n" + "M624 " +
-                                                      _encode_label_ids_to_base64({instance_to_print.label_object_id}) + "\n");
-                    } else {
-                        const auto gflavor = print.config().gcode_flavor.value;
-                        if (gflavor == gcfKlipper) {
-                            m_writer.set_object_start_str(std::string("EXCLUDE_OBJECT_START NAME=") +
-                                                          cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                        } else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                            std::string str = std::string("M486 S") + std::to_string(inst.unique_id) + "\n";
-                            m_writer.set_object_start_str(str);
-                        }
-                    }
-                }
+                queue_object_start_label(instance_to_print, gcode_flavor);
 
                 // Orca(#7946): set current obj regardless of the `enable_overhang_speed` value, because
                 // `enable_overhang_speed` is a PrintRegionConfig and here we don't have a region yet.
@@ -6916,13 +6951,7 @@ LayerResult GCode::process_layer(const Print& print,
                 // checking anything here.
                 m_extrusion_quality_estimator.set_current_object(&instance_to_print.print_object);
 
-                // When starting a new object, use the external motion planner for the first travel move.
-                const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                if (m_last_obj_copy != this_object_copy)
-                    m_avoid_crossing_perimeters.use_external_mp_once();
-                m_last_obj_copy = this_object_copy;
-                this->set_origin(unscale(offset));
+                set_instance_origin(instance_to_print);
                 if (instance_to_print.object_by_extruder.support != nullptr) {
                     m_layer                  = layers[instance_to_print.layer_id].support_layer;
                     m_object_layer_over_raft = false;
@@ -6940,13 +6969,7 @@ LayerResult GCode::process_layer(const Print& print,
                         m_avoid_crossing_perimeters.disable_once();
                         this->m_objSupportsWithBrim.erase(instance_to_print.print_object.id());
                     }
-                    // When starting a new object, use the external motion planner for the first travel move.
-                    const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                    std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                    if (m_last_obj_copy != this_object_copy)
-                        m_avoid_crossing_perimeters.use_external_mp_once();
-                    m_last_obj_copy = this_object_copy;
-                    this->set_origin(unscale(offset));
+                    set_instance_origin(instance_to_print);
                     ExtrusionEntityCollection support_eec;
 
                     // BBS
@@ -7004,13 +7027,7 @@ LayerResult GCode::process_layer(const Print& print,
                                                                                    static_cast<unsigned int>(instance_to_print.instance_id),
                                                                                    extruder_id, print_wipe_extrusions != 0) :
                                                          island.by_region;
-                    // When starting a new object, use the external motion planner for the first travel move.
-                    const Point& offset = instance_to_print.print_object.instances()[instance_to_print.instance_id].shift;
-                    std::pair<const PrintObject*, Point> this_object_copy(&instance_to_print.print_object, offset);
-                    if (m_last_obj_copy != this_object_copy)
-                        m_avoid_crossing_perimeters.use_external_mp_once();
-                    m_last_obj_copy = this_object_copy;
-                    this->set_origin(unscale(offset));
+                    set_instance_origin(instance_to_print);
                     // FIXME the following code prints regions in the order they are defined, the path is not optimized in any way.
 
                     auto has_infill = [](const std::vector<ObjectByExtruder::Island::Region>& by_region) {
@@ -7054,24 +7071,7 @@ LayerResult GCode::process_layer(const Print& print,
                     gcode += std::string("; stop printing object ") + instance_to_print.print_object.model_object()->name +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " + std::to_string(inst.id) + "\n";
                 }
-                // exclude objects
-                // Don't set m_gcode_label_objects_end if you don't had to write the m_gcode_label_objects_start.
-                if (!m_writer.is_object_start_str_empty()) {
-                    m_writer.set_object_start_str("");
-                } else if (m_enable_exclude_object) {
-                    if (is_BBL_Printer()) {
-                        m_writer.set_object_end_str(std::string("; stop printing object, unique label id: ") +
-                                                    std::to_string(instance_to_print.label_object_id) + "\n" + "M625\n");
-                    } else {
-                        const auto gflavor = print.config().gcode_flavor.value;
-                        if (gflavor == gcfKlipper) {
-                            m_writer.set_object_end_str(std::string("EXCLUDE_OBJECT_END NAME=") +
-                                                        cached_instance_name(&instance_to_print.print_object, inst.id) + "\n");
-                        } else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
-                            m_writer.set_object_end_str(std::string("M486 S-1\n"));
-                        }
-                    }
-                }
+                queue_object_end_label(instance_to_print, gcode_flavor);
             }
         }
     }
@@ -9591,16 +9591,25 @@ inline std::string polygon_to_string(const Polygon& polygon, Print* print, bool 
     gcode << "]";
     return gcode.str();
 }
-// this function iterator PrintObject and assign a seqential id to each object.
-// this id is used to generate unique object id for each object.
-std::string GCode::set_object_info(Print* print)
+std::string GCode::set_object_info(Print* print, bool emit_cancel_commands)
 {
+    // Ordinary object comments also use these IDs, including on printers with their own cancellation commands.
+    size_t object_id = 0;
+    size_t unique_id = 0;
+    for (PrintObject* object : print->objects()) {
+        object->set_id(object_id++);
+        size_t copy_id = 0;
+        for (PrintInstance& instance : object->instances()) {
+            instance.id        = copy_id++;
+            instance.unique_id = unique_id++;
+        }
+    }
+
     const auto gflavor = print->config().gcode_flavor.value;
-    if (print->is_BBL_printer() ||
+    if (!emit_cancel_commands || print->is_BBL_printer() ||
         (gflavor != gcfKlipper && gflavor != gcfMarlinLegacy && gflavor != gcfMarlinFirmware && gflavor != gcfRepRapFirmware))
         return "";
     std::ostringstream gcode;
-    size_t             object_id = 0;
     // Orca: check if we are in pa calib mode
     if (print->calib_mode() == CalibMode::Calib_PA_Line || print->calib_mode() == CalibMode::Calib_PA_Pattern) {
         BoundingBoxf bbox_bed(print->config().printable_area.values);
@@ -9614,13 +9623,8 @@ std::string GCode::set_object_info(Print* print)
               << "Orca-PA-Calibration-Test"
               << " CENTER=" << 0 << "," << 0 << " POLYGON=" << polygon_to_string(polygon_bed, print, true) << "\n";
     } else {
-        size_t unique_id = 0;
         for (PrintObject* object : print->objects()) {
-            object->set_id(object_id++);
-            size_t inst_id = 0;
             for (PrintInstance& inst : object->instances()) {
-                inst.unique_id = unique_id++;
-                inst.id        = inst_id++;
                 auto bbox      = inst.get_bounding_box();
                 auto center    = print->translate_to_print_space(Vec2d(bbox.center().x(), bbox.center().y()));
                 const auto& inst_name = cached_instance_name(object, inst.id);
