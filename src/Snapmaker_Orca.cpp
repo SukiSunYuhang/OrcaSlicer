@@ -6598,6 +6598,21 @@ int main(int argc, char **argv)
     sentryReportLog(SENTRY_LOG_TRACE, softEndTime, BP_START_SOFT);
     exitSentry();
 
+#ifdef __APPLE__
+    // SNAPMAKER_ORCA-VGM: on macOS the app binds libcurl's HTTPS stack to the
+    // OpenSSL shipped inside the Sentry dylib, and that OpenSSL registers
+    // OPENSSL_cleanup via atexit. A normal exit() runs OPENSSL_cleanup while
+    // the detached HTTP/sentry transport threads may still be inside a TLS
+    // handshake, so those threads crash on the freed obj_lock
+    // (CRYPTO_RWLOCK* == nullptr). _exit() skips all atexit handlers and
+    // static destructors, closing that race window; exit_application() flushes
+    // the std streams and the log sink first, keeping the observable exit
+    // behavior intact (logs, config, sentry transport).
+    // Do not add teardown after exitSentry() that depends on static
+    // destruction or atexit handlers - it would never run on macOS.
+    Slic3r::exit_application(res);
+#else
     return res;
+#endif
 }
 #endif /* _MSC_VER */

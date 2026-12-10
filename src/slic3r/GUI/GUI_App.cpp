@@ -6954,8 +6954,10 @@ bool GUI_App::load_language(wxString language, bool initial)
         if (initial)
         	message += "\n\nApplication will close.";
         wxMessageBox(message, "Snapmaker Orca - Switching language failed", wxOK | wxICON_ERROR);
+        // Startup-failure path terminates inside CLI().run(): exitSentry() is not reached here.
+        // If startup-failure telemetry is required, call flushSentry()/exitSentry() explicitly first.
         if (initial)
-			std::exit(EXIT_FAILURE);
+			Slic3r::exit_application(EXIT_FAILURE);
 		else
 			return false;
 #endif
