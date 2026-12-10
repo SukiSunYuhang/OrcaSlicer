@@ -634,7 +634,6 @@ void PresetUpdater::priv::sync_resources(std::string http_url, std::map<std::str
         .on_error([&](std::string body, std::string error, unsigned status) {
             BOOST_LOG_TRIVIAL(error) << boost::format("[Orca Updater]: status=%1%, error=%2%, body=%3%") % status % error % body;
         })
-        .timeout_max(TIMEOUT_CONNECT)
         .perform_sync();
 
     for (auto & resource_it : resources) {
@@ -922,7 +921,6 @@ void PresetUpdater::priv::sync_config(bool isAuto_check, const std::string &prof
                 cancel_http = true;
         })
         .timeout_connect(TIMEOUT_CONNECT)
-        .timeout_max(TIMEOUT_CONNECT)
         .on_complete(
             [this, cache_profile_path, isAuto_check, current_preset_version](std::string body, unsigned http_status) {
             // The handling below dereferences wxGetApp() (preset_bundle, QueueEvent) on this
