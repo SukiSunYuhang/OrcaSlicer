@@ -585,3 +585,88 @@ TEST_CASE("McpProtocol image content, McpJournal redaction/export, and McpReplay
     journal.clear();
     REQUIRE(journal.size() == 0);
 }
+
+TEST_CASE("McpCore mutate observer fires only on successful Mutate calls", "[mcp][protocol]")
+{
+    MockUiDispatcher dispatcher;
+    UiInvoker        invoker(dispatcher);
+    JobRegistry      jobs;
+    CommandCatalog   cat;
+
+    NativeCommand inspect_cmd;
+    inspect_cmd.key   = "inspect_op";
+    inspect_cmd.group = "App";
+    inspect_cmd.guard = CommandGuard::Inspect;
+    inspect_cmd.run   = [](const json&, ToolContext&) { return ToolResult::ok({{"ok", true}}); };
+    cat.add(std::move(inspect_cmd));
+
+    NativeCommand mutate_ok_cmd;
+    mutate_ok_cmd.key   = "mutate_ok";
+    mutate_ok_cmd.group = "Objects";
+    mutate_ok_cmd.guard = CommandGuard::Mutate;
+    mutate_ok_cmd.run   = [](const json&, ToolContext&) { return ToolResult::ok({{"ok", true}}); };
+    cat.add(std::move(mutate_ok_cmd));
+
+    NativeCommand mutate_err_cmd;
+    mutate_err_cmd.key   = "mutate_err";
+    mutate_err_cmd.group = "Objects";
+    mutate_err_cmd.guard = CommandGuard::Mutate;
+    mutate_err_cmd.run   = [](const json&, ToolContext&) { return ToolResult::error("boom", {{"code", "failed"}}); };
+    cat.add(std::move(mutate_err_cmd));
+    cat.seal();
+
+    McpCore core(cat, invoker, jobs);
+    std::mutex               mu;
+    std::vector<std::string> observed;
+    core.set_mutate_observer([&](const std::string& tool, const CallOrigin& origin) {
+        std::lock_guard<std::mutex> lock(mu);
+        observed.push_back(tool + "@" + origin.source);
+    });
+
+    REQUIRE_FALSE(core.call("inspect_op", json::object(), {"agent", "c", {}}).is_error);
+    REQUIRE(core.call("mutate_err", json::object(), {"agent", "c", {}}).is_error);
+    REQUIRE_FALSE(core.call("mutate_ok", json::object(), {"plugin", "demo", {}}).is_error);
+    REQUIRE(core.drain(std::chrono::seconds(2)));
+
+    std::lock_guard<std::mutex> lock(mu);
+    REQUIRE(observed.size() == 1);
+    REQUIRE(observed[0] == "mutate_ok@plugin");
+}
+
+TEST_CASE("McpCore records ai_assistant builtin origin into ActivityLog and McpJournal", "[mcp][protocol]")
+{
+    MockUiDispatcher dispatcher;
+    UiInvoker        invoker(dispatcher);
+    JobRegistry      jobs;
+    ActivityLog      activity;
+    McpJournal       journal;
+    CommandCatalog   cat;
+
+    NativeCommand text_cmd;
+    text_cmd.key   = "object_text";
+    text_cmd.group = "Objects";
+    text_cmd.guard = CommandGuard::Mutate;
+    text_cmd.run   = [](const json& args, ToolContext&) {
+        return ToolResult::ok({{"text", args.value("text", "")}, {"preview", args.value("preview", false)}});
+    };
+    cat.add(std::move(text_cmd));
+    cat.seal();
+
+    McpCore core(cat, invoker, jobs, &activity, std::chrono::seconds(2), &journal);
+    const auto res = core.call("object_text", {{"text", "hello"}, {"preview", true}}, {"ai_assistant", "builtin", {}});
+    REQUIRE_FALSE(res.is_error);
+    REQUIRE(core.drain(std::chrono::seconds(2)));
+
+    const auto entries = activity.entries();
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].source == "ai_assistant");
+    CHECK(entries[0].client == "builtin");
+    CHECK(entries[0].tool == "object_text");
+    CHECK(entries[0].status == "ok");
+
+    const json jentries = journal.entries_json();
+    REQUIRE(jentries.size() == 1);
+    CHECK(jentries[0].at("source") == "ai_assistant");
+    CHECK(jentries[0].at("client") == "builtin");
+    CHECK(jentries[0].at("tool") == "object_text");
+}

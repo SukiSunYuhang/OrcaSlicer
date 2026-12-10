@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Snapmaker Orca AI 打印助手全流程体验指南</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elev: #121826;
+      --bg-card: #161e2e;
+      --bg-code: #0d121d;
+      --border: #253047;
+      --border-soft: #1d263a;
+      --text: #e6edf7;
+      --text-muted: #93a4be;
+      --text-dim: #6f809c;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+      --sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f5f7fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-code: #f0f4fa;
+      --border: #dce3ef;
+      --border-soft: #e9eef6;
+      --text: #152033;
+      --text-muted: #4b5c78;
+      --text-dim: #7384a0;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.1);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.1);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.1);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.1);
+      --shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.62;
+      font-size: 14.5px;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.9em;
+      background: var(--bg-code);
+      border: 1px solid var(--border-soft);
+      border-radius: 5px;
+      padding: 1px 6px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 276px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    aside.sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--bg-elev);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand .sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+    .btn-ghost, .btn-primary {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 12.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+    .btn-primary {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    .progress-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 12.5px;
+      margin-bottom: 8px;
+    }
+    .progress-count { font-family: var(--mono); color: var(--accent); font-weight: 700; }
+    .progress-track {
+      height: 8px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-soft);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--green));
+      transition: width 0.2s ease;
+    }
+    .progress-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--text-dim);
+    }
+
+    .nav-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-dim);
+      margin: 6px 0 6px 6px;
+    }
+    .nav-list { display: flex; flex-direction: column; gap: 3px; }
+    .nav-list a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .nav-list a:hover { background: var(--accent-soft); color: var(--text); text-decoration: none; }
+    .nav-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-soft);
+      color: var(--text-dim);
+    }
+
+    main {
+      padding: 28px 36px 64px;
+      max-width: 1160px;
+      width: 100%;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, var(--bg-card), var(--bg-elev));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px 26px;
+      box-shadow: var(--shadow);
+      margin-bottom: 24px;
+    }
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .hero h2 { margin: 0 0 8px; font-size: 23px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--text-muted); max-width: 820px; }
+    .hero-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .kpi {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 11px 14px;
+    }
+    .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--mono); color: var(--accent); }
+    .kpi-val.green { color: var(--green); }
+    .kpi-val.amber { color: var(--amber); }
+    .kpi-lbl { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+    section.phase {
+      margin-bottom: 28px;
+      scroll-margin-top: 18px;
+    }
+    .phase-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .phase-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .phase-title h3 { margin: 0; font-size: 18px; }
+    .phase-badge {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .phase-badge.amber {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    .phase-badge.green {
+      background: var(--green-soft);
+      color: var(--green);
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+    .phase-badge.purple {
+      background: var(--purple-soft);
+      color: var(--purple);
+      border-color: rgba(167, 139, 250, 0.35);
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+    .card h4 { margin: 0 0 8px; font-size: 15px; }
+    .card p { margin: 0 0 10px; color: var(--text-muted); }
+    .card p:last-child { margin-bottom: 0; }
+
+    .callout {
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      font-size: 13.5px;
+    }
+    .callout.warn {
+      border-left-color: var(--amber);
+      background: var(--amber-soft);
+    }
+    .callout.danger {
+      border-left-color: var(--red);
+      background: var(--red-soft);
+    }
+    .callout.ok {
+      border-left-color: var(--green);
+      background: var(--green-soft);
+    }
+    .callout strong { display: block; margin-bottom: 4px; color: var(--text); }
+
+    .checklist { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+    .step-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 10px 12px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .step-item:hover { border-color: var(--accent); }
+    .step-item input[type="checkbox"] {
+      margin-top: 3px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--green);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .step-item.done {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.06);
+    }
+    .step-body { flex: 1; min-width: 0; }
+    .step-title { font-weight: 600; font-size: 14px; }
+    .step-item.done .step-title { color: var(--green); }
+    .step-desc { font-size: 13px; color: var(--text-muted); margin-top: 3px; }
+
+    .code-wrap {
+      position: relative;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin: 10px 0 4px;
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 12px;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .copy-btn.copied { border-color: var(--green); color: var(--green); }
+    pre {
+      margin: 0;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    th {
+      color: var(--text-dim);
+      font-weight: 700;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: var(--bg-elev);
+    }
+
+    .pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+    }
+    .pill.p0 { background: var(--red-soft); color: var(--red); border-color: rgba(248, 113, 113, 0.35); }
+    .pill.p1 { background: var(--amber-soft); color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+    .pill.p2 { background: var(--purple-soft); color: var(--purple); border-color: rgba(167, 139, 250, 0.35); }
+    .pill.ok { background: var(--green-soft); color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+
+    .prompt-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .prompt-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .prompt-text {
+      font-size: 13px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 9px 11px;
+      color: var(--text);
+    }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      aside.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      main { padding: 18px 16px 48px; }
+    }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div>
+        <h1>AI 打印助手体验指南</h1>
+        <div class="sub">方案 C（M-AI-1 / 2 / 3）实操手册</div>
+      </div>
+      <button class="btn-ghost" id="themeBtn" type="button" title="切换深浅色主题">🌓</button>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-head">
+        <span>体验打卡进度</span>
+        <span class="progress-count" id="progressText">0 / 0</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progressBar"></div></div>
+      <div class="progress-actions">
+        <span id="progressPct">0%</span>
+        <button class="btn-ghost" id="resetProgress" type="button" style="padding:2px 8px;font-size:11.5px;">清空勾选</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="nav-label">体验阶段导航</div>
+      <nav class="nav-list">
+        <a href="#phase-0"><span>0. 启动前准备</span><span class="nav-pill">必看</span></a>
+        <a href="#phase-1"><span>1. 侧边栏入口与停靠</span><span class="nav-pill">UI</span></a>
+        <a href="#phase-2"><span>2. 零联网离线预览闭环</span><span class="nav-pill">免Key</span></a>
+        <a href="#phase-3"><span>3. 联网配置与全功能对话</span><span class="nav-pill">LLM</span></a>
+        <a href="#phase-4"><span>4. MCP 6 工具底座联动</span><span class="nav-pill">91组</span></a>
+        <a href="#phase-5"><span>5. 尚未完成事项清单</span><span class="nav-pill">Gap</span></a>
+      </nav>
+    </div>
+
+    <div>
+      <div class="nav-label">配套参考文档</div>
+      <nav class="nav-list">
+        <a href="mcp-api-reference.html" target="_blank"><span>MCP API 手册 (109 Tools)</span><span class="nav-pill">HTML</span></a>
+        <a href="ai-assistant-migration-plan.md" target="_blank"><span>AI 助手移植计划</span><span class="nav-pill">MD</span></a>
+        <a href="mcp-migration-plan.md" target="_blank"><span>MCP 移植计划</span><span class="nav-pill">MD</span></a>
+      </nav>
+    </div>
+  </aside>
+
+  <main>
+    <div class="hero">
+      <div class="hero-top">
+        <div>
+          <h2>Snapmaker Orca AI 打印助手全流程体验指南</h2>
+          <p>
+            本指南用于本地走查已完成移植的 <strong>方案 C（分层解耦 + 渐进插件化）</strong> AI 打印助手核心闭环：
+            涵盖最新编译二进制启动方式、<code>Plater::add_dock_pane</code> 右侧停靠面板、免 API Key 的离线 Context/Proposal 与
+            <strong>Live Preview</strong> 事务测试、联网 6 大模型供应商配置、<code>3D View</code> 一键截图附件、OpenSCAD 本地沙箱启用方式、<code>"AI"</code> 分组 6 个 MCP 工具调用，以及当前尚未完成的收尾与进阶事项。
+          </p>
+        </div>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-val green">119 / 120</div><div class="kpi-lbl">AI 助手单元测试（#516 因 OpenSCAD 未随包跳过）</div></div>
+        <div class="kpi"><div class="kpi-val">109 / 14</div><div class="kpi-lbl">原生 MCP 工具数 / 分组（补差无重复 + 增强 5 工具）</div></div>
+        <div class="kpi"><div class="kpi-val">6 Providers</div><div class="kpi-lbl">内置大模型方言与 wxSecretStore 保险库</div></div>
+        <div class="kpi"><div class="kpi-val amber">0 条</div><div class="kpi-lbl">当前 zh_CN AI 文案翻译（界面为英文原版）</div></div>
+      </div>
+    </div>
+
+    <!-- PHASE 0 -->
+    <section class="phase" id="phase-0">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge">PHASE 0</span>
+          <h3>体验前启动准备（避免启动到旧版二进制）</h3>
+        </div>
+      </div>
+
+      <div class="callout danger">
+        <strong>关键避坑提醒：务必启动 build\src\Release\snapmaker-orca.exe，切勿双击 build\Snapmaker_Orca\snapmaker-orca.exe！</strong>
+        当前构建树中 <code>C:\gitlab\plugin\build\Snapmaker_Orca\Snapmaker_Orca.dll</code> 仍为早期版本（未重新执行 <code>cmake --install</code> 覆盖），而包含全部 AI 助手、<code>Plater</code> 停靠交互修复与 109 个 MCP 工具的最新构建位于 <code>C:\gitlab\plugin\build\src\Release\</code>。由于该目录运行依赖 <code>deps\build\OrcaSlicer_dep\usr\local\bin</code> 等 DLL，建议通过下方 PowerShell 命令启动。
+      </div>
+
+      <div class="card">
+        <h4>1. 使用带完整 DLL PATH 的 PowerShell 命令启动最新 Release 客户端</h4>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>PowerShell（启动含最新 M-AI-3 的 build\src\Release\snapmaker-orca.exe）</span>
+            <button class="copy-btn" type="button" data-copy-target="cmd-launch">复制</button>
+          </div>
+          <pre id="cmd-launch">$env:PATH = "C:\gitlab\plugin\build\src\Release;C:\gitlab\plugin\build\Snapmaker_Orca;C:\gitlab\plugin\deps\build\OrcaSlicer_dep\usr\local\bin;C:\gitlab\plugin\deps\build\OrcaSlicer_dep\usr\local\lib;$env:PATH"
+Start-Process "C:\gitlab\plugin\build\src\Release\snapmaker-orca.exe" -WorkingDirectory "C:\gitlab\plugin\build\src\Release"</pre>
+        </div>
+
+        <div class="checklist">
+          <label class="step-item" data-step="p0-launch">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">通过上述命令拉起最新版 Snapmaker Orca 桌面窗口</div>
+              <div class="step-desc">窗口正常打开，且任务栏/进程对应路径为 <code>build\src\Release\snapmaker-orca.exe</code>。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p0-fff">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">确保当前打印机为 FFF 工艺并放置 1 个测试模型</div>
+              <div class="step-desc"><code>GLCanvas3D::_render_ai_assistant_tab()</code> 仅在 <code>printer_technology() == ptFFF</code> 时于 Prepare / Preview 视口右边缘绘制入口标签。请拖入 STL/3MF 或右键热床添加基本几何体（如 Cube，便于后续看文字雕刻与壁厚）。</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 1 -->
+    <section class="phase" id="phase-1">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge">PHASE 1</span>
+          <h3>侧边栏入口、停靠调宽与保活体验</h3>
+        </div>
+      </div>
+
+      <div class="card">
+        <p>
+          该阶段验证我们没有引入上游的 <code>MainFrame::m_workspace_sizer</code>，而是直接复用 <code>Plater::add_dock_pane(..., destroy_on_close=false)</code> 挂载到 <code>wxAuiManager</code>。
+        </p>
+        <div class="checklist">
+          <label class="step-item" data-step="p1-tab">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">从 3D 视口右边缘悬停页签呼出 AI Assistant</div>
+              <div class="step-desc">将鼠标移到 3D 视口右侧中部边缘，会看到悬停高亮与 Tooltip <code>"AI assistant"</code>；点击后右侧滑出 <code>AI Assistant</code> 停靠面板（初始宽 <code>400</code>），边缘标签随即自动隐藏。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p1-header">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">核对顶栏按钮与状态条</div>
+              <div class="step-desc">顶栏包含：<code>Assistant</code> 标题、<code>New chat</code>、设置齿轮（<code>Assistant settings</code>）、隐藏按钮（<code>Hide assistant</code>）；副标题行显示当前供应商及状态（<code>Snapmaker AI Gateway / Set up in Settings</code> 或 <code>Ready</code>）。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p1-resize">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">拖动左边界调整宽度并验证布局记忆</div>
+              <div class="step-desc">拖动停靠框左侧分割条改变宽度，验证无冗余内嵌抓手（已在移植时移除手写 grip），且 3D 视口平滑重排不遮挡模型。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p1-keepalive">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">验证关闭隐藏保留对话历史（destroy_on_close = false + 单一头部）</div>
+              <div class="step-desc">面板只显示自带单行头部（<code>Assistant | New chat | ⚙ | ×</code>，已去除多余 AUI 标题栏）。产生对话或打开设置后点击 <code>New chat</code> 与右上角 <code>×</code>（<code>Hide assistant</code>）均应即时响应，隐藏后重新点击边缘标签仍保留历史会话。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p1-theme-tab">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">切换 Prepare / Preview 与深浅色主题联动检查</div>
+              <div class="step-desc">在顶部切换 Prepare / Preview（AI 面板在两页签均保持可见；切到 Home / Device 等非 Plater 视图自动暂停请求并隐藏），在 Preferences 中切换 Dark / Light Mode 确认面板配色同步更新。</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 2 -->
+    <section class="phase" id="phase-2">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge green">PHASE 2 · 免 API KEY</span>
+          <h3>Developer tools 离线体验与 Live Preview 事务闭环</h3>
+        </div>
+      </div>
+
+      <div class="callout ok">
+        <strong>无需任何网络与 API Key 即可跑通完整 AI 修改预览引擎</strong>
+        利用设置弹窗中的 <code>Developer tools</code>，可以直接导出当前模型的上下文指纹，再离线导入符合 Schema 的 Proposal JSON，实测设置校验、模型编辑、多步累积 <strong>Live preview</strong>、<strong>Apply changes / Dismiss / Revert changes</strong> 以及手动改动失效保护。
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h4>模板 A：离线参数修改提案（propose_settings）</h4>
+          <p>先导出 context，将下面两个占位 ID 替换为导出的 <code>context.context_id</code> 与 <code>context.object_id</code>，保存为 <code>proposal-settings.json</code>。</p>
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>JSON（将 wall_loops 改为 4）</span>
+              <button class="copy-btn" type="button" data-copy-target="json-settings">复制</button>
+            </div>
+            <pre id="json-settings">{
+  "schema_version": 1,
+  "context_id": "PASTE_context.context_id_HERE",
+  "object_id": "PASTE_context.object_id_HERE",
+  "outcome": "propose_changes",
+  "explanation": "离线验证：将壁数调整为 4 层以提升外壳强度。",
+  "changes": [
+    {
+      "key": "wall_loops",
+      "value": 4
+    }
+  ]
+}</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <h4>模板 B：离线模型操作提案（propose_model_operation）</h4>
+          <p>同样替换为导出的 <code>model_context.context_id</code>（与 <code>context.context_id</code> 同源）和 <code>object_id</code>，保存为 <code>proposal-text.json</code>。</p>
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>JSON（add_text 顶面雕刻文字）</span>
+              <button class="copy-btn" type="button" data-copy-target="json-model">复制</button>
+            </div>
+            <pre id="json-model">{
+  "context_id": "PASTE_model_context.context_id_HERE",
+  "operation": "add_text",
+  "object_id": "PASTE_model_context.objects[0].object_id_HERE",
+  "volume_id": "",
+  "parameters": {
+    "text": "SNAP",
+    "face": "top",
+    "size_mm": 6,
+    "depth_mm": 1.0
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>离线闭环检查清单</h4>
+        <div class="checklist">
+          <label class="step-item" data-step="p2-export">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">步骤 1：Settings → Developer tools → Export context</div>
+              <div class="step-desc">保存 <code>assistant-context.json</code>（文件内包含 <code>model_context</code> 与当前作用域的 <code>context</code>），记下其中的 <code>context_id</code> 与 <code>object_id</code>。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p2-load-settings">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">步骤 2：Load proposal 导入参数提案 → 检查 Live preview bar 出现</div>
+              <div class="step-desc">面板折叠 <code>Activity</code> 卡片记录该次改动，底部预览栏显示 <code>Apply changes</code>、<code>Dismiss</code>、<code>Revert changes</code>，且左侧参数面板中 <code>wall_loops</code> 已即时呈现预览值。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p2-cumulate">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">步骤 3：点击 Apply changes（或再次 Export → 导入模型提案体验多步累积）</div>
+              <div class="step-desc">验证 <code>Apply changes</code> 保留全部修改并写入撤销历史；也可先尝试 <code>Dismiss</code> / <code>Revert changes</code> 验证模型与参数一键还原至预览前状态。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p2-manual-guard">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">步骤 4：验证手动修改冲突保护（Changed manually）</div>
+              <div class="step-desc">当 <code>Live preview</code> 栏亮起时，直接在 3D 视口拖动/旋转模型或手动修改参数面板，随后点击 <code>Apply changes</code> 或 <code>Dismiss</code>：软件会保留你的手动修改并终止本次预览，不会用旧检查点覆盖工作区。</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 3 -->
+    <section class="phase" id="phase-3">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge purple">PHASE 3 · 在线交互</span>
+          <h3>联网配置、3D View 截图附件与全能力 Prompt 体验</h3>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>1. 六个内置 LLM Provider 与安全边界</h4>
+        <p>
+          点击顶栏齿轮图标进入 <strong>Assistant settings</strong> 配置。所有 API Key 经 OS 原生凭据保险库（Windows Credential Manager / macOS Keychain / libsecret，<code>wxSecretStore</code>）按 <code>provider + datadir</code> 隔离加密保存，绝不写入明文配置或日志；外部 HTTPS 请求走隔离了内部设备头的 <code>Http::post_external()</code>。
+        </p>
+        <table>
+          <thead>
+            <tr><th>界面名称</th><th>协议端点</th><th>默认模型</th><th>适用场景</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>Snapmaker AI Gateway</code>（默认）</td><td><code>http://ai-gateway.s.com/v1/chat/completions</code></td><td><code>deepseek-flash</code></td><td>公司内网网关（需 <code>sso.s.com</code> 创建 Key，支持 deepseek/glm 方言）</td></tr>
+            <tr><td><code>DeepSeek</code></td><td><code>https://api.deepseek.com/chat/completions</code></td><td><code>deepseek-flash</code></td><td>外网直连 DeepSeek 官方接口</td></tr>
+            <tr><td><code>BigModel</code></td><td><code>https://open.bigmodel.cn/api/paas/v4/chat/completions</code></td><td><code>glm-5.3-flash</code></td><td>智谱开放平台按量 API</td></tr>
+            <tr><td><code>BigModel (Coding Plan)</code></td><td><code>https://open.bigmodel.cn/api/coding/paas/v4/chat/completions</code></td><td><code>glm-5.3-flash</code></td><td>智谱 Coding Plan 专属端点</td></tr>
+            <tr><td><code>OpenRouter</code></td><td><code>https://openrouter.ai/api/v1/chat/completions</code></td><td><code>deepseek/deepseek-v4.1-flash-1017</code></td><td>多模型聚合路由（OpenAI Chat Completions 兼容）</td></tr>
+            <tr><td><code>Anthropic</code></td><td><code>https://api.anthropic.com/v1/messages</code></td><td><code>claude-sonnet-5-5</code></td><td>Claude Messages 流式 + Prompt Caching</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <strong>如何启用 OpenSCAD 代码生成（generate_model / model_generate_openscad）？</strong>
+        仓库默认配置 <code>SNAPMAKER_BUNDLE_OPENSCAD=OFF</code>，因此默认未随构建打包 <code>openscad.exe</code>。如需在对话或 MCP 中体验 <code>generate_model</code>，只需任选一种方式：
+        <br />1）本机安装 OpenSCAD 到默认目录 <code>C:\Program Files\OpenSCAD\openscad.exe</code>（或放入 <code>PATH</code>）；
+        <br />2）将 <code>openscad.exe</code> 放到 <code>C:\gitlab\plugin\build\src\Release\openscad\openscad.exe</code>；
+        <br />3）或以 <code>cmake -DSNAPMAKER_BUNDLE_OPENSCAD=ON</code> 重新配置并构建。
+      </div>
+
+      <div class="card">
+        <h4>2. 输入栏控件与高价值测试 Prompt（可直接复制体验）</h4>
+        <div class="checklist" style="margin-bottom:14px;">
+          <label class="step-item" data-step="p3-capture">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">体验 <code>3D View</code> 一键截图与 <code>+ Images</code> 多模态输入</div>
+              <div class="step-desc">点击输入栏 <code>3D View</code> 按钮，通过 <code>Mcp::capture_window_png</code> + <code>GLCanvas3D::get_wxglcanvas()</code> 直接将当前 3D 视角截图作为 PNG 附件填入列表（最多 4 张，单张 &lt; 20 MiB）；点击附件名可预览缩略图或 <code>Remove</code> 移除。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p3-scope">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">体验作用域下拉框与快捷键</div>
+              <div class="step-desc">下拉选择 <code>Object</code>（单对象覆写）、<code>Global process</code> 或 <code>Global filament</code>（切换后自动使旧提案失效）；支持 <code>Enter</code> 发送、<code>Shift+Enter</code> 换行及生成中点击 <code>Stop</code> 取消请求。</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="two-col">
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 1 · 知识库排查与图片诊断</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-1">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-1">结合这张 3D 视图附件和 Snapmaker 知识库，分析当前打印机上 PLA 模型出现拉丝和悬垂塌陷时最应该先调哪些参数，并给出可直接预览的参数修改建议。</div>
+          </div>
+
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 2 · 几何特征检测与局部修改器（M20/M21）</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-2">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-2">先检测当前模型在切片前有哪些大角度悬垂、浮空区域或薄壁风险，然后只针对最薄弱的特征区域添加一个局部贴合修改器来加密填充或降速，先别修改其它区域。</div>
+          </div>
+
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 3 · 模型造型与 Snapmaker 混合色（M04/M16/M17）</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-3">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-3">在模型顶面居中添加 6mm 高度的凹凸文字 "OK"，并按当前已加载耗材帮我匹配一个暖橙色的 Snapmaker 混合挤出配方应用到该对象。</div>
+          </div>
+
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 4 · 切片后 Z 高度带与 G-code 逐行查验</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-4">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-4">帮我切片当前托盘，重点检查 Z = 10mm ± 0.5mm 高度带的打印速度、风扇风量和体积流量抽样数据；如有需要，读取前 40 行 G-code 确认起印流程参数。</div>
+          </div>
+
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 5 · 18 项 keep_default 保护拦截测试</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-5">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-5">为了减小支撑接触面积，帮我开启 make_overhang_printable 并检查系统是否会弹确认/保护提示。</div>
+          </div>
+
+          <div class="prompt-card">
+            <div class="prompt-top">
+              <strong>场景 6 · OpenSCAD 参数化建模（需本机有 openscad.exe）</strong>
+              <button class="copy-btn" type="button" data-copy-target="prompt-6">复制</button>
+            </div>
+            <div class="prompt-text" id="prompt-6">用 OpenSCAD 生成一个外径 24mm、内孔 10mm、高 8mm 且外缘带 1mm 倒角的垫圈 Spacer 放到热床中心；导入后再把内孔改成 12mm 原地重建一次。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 4 -->
+    <section class="phase" id="phase-4">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge">PHASE 4 · MCP 与插件全量联动</span>
+          <h3>全量 109 个 MCP 工具（AI / 模型 / 混色 / 预览事务）与插件双向注入体验</h3>
+        </div>
+      </div>
+
+      <div class="card">
+        <p>
+          现已通过 <strong>Preferences → AI / MCP</strong>（HTTP <code>http://127.0.0.1:13639/mcp</code> + Bearer Token）、
+          <code>snapmaker-orca.exe --mcp-stdio</code> 或插件 <code>orca.host.tools.call()</code> 全量开放 <strong>109 个原生工具（14 大分组）</strong>。同时，外部 MCP / 插件的 <code>Mutate</code> 变更会实时通知 AI 面板失效挂起的 <code>LivePreview</code>，且插件通过 <code>orca.register_operation()</code> 注册的命令已自动注入内置 AI 助手模型 Tool Calling 列表。完整规范见
+          <a href="mcp-api-reference.html" target="_blank">mcp-api-reference.html</a>。
+        </p>
+
+        <div class="two-col">
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>1. ai_context_snapshot / knowledge_search / model_features_detect</span>
+              <button class="copy-btn" type="button" data-copy-target="mcp-ex-1">复制</button>
+            </div>
+            <pre id="mcp-ex-1">// 一次抓取上下文、共享预览与 keep_default 列表（Inspect）
+{"name": "ai_context_snapshot", "arguments": {"scope": "object"}}
+
+// 检索知识库 &amp; 切片前特征检测（Inspect）
+{"name": "knowledge_search", "arguments": {"query": "stringing", "machine": "u1", "limit": 5}}
+{"name": "model_features_detect", "arguments": {"object_id": "1", "limit": 8}}</pre>
+          </div>
+
+          <div class="code-wrap">
+            <div class="code-head">
+              <span>2. 增强版 object_transform / settings_propose + preview_* 事务</span>
+              <button class="copy-btn" type="button" data-copy-target="mcp-ex-2">复制</button>
+            </div>
+            <pre id="mcp-ex-2">// 增强版 object_transform 支持目标绝对 size_mm + 贴床居中
+{"name": "object_transform", "arguments": {"index": 0, "size_mm": [40, 40, 20], "drop_to_bed": true, "center_on_bed": true}}
+
+// 保护式改参纳入共享 Live Preview（可随后调 preview_apply 或 preview_dismiss）
+{"name": "settings_propose", "arguments": {"scope": "object", "changes": [{"key": "wall_loops", "value": 4}], "preview": true}}
+{"name": "preview_status", "arguments": {}}</pre>
+          </div>
+        </div>
+
+        <div class="code-wrap" style="margin-top:12px;">
+          <div class="code-head">
+            <span>3. model_generate_openscad / object_text / slice_context_get</span>
+            <button class="copy-btn" type="button" data-copy-target="mcp-ex-3">复制</button>
+          </div>
+          <pre id="mcp-ex-3">// OpenSCAD 沙箱生成与文字雕刻（Mutate，支持 preview: true）
+{"name": "model_generate_openscad", "arguments": {"name": "Spacer", "code": "difference() { cylinder(h=8, d=24, $fn=48); translate([0,0,-1]) cylinder(h=10, d=10, $fn=32); }"}}
+{"name": "object_text", "arguments": {"object_id": "1", "text": "SNAP", "face": "top", "height_mm": 6, "depth_mm": 1, "preview": true}}
+
+// 切片后 Z 高度带刀路抽样（Inspect）
+{"name": "slice_context_get", "arguments": {"height_mm": 10.0, "radius_mm": 0.5, "sample_moves": 20}}</pre>
+        </div>
+
+        <div class="checklist">
+          <label class="step-item" data-step="p4-mcp-check">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">核验内置 AI 调用实时写入 View → Agent Activity（Option B）</div>
+              <div class="step-desc">打开顶部菜单 <code>View → Agent Activity</code>，在右侧助手输入「给模型的上方加一个hello」并发送；在 <code>Agent Activity</code> 列表中应实时看到 <code>Source=ai_assistant</code>、<code>Client=builtin</code>、<code>Tool=ai_context_snapshot / object_list / object_text</code> 等记录与耗时，证明内置助手已 100% 经由 <code>McpCore::call</code> 执行。</div>
+            </div>
+          </label>
+          <label class="step-item" data-step="p4-preview-invalidate">
+            <input type="checkbox" />
+            <div class="step-body">
+              <div class="step-title">实测 MCP 预览联动与实时失效通知</div>
+              <div class="step-desc">通过 <code>settings_propose(preview=true)</code> 或面板进入 Live Preview 后，从外部 MCP 调用 <code>object_transform</code>，确认 AI 面板<strong>无需手动点击</strong>即自动显示 <code>"Changed manually"</code> 并撤下 Apply/Dismiss 按钮。</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 5 -->
+    <section class="phase" id="phase-5">
+      <div class="phase-header">
+        <div class="phase-title">
+          <span class="phase-badge amber">PHASE 5 · 现状盘点</span>
+          <h3>还有哪些尚未完成？（最新差距清单）</h3>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>A. 近期收尾与可用性待办（P0 / P1）</h4>
+        <table>
+          <thead>
+            <tr><th style="width:90px;">优先级</th><th style="width:230px;">未完成事项</th><th>现状与影响说明</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill p0">P0 · 验证</span></td>
+              <td><strong>桌面 GUI 实机交互走查</strong></td>
+              <td>全部 C++ 编译链接（<code>Snapmaker_Orca.dll</code>、<code>snapmaker-orca.exe</code>）、<code>ai_assistant:</code> 单测（120 通过 / 1 跳过）、MCP/插件单测（22/22）与 <code>snapmaker-orca.exe --mcp-stdio</code>（109/109）已全部自动化验证通过；启动最新主程序后即可按本指南实机走查 <code>View → Agent Activity</code> 实时记录（<code>Source=ai_assistant</code> / <code>Client=builtin</code>）与预览交互。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p1">P1 · 构建/Git</span></td>
+              <td><strong>刷新安装目录 & 提交 AI 分支改动</strong></td>
+              <td>仅前置 MCP 基座已本地 commit（<code>137ff8918c</code>）；M-AI 移植及 109 工具融合代码仍在工作区未提交。另 <code>build\Snapmaker_Orca\</code> 安装目录尚未同步（请跑 <code>build\src\Release\snapmaker-orca.exe</code>）。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p1">P1 · 翻译</span></td>
+              <td><strong>中文 / 多语言本地化条目</strong></td>
+              <td><code>localization\i18n\zh_CN\Snapmaker_Orca_zh_CN.po</code> 中尚无 <code>AIPrintAssistantDialog.cpp</code> 新增字符串（<code>0 matches</code>），切换中文界面时助手面板仍显示英文。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p1">P1 · 打包</span></td>
+              <td><strong>OpenSCAD 默认随包捆绑验证</strong></td>
+              <td><code>SNAPMAKER_BUNDLE_OPENSCAD</code> 默认设为 <code>OFF</code>，因此单测 <code>#516</code> 被跳过、默认构建不内置 <code>openscad.exe</code>；如需发版带 OpenSCAD，需配好缓存并在 <code>-DSNAPMAKER_BUNDLE_OPENSCAD=ON</code> 下跑通。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p1">P1 · 入口</span></td>
+              <td><strong>顶栏 View 菜单 / 工具栏入口</strong></td>
+              <td>目前仅支持 3D 视口右边缘悬停页签打开（<code>GLCanvas3D::_render_ai_assistant_tab</code>），尚未在 <code>View</code> 菜单或快捷工具栏添加显式开关项与快捷键。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h4>B. 方案 C 后续演进（WebView 插件化与跨平台，P2）</h4>
+        <table>
+          <thead>
+            <tr><th style="width:90px;">优先级</th><th style="width:230px;">未完成事项</th><th>现状与后续落地位置</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill ok">已完成</span></td>
+              <td><strong>MCP 编排全量对齐 + 实时预览失效 + 插件动态注入</strong></td>
+              <td>已完成：既有 5 工具语义增强 + 24 个零重叠 MCP 工具落地（共 109 个）；<code>McpCore::set_mutate_observer</code> + <code>AiPreviewSession</code> 实现实时失效推送；<code>orca.register_operation()</code> 动态工具已自动注入内置 AI 对话。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p2">P2 · 方案 C 阶段 3+</span></td>
+              <td><strong>WebView 侧边栏插件化 5 项宿主契约</strong></td>
+              <td><code>PluginHostUi</code> 虽已完成全平台编译解耦，但要开放 <code>codex_dock</code> 式 WebView 插件接管/替换助手 UI，仍需补齐：<code>create_dock_panel</code> 的 <code>destroy_on_close=false</code>、手动编辑事件主动推送、C++ 凭据与 <code>Http::post_external</code> 宿主代理、<code>theme_changed</code> 广播、边缘标签对接插件窗格。</td>
+            </tr>
+            <tr>
+              <td><span class="pill p2">P2 · 跨平台</span></td>
+              <td><strong>macOS / Linux 编译与 WebView 验证</strong></td>
+              <td>本次移植与单测仅在 Windows 11 + VS2022 Release 验证，macOS（<code>WKWebView</code> / <code>Keychain</code>）与 Linux（<code>WebKitGTK</code> / <code>libsecret</code>）尚未实机编译验证；另 MCP 两周年扩展（<code>tasks</code> / <code>Elicitation</code> / <code>Skills over MCP</code>）已按计划决策暂缓。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+  (function () {
+    const STORAGE_THEME = "snapmaker_ai_walkthrough_theme";
+    const STORAGE_STEPS = "snapmaker_ai_walkthrough_steps_v1";
+
+    const html = document.documentElement;
+    const themeBtn = document.getElementById("themeBtn");
+    const savedTheme = localStorage.getItem(STORAGE_THEME);
+    if (savedTheme === "light" || savedTheme === "dark") {
+      html.setAttribute("data-theme", savedTheme);
+    }
+
+    themeBtn.addEventListener("click", () => {
+      const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      html.setAttribute("data-theme", next);
+      localStorage.setItem(STORAGE_THEME, next);
+    });
+
+    const items = Array.from(document.querySelectorAll(".step-item[data-step]"));
+    const progressText = document.getElementById("progressText");
+    const progressBar = document.getElementById("progressBar");
+    const progressPct = document.getElementById("progressPct");
+    const resetBtn = document.getElementById("resetProgress");
+
+    function loadState() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_STEPS) || "{}");
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveState(state) {
+      localStorage.setItem(STORAGE_STEPS, JSON.stringify(state));
+    }
+
+    function renderProgress() {
+      const total = items.length;
+      const done = items.filter((el) => el.querySelector("input").checked).length;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      progressText.textContent = done + " / " + total;
+      progressBar.style.width = pct + "%";
+      progressPct.textContent = pct + "% 已体验";
+    }
+
+    const state = loadState();
+    items.forEach((item) => {
+      const key = item.getAttribute("data-step");
+      const cb = item.querySelector("input");
+      if (state[key]) {
+        cb.checked = true;
+        item.classList.add("done");
+      }
+      cb.addEventListener("change", () => {
+        item.classList.toggle("done", cb.checked);
+        const cur = loadState();
+        cur[key] = cb.checked;
+        saveState(cur);
+        renderProgress();
+      });
+    });
+    renderProgress();
+
+    resetBtn.addEventListener("click", () => {
+      localStorage.removeItem(STORAGE_STEPS);
+      items.forEach((item) => {
+        item.querySelector("input").checked = false;
+        item.classList.remove("done");
+      });
+      renderProgress();
+    });
+
+    document.querySelectorAll(".copy-btn[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = document.getElementById(btn.getAttribute("data-copy-target"));
+        if (!target) return;
+        const text = target.innerText;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch (_) {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        const old = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = old;
+          btn.classList.remove("copied");
+        }, 1600);
+      });
+    });
+  })();
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Snapmaker Orca MCP 接口能力与使用手册（85 Tools）</title>
+  <title>Snapmaker Orca MCP 接口能力与使用手册（109 Tools）</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -190,13 +190,16 @@
     .badge-amber  { background: var(--amber-soft);  color: var(--amber);  border-color: rgba(251, 191, 36, 0.28); }
     .badge-red    { background: var(--red-soft);    color: var(--red);    border-color: rgba(248, 113, 113, 0.28); }
     .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: rgba(167, 139, 250, 0.28); }
+    .badge-teal   { background: rgba(20, 184, 166, 0.14); color: #2dd4bf; border-color: rgba(45, 212, 191, 0.28); }
+    .badge-muted  { background: var(--bg-code); color: var(--text-muted); border-color: var(--border); }
+    html[data-theme="light"] .badge-teal { background: rgba(13, 148, 136, 0.1); color: #0f766e; border-color: rgba(15, 118, 110, 0.28); }
 
     h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: -0.02em; }
     .hero p { margin: 0; color: var(--text-muted); max-width: 860px; }
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 10px;
       margin-top: 16px;
     }
@@ -400,7 +403,7 @@
       <div class="brand">
         <div>
           <div class="brand-title">MCP API Reference</div>
-          <div class="brand-sub">Snapmaker Orca · 85 Interfaces</div>
+          <div class="brand-sub">Snapmaker Orca · 109 Interfaces</div>
         </div>
         <button class="theme-btn" id="themeToggle" type="button">深 / 浅</button>
       </div>
@@ -415,21 +418,22 @@
       </div>
 
       <div>
-        <div class="nav-label">接口分组（13 组 / 85 个）</div>
+        <div class="nav-label">接口分组（14 组 / 109 个）</div>
         <nav class="nav-links" id="sidebarGroups">
           <a href="#tools" data-jump-group="Catalog"><span>Catalog</span><span class="nav-pill">3</span></a>
           <a href="#tools" data-jump-group="App"><span>App</span><span class="nav-pill">8</span></a>
           <a href="#tools" data-jump-group="Dialogs"><span>Dialogs</span><span class="nav-pill">2</span></a>
           <a href="#tools" data-jump-group="GUI"><span>GUI</span><span class="nav-pill">4</span></a>
           <a href="#tools" data-jump-group="Project"><span>Project</span><span class="nav-pill">8</span></a>
-          <a href="#tools" data-jump-group="Plate"><span>Plate</span><span class="nav-pill">10</span></a>
-          <a href="#tools" data-jump-group="Objects"><span>Objects</span><span class="nav-pill">16</span></a>
+          <a href="#tools" data-jump-group="Plate"><span>Plate</span><span class="nav-pill">11</span></a>
+          <a href="#tools" data-jump-group="Objects"><span>Objects</span><span class="nav-pill">24</span></a>
           <a href="#tools" data-jump-group="Preset"><span>Preset</span><span class="nav-pill">8</span></a>
-          <a href="#tools" data-jump-group="Filament"><span>Filament</span><span class="nav-pill">5</span></a>
+          <a href="#tools" data-jump-group="Filament"><span>Filament</span><span class="nav-pill">7</span></a>
           <a href="#tools" data-jump-group="Printer"><span>Printer</span><span class="nav-pill">5</span></a>
-          <a href="#tools" data-jump-group="View"><span>View</span><span class="nav-pill">4</span></a>
+          <a href="#tools" data-jump-group="View"><span>View</span><span class="nav-pill">5</span></a>
           <a href="#tools" data-jump-group="Recording"><span>Recording</span><span class="nav-pill">6</span></a>
           <a href="#tools" data-jump-group="Plugins"><span>Plugins</span><span class="nav-pill">6</span></a>
+          <a href="#tools" data-jump-group="AI"><span>AI</span><span class="nav-pill">12</span></a>
         </nav>
       </div>
 
@@ -443,20 +447,21 @@
     <main class="main">
       <div class="hero">
         <div class="hero-badges">
-          <span class="badge badge-green">实时二进制导出校验一致 (85 / 85)</span>
-          <span class="badge badge-blue">Streamable HTTP + --mcp-stdio + orca.host.tools</span>
+          <span class="badge badge-green">实时二进制导出校验一致 (109 / 109)</span>
+          <span class="badge badge-blue">上游 MCP 85 (12 增强) · AI 助手新增 24 · 内置助手白名单 28+2</span>
           <span class="badge badge-purple">MCP 2026-07-28 Stateless + Legacy 2025</span>
         </div>
         <h1>Snapmaker Orca MCP 接口能力与使用参考</h1>
         <p>
-          本文档完整列出 Snapmaker Orca 暴露的所有 <strong>85 个原生 MCP 接口</strong>（按 13 个功能域分组），涵盖各接口的并发安全 Guard 等级、参数 Schema、返回值结构、MCP 标准 <code>tools/call</code> 与 Python <code>orca.host.tools.call()</code> 调用示例。
+          本文档完整列出 Snapmaker Orca 暴露的所有 <strong>109 个原生 MCP 接口</strong>（按 14 个功能域分组），清晰标注<strong>来源归属</strong>（上游 OrcaSlicer MCP 基座 / 上游工具语义增强 / AI 助手新增扩展）与<strong>内置 AI 助手隔离策略</strong>（消费端 <code>AiAssistantToolPolicy</code> 白名单、OpenSCAD 条件工具与显式屏蔽），并涵盖 Guard 等级、参数 Schema 与调用示例。
         </p>
         <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-val">85</div><div class="kpi-lbl">原生 MCP 工具接口</div></div>
-          <div class="kpi"><div class="kpi-val">13</div><div class="kpi-lbl">功能域分组</div></div>
-          <div class="kpi"><div class="kpi-val">25</div><div class="kpi-lbl">Inspect 只读并发</div></div>
-          <div class="kpi"><div class="kpi-val">10</div><div class="kpi-lbl">Recover 恢复/弹窗/回放</div></div>
-          <div class="kpi"><div class="kpi-val">50</div><div class="kpi-lbl">Mutate 互斥变更</div></div>
+          <div class="kpi"><div class="kpi-val">109</div><div class="kpi-lbl">原生 MCP 工具接口（14 组）</div></div>
+          <div class="kpi"><div class="kpi-val">85</div><div class="kpi-lbl">上游 MCP 基座（含 12 增强）</div></div>
+          <div class="kpi"><div class="kpi-val">24</div><div class="kpi-lbl">AI 助手新增扩展</div></div>
+          <div class="kpi"><div class="kpi-val">28 + 2</div><div class="kpi-lbl">内置 AI 助手启用（白名单 + OpenSCAD）</div></div>
+          <div class="kpi"><div class="kpi-val">79</div><div class="kpi-lbl">内置 AI 助手隔离（8 屏蔽 + 71 外部专用）</div></div>
+          <div class="kpi"><div class="kpi-val">32 / 10 / 67</div><div class="kpi-lbl">Inspect / Recover / Mutate</div></div>
         </div>
       </div>
 
@@ -585,7 +590,7 @@ orca.register_operation(
       <!-- TOOLS EXPLORER -->
       <section id="tools">
         <div class="sec-head">
-          <h2>4. 全量 MCP 接口目录（共 85 个）</h2>
+          <h2>4. 全量 MCP 接口目录（共 109 个）</h2>
           <span class="sec-desc">参数 Schema 与实时 <code>snapmaker-orca.exe --mcp-stdio</code> <code>tools/list</code> 完全对齐</span>
         </div>
 
@@ -594,34 +599,49 @@ orca.register_operation(
             <input id="toolSearch" class="search-input" type="search" placeholder="搜索工具名、功能描述、参数名或返回值字段（如 object_transform、screenshot、flushing）..." />
             <div class="chip-group" id="guardChips">
               <button class="chip active" data-guard="all" type="button">全部 Guard</button>
-              <button class="chip" data-guard="Inspect" type="button">Inspect (25)</button>
+              <button class="chip" data-guard="Inspect" type="button">Inspect (32)</button>
               <button class="chip" data-guard="Recover" type="button">Recover (10)</button>
-              <button class="chip" data-guard="Mutate" type="button">Mutate (50)</button>
+              <button class="chip" data-guard="Mutate" type="button">Mutate (67)</button>
               <button class="chip" data-guard="Destructive" type="button">Destructive</button>
             </div>
           </div>
           <div class="filter-row">
+            <div class="chip-group" id="originChips">
+              <button class="chip active" data-origin="all" type="button">全部来源 (109)</button>
+              <button class="chip" data-origin="upstream" type="button">上游 MCP (85)</button>
+              <button class="chip" data-origin="upstream-enhanced" type="button">上游 MCP · AI 增强 (12)</button>
+              <button class="chip" data-origin="ai-added" type="button">AI 助手新增 (24)</button>
+              <button class="chip" data-origin="ai-enabled" type="button">内置 AI 助手启用 (30)</button>
+              <button class="chip" data-origin="ai-denied" type="button">AI 助手显式屏蔽 (8)</button>
+              <button class="chip" data-origin="external-only" type="button">仅外部 MCP / 插件 (71)</button>
+            </div>
+          </div>
+          <div class="filter-row">
             <div class="chip-group" id="groupChips">
-              <button class="chip active" data-group="all" type="button">全部分组 (85)</button>
+              <button class="chip active" data-group="all" type="button">全部分组 (109)</button>
             <button class="chip" data-group="Catalog" type="button">Catalog (3)</button>
             <button class="chip" data-group="App" type="button">App (8)</button>
             <button class="chip" data-group="Dialogs" type="button">Dialogs (2)</button>
             <button class="chip" data-group="GUI" type="button">GUI (4)</button>
             <button class="chip" data-group="Project" type="button">Project (8)</button>
-            <button class="chip" data-group="Plate" type="button">Plate (10)</button>
-            <button class="chip" data-group="Objects" type="button">Objects (16)</button>
+            <button class="chip" data-group="Plate" type="button">Plate (11)</button>
+            <button class="chip" data-group="Objects" type="button">Objects (24)</button>
             <button class="chip" data-group="Preset" type="button">Preset (8)</button>
-            <button class="chip" data-group="Filament" type="button">Filament (5)</button>
+            <button class="chip" data-group="Filament" type="button">Filament (7)</button>
             <button class="chip" data-group="Printer" type="button">Printer (5)</button>
-            <button class="chip" data-group="View" type="button">View (4)</button>
+            <button class="chip" data-group="View" type="button">View (5)</button>
             <button class="chip" data-group="Recording" type="button">Recording (6)</button>
             <button class="chip" data-group="Plugins" type="button">Plugins (6)</button>
+            <button class="chip" data-group="AI" type="button">AI (12)</button>
             </div>
           </div>
         </div>
 
+        <div style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 6px;">
+          <code>libslic3r_automation</code> 核心层对外部 MCP 与插件始终开放全量 109 个工具；内置 AI 助手仅在消费端通过 <code>AiAssistantToolPolicy</code> 白名单启用 28 个核心工具（检测到本机 OpenSCAD 时动态追加 2 个），并显式屏蔽 8 个高危/元工具。
+        </div>
         <div id="toolCountBar" style="font-size: 13px; color: var(--text-muted); margin-bottom: 10px;">
-          当前显示 <strong id="visibleCount">85</strong> / 85 个接口
+          当前显示 <strong id="visibleCount">109</strong> / 109 个接口
         </div>
 
         <div class="tool-list" id="toolList"></div>
@@ -663,9 +683,9 @@ orca.register_operation(
       }
     ],
     "example": {
-      "offset": 0,
       "limit": 50,
-      "group": "Objects"
+      "group": "Objects",
+      "offset": 0
     }
   },
   {
@@ -717,8 +737,8 @@ orca.register_operation(
       }
     ],
     "example": {
-      "name": "plugin.demo.ping",
-      "arguments": {}
+      "arguments": {},
+      "name": "plugin.demo.ping"
     }
   },
   {
@@ -1026,9 +1046,9 @@ orca.register_operation(
       }
     ],
     "example": {
+      "window": "main",
       "max_nodes": 50,
-      "query": "Slice",
-      "window": "main"
+      "query": "Slice"
     }
   },
   {
@@ -1105,9 +1125,9 @@ orca.register_operation(
       }
     ],
     "example": {
-      "locator": "wxDialog[0]/wxCheckBox[0]",
       "window": "dialog",
-      "value": true
+      "value": true,
+      "locator": "wxDialog[0]/wxCheckBox[0]"
     }
   },
   {
@@ -1142,9 +1162,9 @@ orca.register_operation(
       }
     ],
     "example": {
-      "key": "escape",
+      "window": "dialog",
       "modifiers": [],
-      "window": "dialog"
+      "key": "escape"
     }
   },
   {
@@ -1334,10 +1354,10 @@ orca.register_operation(
       }
     ],
     "example": {
-      "selection_only": false,
-      "path": "C:\\\\models\\\\plate.stl",
       "format": "stl",
-      "overwrite": true
+      "selection_only": false,
+      "overwrite": true,
+      "path": "C:\\\\models\\\\plate.stl"
     }
   },
   {
@@ -1437,9 +1457,9 @@ orca.register_operation(
       }
     ],
     "example": {
+      "plate_index": 0,
       "timeout_s": 60,
-      "wait": true,
-      "plate_index": 0
+      "wait": true
     }
   },
   {
@@ -1474,9 +1494,9 @@ orca.register_operation(
       }
     ],
     "example": {
+      "plate_index": 0,
       "timeout_s": 120,
-      "wait": true,
-      "plate_index": 0
+      "wait": true
     }
   },
   {
@@ -1658,6 +1678,36 @@ orca.register_operation(
     }
   },
   {
+    "name": "plater_native_action",
+    "title": "Run native selection arrangement/merge/fill-bed actions",
+    "group": "Plate",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "分派工作区原生编排动作：merge_objects（合并多对象）、split_instances（拆分为独立对象）、fill_bed（铺满热床）或 fit_to_bed（缩放适配打印体积）。",
+    "description": "Dispatch native workspace actions not covered by dedicated tools: merge_objects, split_instances, fill_bed, or fit_to_bed.",
+    "returns": "{ status, action, note }",
+    "params": [
+      {
+        "name": "action",
+        "type": "enum: \"merge_objects\" | \"split_instances\" | \"fill_bed\" | \"fit_to_bed\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "action": "fill_bed",
+      "object_id": "1"
+    }
+  },
+  {
     "name": "object_list",
     "title": "List objects in project",
     "group": "Objects",
@@ -1665,9 +1715,9 @@ orca.register_operation(
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "列出模型对象及其所属托盘、实例数、体积部件数、包围盒（min/max/size）、位置/旋转(度)/缩放、耗材槽位及可选部件明细。",
+    "summary": "列出模型对象及其唯一 object_id、所属托盘、实例数、体积部件数（含 volume_id）、包围盒（min/max/size）、位置/旋转(度)/缩放、耗材槽位及可选部件明细。",
     "description": "List loaded objects with index, plate assignment, transform, bounding box, printable flag, and optional part details.",
-    "returns": "{ count, objects: [{ index, name, plate_index, instance_count, volume_count, printable, bounding_box, position, rotation_deg, scale, filament_slot, parts? }] }",
+    "returns": "{ count, objects: [{ index, object_id, name, plate_index, instance_count, volume_count, printable, bounding_box, position, rotation_deg, scale, filament_slot, parts?: [{ index, volume_id, name, type, extruder, manifold }] }] }",
     "params": [
       {
         "name": "include_parts",
@@ -1725,31 +1775,55 @@ orca.register_operation(
   },
   {
     "name": "object_add_primitive",
-    "title": "Add primitive geometry object",
+    "title": "Add primitive object or sub-part",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "在当前托盘直接创建内置几何体（cube / cylinder / sphere / slab），支持自定义尺寸与初始坐标。",
-    "description": "Add a cube, cylinder, sphere, or slab primitive mesh directly onto the active plate.",
-    "returns": "创建后的 ObjectInfo 对象详情",
+    "summary": "在当前托盘创建内置几何体（cube/cylinder/sphere/slab/cone/torus/wedge），或传入 parent_object_id 作为子部件/负零件/修改器/支撑屏蔽器添加到现有对象（可选纳入 Live Preview）。",
+    "description": "Add a cube, cylinder, sphere, slab, cone, torus, or wedge primitive (auto-centered on the active plate with bottom at Z=0 when position is omitted), or attach as a part/negative/modifier inside parent_object_id.",
+    "returns": "创建后的 ObjectInfo 或 AI 建模结果（含 object_id / volume_id / preview_steps?）",
     "params": [
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": "Optional instance_id when placing a sub-part on a specific instance."
+      },
       {
         "name": "name",
         "type": "string",
         "required": false,
-        "desc": "Optional display name for the created object."
+        "desc": "Optional display name for the created object or part."
+      },
+      {
+        "name": "parent_object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Optional parent object_id to attach as a sub-part instead of creating a new top-level object."
+      },
+      {
+        "name": "part_type",
+        "type": "enum: \"part\" | \"negative\" | \"modifier\" | \"support_blocker\" | \"support_enforcer\"",
+        "required": false,
+        "desc": "Part role when parent_object_id is set. Default 'part'."
       },
       {
         "name": "position",
         "type": "number[] (minItems=3, maxItems=3)",
         "required": false,
-        "desc": "Optional [x, y, z] bed position."
+        "desc": "Optional [x, y, z] world position in mm. Omit for standalone objects to auto-center on the active build plate with bottom at Z=0; never guess [0,0,0] (plate corner). For multi-part shapes, pass parent_object_id instead of merging separate objects."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into the AI Live Preview transaction instead of final commit."
       },
       {
         "name": "shape",
-        "type": "enum: \"cube\" | \"cylinder\" | \"sphere\" | \"slab\"",
+        "type": "enum: \"cube\" | \"cylinder\" | \"sphere\" | \"slab\" | \"cone\" | \"torus\" | \"wedge\"",
         "required": true,
         "desc": "Primitive geometry shape."
       },
@@ -1757,36 +1831,54 @@ orca.register_operation(
         "name": "size_mm",
         "type": "number | array",
         "required": false,
-        "desc": "Uniform size in mm (number) or [x, y, z] dimensions in mm. Default 20."
+        "desc": "Uniform size in mm (number) or [x, y, z] dimensions in mm. Default 20 (or [20, 20, 5] for slab)."
       }
     ],
     "example": {
-      "shape": "cube",
-      "name": "CalibrationCube",
+      "name": "CalibrationCone",
+      "shape": "cone",
       "size_mm": [
         20,
         20,
-        20
+        30
       ]
     }
   },
   {
     "name": "object_delete",
-    "title": "Delete objects",
+    "title": "Delete objects or sub-parts",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": true,
     "idempotent": false,
     "summary": "按 0 基对象索引数组删除一个或多个模型对象（带 Undo 快照）。",
-    "description": "Delete one or more objects from the project by 0-based object indices.",
+    "description": "Delete one or more objects by 0-based indices or object_id, or delete a specific sub-part/modifier via object_id + volume_id.",
     "returns": "{ deleted_count }",
     "params": [
       {
         "name": "indices",
         "type": "integer[] (minItems=1)",
-        "required": true,
+        "required": false,
         "desc": "0-based object indices to remove."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Optional sub-part/modifier volume_id to remove inside object_id."
       }
     ],
     "example": {
@@ -1804,13 +1896,13 @@ orca.register_operation(
     "destructive": false,
     "idempotent": false,
     "summary": "修改指定对象的显示名称。",
-    "description": "Rename an object specified by 0-based index.",
+    "description": "Rename an object specified by 0-based index or object_id.",
     "returns": "更新后的 ObjectInfo",
     "params": [
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
       },
       {
@@ -1818,6 +1910,18 @@ orca.register_operation(
         "type": "string (minLen=1)",
         "required": true,
         "desc": "New object name."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -1846,8 +1950,20 @@ orca.register_operation(
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "Source 0-based object index."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -1863,8 +1979,8 @@ orca.register_operation(
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "修改对象实例的相对平移、绝对坐标、欧拉角旋转（度）、均匀/非均匀缩放，并支持贴床（drop_to_bed）与居中（center_on_bed）。",
-    "description": "Translate, set position, rotate (degrees), scale, center on bed, or drop an object instance to the build plate.",
+    "summary": "修改对象实例的相对平移、绝对坐标、欧拉角旋转（度）、均匀/非均匀缩放与目标绝对包围盒尺寸 size_mm，并支持贴床（drop_to_bed）与居中（center_on_bed）。",
+    "description": "Translate, set position, rotate (degrees), scale, resize (size_mm), center on bed, or drop an object instance to the build plate.",
     "returns": "变换后的 ObjectInfo",
     "params": [
       {
@@ -1882,7 +1998,7 @@ orca.register_operation(
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
       },
       {
@@ -1892,10 +2008,22 @@ orca.register_operation(
         "desc": "0-based instance index. Default 0."
       },
       {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
         "name": "position",
         "type": "number[] (minItems=3, maxItems=3)",
         "required": false,
         "desc": "Absolute [x, y, z] position in mm."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       },
       {
         "name": "rotate_deg",
@@ -1910,6 +2038,12 @@ orca.register_operation(
         "desc": "Uniform scale factor (>0) or [sx, sy, sz] non-uniform scale factors."
       },
       {
+        "name": "size_mm",
+        "type": "number | array",
+        "required": false,
+        "desc": "Target absolute size in mm (uniform number or [x, y, z] bounding-box extent)."
+      },
+      {
         "name": "translate",
         "type": "number[] (minItems=3, maxItems=3)",
         "required": false,
@@ -1917,14 +2051,14 @@ orca.register_operation(
       }
     ],
     "example": {
-      "rotate_deg": [
-        0,
-        0,
-        90
-      ],
       "index": 0,
       "center_on_bed": true,
-      "drop_to_bed": true
+      "drop_to_bed": true,
+      "size_mm": [
+        40,
+        40,
+        20
+      ]
     }
   },
   {
@@ -1948,8 +2082,20 @@ orca.register_operation(
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -1966,7 +2112,7 @@ orca.register_operation(
     "destructive": false,
     "idempotent": false,
     "summary": "对指定对象或当前选中对象执行自动最优摆放朝向（Auto-Orient）。",
-    "description": "Run automatic optimal print orientation on the specified object index or current selection.",
+    "description": "Run automatic optimal print orientation on the specified object index/object_id or current selection.",
     "returns": "{ oriented_count }",
     "params": [
       {
@@ -1974,6 +2120,18 @@ orca.register_operation(
         "type": "integer (>= 0)",
         "required": false,
         "desc": "Optional 0-based object index. Omit to use current selection."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -1995,7 +2153,7 @@ orca.register_operation(
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
       },
       {
@@ -2003,6 +2161,18 @@ orca.register_operation(
         "type": "enum: \"objects\" | \"parts\"",
         "required": true,
         "desc": "Split mode: 'objects' or 'parts'."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -2078,33 +2248,45 @@ orca.register_operation(
   },
   {
     "name": "object_set_filament",
-    "title": "Assign filament slot to object or part",
+    "title": "Assign physical or mixed filament slot to object or part",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "为整个对象或指定子部件（part_index）分配 1 基耗材/挤出头槽位。",
-    "description": "Assign a 1-based filament/extruder slot to an entire object or a specific sub-part (part_index).",
+    "summary": "为整个对象或指定子部件（part_index）分配 1 基物理或 Snapmaker 混合耗材 ID（1..64）。",
+    "description": "Assign a 1-based physical or mixed filament ID (1..64) to an entire object or a specific sub-part (part_index).",
     "returns": "更新后的 ObjectInfo",
     "params": [
       {
         "name": "filament_slot",
-        "type": "integer (>= 1)",
+        "type": "integer (>= 1, <= 64)",
         "required": true,
-        "desc": "1-based filament/extruder slot."
+        "desc": "1-based physical or mixed filament slot/ID."
       },
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
       },
       {
         "name": "part_index",
         "type": "integer (>= 0)",
         "required": false,
         "desc": "Optional 0-based part/volume index."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -2141,10 +2323,10 @@ orca.register_operation(
       "index": 0,
       "ranges": [
         {
-          "max_z": 10,
           "values": {
             "layer_height": "0.12"
           },
+          "max_z": 10,
           "min_z": 0
         }
       ]
@@ -2165,8 +2347,20 @@ orca.register_operation(
       {
         "name": "index",
         "type": "integer (>= 0)",
-        "required": true,
+        "required": false,
         "desc": "0-based object index."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
       }
     ],
     "example": {
@@ -2194,6 +2388,496 @@ orca.register_operation(
     ],
     "example": {
       "index": 0
+    }
+  },
+  {
+    "name": "object_set_part_type",
+    "title": "Convert object sub-part role",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "将指定对象子部件在实心零件（part）、负零件（negative）、修改器（modifier）、支撑屏蔽（support_blocker）与支撑加强（support_enforcer）间转换（可选 preview=true）。",
+    "description": "Convert an existing volume/part role to model part, negative volume, parameter modifier, support blocker, or support enforcer.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "type",
+        "type": "enum: \"part\" | \"negative\" | \"modifier\" | \"support_blocker\" | \"support_enforcer\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "2",
+      "object_id": "1",
+      "type": "modifier"
+    }
+  },
+  {
+    "name": "object_text",
+    "title": "Add or edit embossed/engraved 3D text on an object",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "在模型指定平面添加可编辑原生凹凸/雕刻文字（不传 volume_id），或替换修改已有文字部件（传入 volume_id，可选 preview=true）。",
+    "description": "Add editable native raised/engraved text on a flat surface (omit volume_id), or replace an existing native text part (pass volume_id).",
+    "returns": "{ operation, object_id, volume_id, preview_steps? }",
+    "params": [
+      {
+        "name": "bold",
+        "type": "boolean",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "depth_mm",
+        "type": "number (>= 0.1, <= 50)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "face",
+        "type": "enum: \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "height_mm",
+        "type": "number (>= 0.5, <= 200)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "mode",
+        "type": "enum: \"raised\" | \"engraved\"",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "offset_mm",
+        "type": "number[] (minItems=2, maxItems=2)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "rotation_degrees",
+        "type": "number (>= -360, <= 360)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "text",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Existing text volume_id to edit; omit to add a new text part."
+      }
+    ],
+    "example": {
+      "depth_mm": 1.0,
+      "object_id": "1",
+      "height_mm": 6.0,
+      "mode": "raised",
+      "face": "top",
+      "text": "SNAP"
+    }
+  },
+  {
+    "name": "object_paint_surface",
+    "title": "Paint mesh facets for color, support, seam, or fuzzy skin",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按面法向和/或世界包围盒批量涂绘颜色、支撑（enforce/block）、接缝或模糊皮肤三角面（可选 preview=true）。",
+    "description": "Paint whole mesh triangles selected by face direction and/or world bounding box on color, support, seam, or fuzzy_skin channels.",
+    "returns": "{ operation, object_id, painted_facets?, preview_steps? }",
+    "params": [
+      {
+        "name": "angle_degrees",
+        "type": "number (>= 0, <= 90)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "box_max_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "box_min_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "channel",
+        "type": "enum: \"color\" | \"support\" | \"seam\" | \"fuzzy_skin\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "face",
+        "type": "enum: \"all\" | \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "filament_id",
+        "type": "integer (>= 1, <= 64)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "state",
+        "type": "enum: \"paint\" | \"enforce\" | \"block\" | \"erase\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Part volume_id (optional when object has a sole volume)."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "face": "bottom",
+      "channel": "support",
+      "state": "enforce",
+      "angle_degrees": 35
+    }
+  },
+  {
+    "name": "object_boolean",
+    "title": "Boolean union, difference, or intersection between object parts",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "对同一对象的两个部件执行并集（union）、差集（difference）或交集（intersection）布尔运算，并消耗 other_volume_id（可选 preview=true）。",
+    "description": "Combine two parts of the same object via union, difference, or intersection (consumes other_volume_id).",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "mode",
+        "type": "enum: \"union\" | \"difference\" | \"intersection\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "other_volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "2",
+      "object_id": "1",
+      "other_volume_id": "3",
+      "mode": "difference"
+    }
+  },
+  {
+    "name": "object_simplify",
+    "title": "Simplify object part mesh triangles",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "使用二次误差网格简化算法按 1%..95% 缩减部件三角面片数（可选 preview=true）。",
+    "description": "Reduce a part mesh's triangle count by reduction_percent (1..95) using quadric edge collapse.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "reduction_percent",
+        "type": "number (>= 1, <= 95)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Part volume_id (optional when object has a sole volume)."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "reduction_percent": 50
+    }
+  },
+  {
+    "name": "object_cut",
+    "title": "Cut an object with a world-space plane",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按世界坐标平面（position_mm + normal）切分对象，保留上侧（upper）、下侧（lower）或双侧（both，可选 preview=true）。",
+    "description": "Slice an object along a world-space plane defined by position_mm and normal, keeping both, upper, or lower pieces.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "keep",
+        "type": "enum: \"both\" | \"upper\" | \"lower\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "normal",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "position_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "position_mm": [
+        0,
+        0,
+        10
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "keep": "both"
+    }
+  },
+  {
+    "name": "object_add_feature_modifier",
+    "title": "Create a feature-targeted local parameter modifier",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "围绕 model_features_detect 返回的缓存 feature_id 创建贴合棱柱（mesh）或包围盒（box）局部修改器并应用局部工艺参数（可选 preview=true）。",
+    "description": "Build a box or conforming mesh modifier around a cached feature_id from model_features_detect and apply local per-region settings.",
+    "returns": "{ operation, object_id, volume_id, settings, preview_steps? }",
+    "params": [
+      {
+        "name": "feature_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "margin_mm",
+        "type": "number (>= 0, <= 20)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "settings",
+        "type": "object",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "shape",
+        "type": "enum: \"box\" | \"mesh\"",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "settings": {
+        "wall_loops": 4
+      },
+      "object_id": "1",
+      "feature_id": "overhang-1",
+      "shape": "mesh",
+      "margin_mm": 1.0
+    }
+  },
+  {
+    "name": "object_set_modifier_settings",
+    "title": "Edit settings on an existing modifier volume",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "修改已有修改器部件（volume_id）上的局部覆盖参数，传 null 可删除对应键（可选 preview=true）。",
+    "description": "Update or clear (with null) per-region settings on a modifier volume_id.",
+    "returns": "{ operation, object_id, settings, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "settings",
+        "type": "object",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "4",
+      "object_id": "1",
+      "settings": {
+        "sparse_infill_density": "60%"
+      }
     }
   },
   {
@@ -2294,11 +2978,11 @@ orca.register_operation(
       }
     ],
     "example": {
-      "category": "process",
       "keys": [
         "layer_height",
         "sparse_infill_density"
-      ]
+      ],
+      "category": "process"
     }
   },
   {
@@ -2333,11 +3017,11 @@ orca.register_operation(
       }
     ],
     "example": {
-      "category": "process",
       "values": {
         "sparse_infill_density": "20%",
         "layer_height": "0.2"
-      }
+      },
+      "category": "process"
     }
   },
   {
@@ -2378,8 +3062,8 @@ orca.register_operation(
       }
     ],
     "example": {
-      "category": "process",
       "name": "My High Speed Profile",
+      "category": "process",
       "detach": false
     }
   },
@@ -2464,9 +3148,9 @@ orca.register_operation(
     ],
     "example": {
       "limit": 20,
+      "include_meta": true,
       "category": "process",
-      "query": "support",
-      "include_meta": true
+      "query": "support"
     }
   },
   {
@@ -2501,10 +3185,10 @@ orca.register_operation(
       }
     ],
     "example": {
-      "category": "process",
       "keys": [
         "layer_height"
-      ]
+      ],
+      "category": "process"
     }
   },
   {
@@ -2515,9 +3199,9 @@ orca.register_operation(
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "列出当前配置的 1 基耗材槽位列表（预设名、#RRGGBB 颜色、材料类型、厂商）及全局/矩阵冲刷参数。",
-    "description": "List active 1-based filament slots with their assigned preset, hex colour, material type, vendor, and flushing volumes.",
-    "returns": "{ count, flush_multiplier, flush_volumes_matrix, filaments: [{ slot, preset, colour, type, vendor }] }",
+    "summary": "列出当前配置的 1 基物理耗材槽位列表（预设名、#RRGGBB 颜色、材料类型、厂商）、Snapmaker mixed_filaments 混合配方及冲刷参数。",
+    "description": "List active 1-based filament slots with preset, hex colour, material type, vendor, flushing volumes, and Snapmaker mixed_filaments recipes.",
+    "returns": "{ count, flush_multiplier, flush_volumes_matrix, filaments: [{ slot, preset, colour, type, vendor }], mixed_filaments?: [...] }",
     "params": [],
     "example": {}
   },
@@ -2634,6 +3318,145 @@ orca.register_operation(
     }
   },
   {
+    "name": "filament_create_mix",
+    "title": "Create a Snapmaker mixed filament recipe",
+    "group": "Filament",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "基于物理耗材成分与总和为 100 的百分比创建 Snapmaker 混合挤出配方，支持 layer_cycle/simple/渐变模式及可选自动指派到对象或部件（可选 preview=true）。",
+    "description": "Create a Snapmaker mixed filament recipe from physical components and percentages, supporting layer_cycle/simple/gradient and optional object assignment.",
+    "returns": "{ operation, mix_id?, object_id?, preview_steps? }",
+    "params": [
+      {
+        "name": "components",
+        "type": "integer[] (minItems=2, maxItems=16)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "distribution",
+        "type": "enum: \"layer_cycle\" | \"simple\"",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient",
+        "type": "boolean",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient_end_percent",
+        "type": "number (>= 0, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient_start_percent",
+        "type": "number (>= 0, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "pattern",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "percentages",
+        "type": "integer[] (minItems=2, maxItems=16)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "percentages": [
+        60,
+        40
+      ],
+      "components": [
+        1,
+        2
+      ],
+      "distribution": "simple"
+    }
+  },
+  {
+    "name": "filament_match_color",
+    "title": "Solve and create a mixed filament matching a target RGB colour",
+    "group": "Filament",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "根据当前已加载物理耗材自动求解最接近目标 #RRGGBB 的混合挤出配方并创建，可选指派给指定对象或部件（可选 preview=true）。",
+    "description": "Solve a Snapmaker color-mixing recipe from loaded physical filaments to match target #RRGGBB and optionally assign it to object_id/volume_id.",
+    "returns": "{ operation, mix_id?, approximate_color?, preview_steps? }",
+    "params": [
+      {
+        "name": "color",
+        "type": "string (minLen=7)",
+        "required": true,
+        "desc": "Target #RRGGBB hex colour."
+      },
+      {
+        "name": "max_component_percent",
+        "type": "integer (>= 50, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "min_component_percent",
+        "type": "integer (>= 0, <= 50)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "color": "#F97316"
+    }
+  },
+  {
     "name": "printer_list_models",
     "title": "List available printer models & presets",
     "group": "Printer",
@@ -2671,8 +3494,8 @@ orca.register_operation(
       }
     ],
     "example": {
-      "vendor": "Snapmaker",
-      "limit": 20
+      "limit": 20,
+      "vendor": "Snapmaker"
     }
   },
   {
@@ -2792,9 +3615,9 @@ orca.register_operation(
       }
     ],
     "example": {
-      "tab": "prepare",
+      "zoom_to": "bed",
       "camera": "iso",
-      "zoom_to": "bed"
+      "tab": "prepare"
     }
   },
   {
@@ -2867,6 +3690,42 @@ orca.register_operation(
     }
   },
   {
+    "name": "gizmo_open",
+    "title": "Open an interactive 3D gizmo editor or native tool dialog",
+    "group": "View",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "交接打开 19 种原生 3D 交互编辑器或弹窗之一（move/rotate/scale/lay_flat/cut/boolean/supports/seam/fuzzy_skin/color_paint/text/svg/measure/assembly/simplify/brim_ears/variable_layers/color_mixing/repair）。",
+    "description": "Hand off to a native 3D interactive editor (move, rotate, scale, lay_flat, cut, boolean, supports, seam, fuzzy_skin, color_paint, text, svg, measure, assembly, simplify, brim_ears, variable_layers, color_mixing, repair).",
+    "returns": "{ status, editor, requires_interaction }",
+    "params": [
+      {
+        "name": "editor",
+        "type": "enum: \"move\" | \"rotate\" | \"scale\" | \"lay_flat\" | \"cut\" | \"boolean\" | \"supports\" | \"seam\" | \"fuzzy_skin\" | \"color_paint\" | \"text\" | \"svg\" | \"measure\" | \"assembly\" | \"simplify\" | \"brim_ears\" | \"variable_layers\" | \"color_mixing\" | \"repair\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "editor": "supports",
+      "object_id": "1"
+    }
+  },
+  {
     "name": "window_screenshot",
     "title": "Capture window screenshot",
     "group": "Recording",
@@ -2910,9 +3769,9 @@ orca.register_operation(
       }
     ],
     "example": {
+      "max_dim": 1280,
       "include_image": true,
-      "target": "main",
-      "max_dim": 1280
+      "target": "main"
     }
   },
   {
@@ -2953,9 +3812,9 @@ orca.register_operation(
       }
     ],
     "example": {
+      "target": "main",
       "overwrite": true,
-      "path": "C:\\\\temp\\\\snapmaker_view.png",
-      "target": "main"
+      "path": "C:\\\\temp\\\\snapmaker_view.png"
     }
   },
   {
@@ -3138,8 +3997,8 @@ orca.register_operation(
     ],
     "example": {
       "wait_s": 15,
-      "plugin_key": "mcp_demo_plugin",
-      "enabled": true
+      "enabled": true,
+      "plugin_key": "mcp_demo_plugin"
     }
   },
   {
@@ -3238,6 +4097,370 @@ orca.register_operation(
       "overwrite": false,
       "path": "C:\\\\plugins\\\\my_plugin.py"
     }
+  },
+  {
+    "name": "knowledge_search",
+    "title": "Search Snapmaker printing knowledge base",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "检索内置 Snapmaker 知识库（机型规格、常见打印缺陷排查、校准指南与错误码说明），自动倾向当前所选 Snapmaker 机型。",
+    "description": "Search bundled Snapmaker machine specifications, calibration, materials, error codes, and print-failure troubleshooting knowledge.",
+    "returns": "{ results: [{ id, title, summary, machines, category, settings, facts, sources }] }",
+    "params": [
+      {
+        "name": "category",
+        "type": "enum: \"machine\" | \"troubleshooting\" | \"maintenance\" | \"calibration\" | \"setting\" | \"material\" | \"software\" | \"safety\"",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "limit",
+        "type": "integer (>= 1, <= 10)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "machine",
+        "type": "enum: \"u1\" | \"j1\" | \"artisan\" | \"snapmaker2\" | \"any\" | \"all\"",
+        "required": false,
+        "desc": "Defaults to the active printer plus machine-independent entries. any: machine-independent only; all: every machine."
+      },
+      {
+        "name": "query",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "English keywords: symptoms, components, error codes, settings or materials."
+      }
+    ],
+    "example": {
+      "limit": 5,
+      "machine": "u1",
+      "query": "stringing"
+    }
+  },
+  {
+    "name": "model_features_detect",
+    "title": "Detect geometric printing features on an object",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "对当前构建托盘指定对象执行切片前几何特征检测（悬垂分级、桥接、浮空、薄壁、孔洞、窄缝、尖角、平面与文字）。",
+    "description": "Detect pre-slice geometric printing features (overhangs, bridges, floating areas, thin walls, holes, narrow gaps, flat tops, sharp edges, etc.) on an active-plate object.",
+    "returns": "{ object_id, instance_id, features: [{ id, kind, bounding_box, measurements }] }",
+    "params": [
+      {
+        "name": "kinds",
+        "type": "string[]",
+        "required": false,
+        "desc": "Optional list of feature kinds to filter."
+      },
+      {
+        "name": "limit",
+        "type": "integer (>= 1, <= 50)",
+        "required": false,
+        "desc": "Maximum features per kind (1..50)."
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "Model object ID on the active plate."
+      }
+    ],
+    "example": {
+      "limit": 8,
+      "object_id": "1"
+    }
+  },
+  {
+    "name": "slice_context_get",
+    "title": "Inspect current plate slice and Z-height toolpath band",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "读取当前激活托盘的切片新鲜度、分挤出角色耗时/耗材与警告，并可选围绕指定 Z 高度带抽样刀路参数（速度/风扇/温度/体积流量）。",
+    "description": "Inspect active-plate slice freshness, extrusion breakdown, print warnings, and optionally sample toolpaths around height_mm.",
+    "returns": "{ status, plate_index, slice_id?, duration, roles, toolpaths?, print_warnings? }",
+    "params": [
+      {
+        "name": "height_mm",
+        "type": "number (>= 0, <= 100000)",
+        "required": false,
+        "desc": "Optional Z height to inspect, in mm above the bed."
+      },
+      {
+        "name": "max_moves",
+        "type": "integer (>= 0, <= 80)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "radius_mm",
+        "type": "number (>= 0.01, <= 20)",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "height_mm": 10.0,
+      "radius_mm": 0.5,
+      "sample_moves": 20
+    }
+  },
+  {
+    "name": "gcode_read",
+    "title": "Read bounded lines from active slice G-code",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "按有效切片 ID 分段读取当前切片 G-code 指定行区间源码（单次最多 200 行 / 64 KiB，禁止任意路径）。",
+    "description": "Read a numbered excerpt (up to 200 lines / 64 KiB) from the active plate's current slice G-code verified by slice_id.",
+    "returns": "{ status, slice_id, start_line, lines: [{ line, text }] }",
+    "params": [
+      {
+        "name": "line_count",
+        "type": "integer (>= 1, <= 200)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "slice_id",
+        "type": "string",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "start_line",
+        "type": "integer (>= 1, <= 1000000000)",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "line_count": 60,
+      "start_line": 1,
+      "slice_id": "plate0-slice"
+    }
+  },
+  {
+    "name": "model_get_source",
+    "title": "Read OpenSCAD source of a generated object",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "读取当前会话中通过 OpenSCAD 生成的指定对象源码与部件名称。",
+    "description": "Read the recorded OpenSCAD code and name of an AI-generated object created during the current session.",
+    "returns": "{ object_id, volume_id, name, code }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "ID of the generated object."
+      }
+    ],
+    "example": {
+      "object_id": "1"
+    }
+  },
+  {
+    "name": "model_generate_openscad",
+    "title": "Generate or rebuild a 3D model from OpenSCAD code",
+    "group": "AI",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "在受限 OpenSCAD 沙箱（禁用 include/use/import，带内存与超时限制）执行建模脚本，并将生成网格导入当前托盘或原地重建已有生成部件。",
+    "description": "Execute sandboxed OpenSCAD code (no external file imports/includes) and add or rebuild the mesh on the active build plate.",
+    "returns": "{ status, object_id, volume_id, name, size_mm, triangles, summary, messages, seconds, preview_steps? }",
+    "params": [
+      {
+        "name": "code",
+        "type": "string",
+        "required": true,
+        "desc": "Complete OpenSCAD program in millimetres with +Z up that produces one 3D solid. Define every module and function inline."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": true,
+        "desc": "Short object name shown in the object list."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": true,
+        "desc": "Empty for a new object, or the ID of an object made by generate_model to rebuild it in place."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "Default false. If true, record the generated or rebuilt model into the shared AI Live Preview for Apply/Dismiss/Revert."
+      }
+    ],
+    "example": {
+      "code": "difference() { cylinder(h=8, d=20, $fn=48); translate([0,0,-1]) cylinder(h=10, d=8, $fn=32); }",
+      "name": "Spacer"
+    }
+  },
+  {
+    "name": "ai_context_snapshot",
+    "title": "Capture complete AI model, settings, and preview snapshot",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "一次采集完整的模型层级上下文（model_context）、指定作用域工艺配置快照（print_context）、共享实时预览状态（preview）与 18 项 keep_default 受保护键清单。",
+    "description": "Capture stable object/part/instance model_context, scoped print_context (with read_only and keep_default_settings), and live preview status.",
+    "returns": "{ model_context, print_context?, settings_unavailable?, preview, keep_default_settings }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Optional target object ID when scope='object'."
+      },
+      {
+        "name": "scope",
+        "type": "enum: \"object\" | \"process\" | \"filament\"",
+        "required": false,
+        "desc": "Settings edit scope."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "scope": "object"
+    }
+  },
+  {
+    "name": "settings_propose",
+    "title": "Validate and apply protected AI print setting changes",
+    "group": "AI",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "以 Object/Process/Filament 作用域（禁写 Printer）校验并应用参数修改，遇 18 项 keep_default 参数未获确认时返回 keep_default_confirmation_required 不阻塞界面，并支持 preview=true 纳入 Live Preview。",
+    "description": "Apply validated print setting changes under Object, Process, or Filament scope (printer settings stay read-only), enforcing 18 keep_default protections without blocking UI dialogs.",
+    "returns": "{ status, scope, object_id, changed_keys, applied, preview }",
+    "params": [
+      {
+        "name": "changes",
+        "type": "object[] (minItems=1)",
+        "required": true,
+        "desc": "Array of {key, value} setting updates matching catalog types."
+      },
+      {
+        "name": "confirm_keep_default",
+        "type": "string[]",
+        "required": false,
+        "desc": "List of keep_default setting keys explicitly approved by the user to override."
+      },
+      {
+        "name": "explanation",
+        "type": "string",
+        "required": false,
+        "desc": "Optional summary of why these changes are proposed."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Target object_id when scope='object' (inferred if plate has a sole object)."
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "scope",
+        "type": "enum: \"object\" | \"process\" | \"filament\"",
+        "required": false,
+        "desc": "Target settings scope ('object', 'process', or 'filament')."
+      }
+    ],
+    "example": {
+      "changes": [
+        {
+          "value": 4,
+          "key": "wall_loops"
+        }
+      ],
+      "preview": true,
+      "scope": "object"
+    }
+  },
+  {
+    "name": "preview_status",
+    "title": "Inspect shared AI Live Preview transaction state",
+    "group": "AI",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "查询当前共享 AI Live Preview 事务状态（none/pending/applied/changed_manually）、步数与可用操作标志。",
+    "description": "Query whether an AI Live Preview transaction is none, pending, applied, or changed_manually, including accumulated step count.",
+    "returns": "{ state, steps, can_apply, can_dismiss, can_revert, changed_by? }",
+    "params": [],
+    "example": {}
+  },
+  {
+    "name": "preview_apply",
+    "title": "Accept pending AI Live Preview changes",
+    "group": "AI",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "提交确认当前 pending 状态的全部 AI Live Preview 累积改动。",
+    "description": "Commit all accumulated steps in the active pending AI Live Preview transaction (remains revertible until subsequent external edits).",
+    "returns": "{ ok, state, steps, can_apply, can_dismiss, can_revert }",
+    "params": [],
+    "example": {}
+  },
+  {
+    "name": "preview_dismiss",
+    "title": "Dismiss pending AI Live Preview and restore checkpoint",
+    "group": "AI",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "放弃当前 pending 状态的 AI Live Preview 并原子恢复预览前的模型、混合配方与三类预设。",
+    "description": "Restore models, mixed filaments, and presets back to the pre-preview checkpoint if not externally modified.",
+    "returns": "{ ok, state, steps, can_apply, can_dismiss, can_revert }",
+    "params": [],
+    "example": {}
+  },
+  {
+    "name": "preview_revert",
+    "title": "Revert an applied AI Live Preview checkpoint",
+    "group": "AI",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "将已 Apply 且之后未发生外部/手工改动的 AI Live Preview 回退至检查点前状态。",
+    "description": "Revert a previously applied AI Live Preview back to its pre-preview checkpoint when no external edits occurred afterward.",
+    "returns": "{ ok, state, steps, can_apply, can_dismiss, can_revert }",
+    "params": [],
+    "example": {}
   }
 ];
 
@@ -3284,8 +4507,77 @@ orca.register_operation(
         .replace(/"/g, "&quot;");
     }
 
+    const AI_ADDED_TOOLS = new Set([
+      "knowledge_search", "model_features_detect", "slice_context_get", "gcode_read",
+      "model_get_source", "model_generate_openscad", "ai_context_snapshot", "settings_propose",
+      "preview_status", "preview_apply", "preview_dismiss", "preview_revert",
+      "object_set_part_type", "object_text", "object_paint_surface", "object_boolean",
+      "object_simplify", "object_cut", "object_add_feature_modifier", "object_set_modifier_settings",
+      "filament_create_mix", "filament_match_color", "gizmo_open", "plater_native_action"
+    ]);
+
+    const UPSTREAM_AI_ENHANCED_TOOLS = new Set([
+      "object_list", "object_add_primitive", "object_delete", "object_rename",
+      "object_clone", "object_transform", "object_mirror", "object_auto_orient",
+      "object_split", "object_set_filament", "object_fix", "filament_list"
+    ]);
+
+    const AI_ASSISTANT_CORE_ALLOW = new Set([
+      "ai_context_snapshot", "settings_list", "settings_propose", "plate_slice",
+      "slice_context_get", "gcode_read", "knowledge_search", "model_features_detect",
+      "preview_status", "object_add_primitive", "object_transform", "object_clone",
+      "object_delete", "object_rename", "object_split", "object_set_filament",
+      "object_set_part_type", "object_text", "object_paint_surface", "object_boolean",
+      "object_simplify", "object_cut", "object_add_feature_modifier", "object_set_modifier_settings",
+      "filament_create_mix", "filament_match_color", "gizmo_open", "plater_native_action"
+    ]);
+
+    const AI_ASSISTANT_OPENSCAD_ALLOW = new Set([
+      "model_generate_openscad", "model_get_source"
+    ]);
+
+    const AI_ASSISTANT_HARD_DENY = new Set([
+      "preview_apply", "preview_dismiss", "preview_revert", "undo", "redo",
+      "tool_list", "tool_describe", "tool_call"
+    ]);
+
+    function classifyTool(t) {
+      let originKey = "upstream";
+      let originLabel = "上游 MCP";
+      let originCls = "badge-blue";
+      if (AI_ADDED_TOOLS.has(t.name)) {
+        originKey = "ai-added";
+        originLabel = "AI 助手新增";
+        originCls = "badge-purple";
+      } else if (UPSTREAM_AI_ENHANCED_TOOLS.has(t.name)) {
+        originKey = "upstream-enhanced";
+        originLabel = "上游 MCP · AI 增强";
+        originCls = "badge-teal";
+      }
+
+      let aiKey = "external-only";
+      let aiLabel = "仅外部 MCP / 插件";
+      let aiCls = "badge-muted";
+      if (AI_ASSISTANT_CORE_ALLOW.has(t.name)) {
+        aiKey = "ai-enabled";
+        aiLabel = "内置 AI 助手启用";
+        aiCls = "badge-green";
+      } else if (AI_ASSISTANT_OPENSCAD_ALLOW.has(t.name)) {
+        aiKey = "ai-openscad";
+        aiLabel = "内置 AI 助手启用 (OpenSCAD)";
+        aiCls = "badge-teal";
+      } else if (AI_ASSISTANT_HARD_DENY.has(t.name)) {
+        aiKey = "ai-denied";
+        aiLabel = "AI 助手显式屏蔽";
+        aiCls = "badge-red";
+      }
+
+      return { originKey, originLabel, originCls, aiKey, aiLabel, aiCls };
+    }
+
     let activeGroup = "all";
     let activeGuard = "all";
+    let activeOrigin = "all";
     let searchTerm = "";
 
     function selectGroup(grp) {
@@ -3301,6 +4593,15 @@ orca.register_operation(
       const q = searchTerm.trim().toLowerCase();
 
       const filtered = TOOLS.filter((t) => {
+        const meta = classifyTool(t);
+        if (activeOrigin !== "all") {
+          if (activeOrigin === "upstream" && meta.originKey !== "upstream" && meta.originKey !== "upstream-enhanced") return false;
+          if (activeOrigin === "upstream-enhanced" && meta.originKey !== "upstream-enhanced") return false;
+          if (activeOrigin === "ai-added" && meta.originKey !== "ai-added") return false;
+          if (activeOrigin === "ai-enabled" && meta.aiKey !== "ai-enabled" && meta.aiKey !== "ai-openscad") return false;
+          if (activeOrigin === "ai-denied" && meta.aiKey !== "ai-denied") return false;
+          if (activeOrigin === "external-only" && meta.aiKey !== "external-only") return false;
+        }
         if (activeGroup !== "all" && t.group !== activeGroup) return false;
         if (activeGuard === "Destructive") {
           if (!t.destructive) return false;
@@ -3310,6 +4611,7 @@ orca.register_operation(
         if (q) {
           const hay = [
             t.name, t.title, t.group, t.guard, t.summary, t.description, t.returns,
+            meta.originLabel, meta.aiLabel,
             ...(t.params || []).map((p) => p.name + " " + p.type + " " + p.desc)
           ].join(" ").toLowerCase();
           if (!hay.includes(q)) return false;
@@ -3324,8 +4626,11 @@ orca.register_operation(
       }
 
       listEl.innerHTML = filtered.map((t, idx) => {
+        const meta = classifyTool(t);
         const guardBadgeCls = t.guard === "Inspect" ? "badge-green" : (t.guard === "Recover" ? "badge-purple" : "badge-amber");
         const badges = [
+          `<span class="badge ${meta.originCls}">${escapeHtml(meta.originLabel)}</span>`,
+          `<span class="badge ${meta.aiCls}">${escapeHtml(meta.aiLabel)}</span>`,
           `<span class="badge badge-blue">${escapeHtml(t.group)}</span>`,
           `<span class="badge ${guardBadgeCls}">Guard: ${escapeHtml(t.guard)}</span>`,
           t.readOnly ? `<span class="badge badge-green">Read-Only</span>` : `<span class="badge badge-amber">Write / Action</span>`,
@@ -3416,6 +4721,14 @@ orca.register_operation(
 
     document.querySelectorAll("#sidebarGroups a[data-jump-group]").forEach((a) => {
       a.addEventListener("click", () => selectGroup(a.dataset.jumpGroup));
+    });
+
+    document.querySelectorAll("#originChips .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        activeOrigin = chip.dataset.origin;
+        document.querySelectorAll("#originChips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+        renderTools();
+      });
     });
 
     document.querySelectorAll("#guardChips .chip").forEach((chip) => {

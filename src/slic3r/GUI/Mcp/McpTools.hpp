@@ -17,5 +17,7 @@ void register_printer_tools(Automation::CommandCatalog& catalog);
 void register_view_tools(Automation::CommandCatalog& catalog);
 void register_recording_tools(Automation::CommandCatalog& catalog);
 void register_plugin_tools(Automation::CommandCatalog& catalog);
+void register_ai_tools(Automation::CommandCatalog& catalog);
+void register_ai_model_tools(Automation::CommandCatalog& catalog);
 
 }}} // namespace Slic3r::GUI::Mcp

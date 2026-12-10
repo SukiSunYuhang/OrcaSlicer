@@ -212,6 +212,8 @@
 #include "filamentsync/SyncFilamentColorDialog.hpp"
 
 #include "app_common/SentryWrapper.hpp"
+#include "AIPrintAssistantDialog.hpp"
+#include "Operations/AiPreviewOps.hpp"
 #include <chrono>
 
 using boost::optional;
@@ -10391,13 +10393,21 @@ struct Plater::priv
     {
         std::function<void()> on_close;
         bool                  shown{true};
+        bool                  destroy_on_close{true};
     };
     std::map<wxWindow*, DockPane> m_dock_panes;
+    wxWindow*                     m_ai_assistant{nullptr};
+    std::unique_ptr<Ops::AiPreviewSession> m_ai_preview_session;
     bool dock_pane_visible(const DockPane& dock_pane, const wxAuiPaneInfo& pane) const;
     void add_dock_pane(wxWindow* window, const std::string& name, const wxString& caption, const std::string& dock,
-                       const wxSize& size, std::function<void()> on_close);
+                       const wxSize& size, std::function<void()> on_close, bool destroy_on_close = true,
+                       bool caption_visible = true);
     void remove_dock_pane(wxWindow* window);
     void show_dock_pane(wxWindow* window, bool show);
+    void toggle_ai_print_assistant();
+    bool is_ai_print_assistant_shown() const;
+    void suspend_ai_print_assistant();
+    void update_ai_print_assistant_theme();
 
     bool is_view3D_layers_editing_enabled() const { return (current_panel == view3D) && view3D->get_canvas3d()->is_layers_editing_enabled(); }
 
@@ -10701,6 +10711,8 @@ struct Plater::priv
     PrintPrepareData            m_print_job_data;
     bool                        inside_snapshot_capture() { return m_prevent_snapshots != 0; }
     int                         process_completed_with_error { -1 }; //-1 means no error
+    Plater::NativeCheckResult   last_validation;
+    Plater::NativeCheckResult   last_slicing;
     mutable std::atomic<bool>   m_cached_incompatible_mixed{false};
 
     //BBS: project
@@ -10828,6 +10840,7 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
     , collapse_toolbar(GLToolbar::Normal, "Collapse")
     //BBS :partplatelist construction
     , partplate_list(this->q, &model)
+    , m_ai_preview_session(std::make_unique<Ops::AiPreviewSession>())
 {
     m_is_dark = wxGetApp().app_config->get("dark_color_mode") == "1";
 
@@ -10936,6 +10949,12 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         const auto     it     = m_dock_panes.find(window);
         if (it == m_dock_panes.end())
             return;
+        if (!it->second.destroy_on_close) {
+            it->second.shown = false;
+            if (it->second.on_close)
+                it->second.on_close();
+            return;
+        }
         std::function<void()> on_close = std::move(it->second.on_close);
         m_dock_panes.erase(it);
         if (on_close)
@@ -11588,7 +11607,8 @@ bool Plater::priv::dock_pane_visible(const DockPane& dock_pane, const wxAuiPaneI
 }
 
 void Plater::priv::add_dock_pane(wxWindow* window, const std::string& name, const wxString& caption, const std::string& dock,
-                                 const wxSize& size, std::function<void()> on_close)
+                                 const wxSize& size, std::function<void()> on_close, bool destroy_on_close,
+                                 bool caption_visible)
 {
     const wxString base_name   = wxString::FromUTF8(name);
     wxString       unique_name = base_name;
@@ -11597,7 +11617,15 @@ void Plater::priv::add_dock_pane(wxWindow* window, const std::string& name, cons
 
     const wxSize  pixels = q->FromDIP(size);
     wxAuiPaneInfo info;
-    info.Name(unique_name).Caption(caption).BestSize(pixels).FloatingSize(pixels).DestroyOnClose(true);
+    info.Name(unique_name)
+        .Caption(caption)
+        .CaptionVisible(caption_visible)
+        .CloseButton(caption_visible)
+        .BestSize(pixels)
+        .FloatingSize(pixels)
+        .DestroyOnClose(destroy_on_close);
+    if (!caption_visible)
+        info.TopDockable(false).BottomDockable(false).Floatable(false);
     if (dock == "left")
         info.Left();
     else if (dock == "bottom")
@@ -11612,7 +11640,9 @@ void Plater::priv::add_dock_pane(wxWindow* window, const std::string& name, cons
     const std::string saved = aui_pane_layout_entry(wxGetApp().app_config->get("window_layout"), unique_name.utf8_string());
     if (!saved.empty()) {
         m_aui_mgr.LoadPaneInfo(wxString::FromUTF8(saved), info);
-        info.Caption(caption).DestroyOnClose(true).Show();
+        info.Caption(caption).CaptionVisible(caption_visible).CloseButton(caption_visible).DestroyOnClose(destroy_on_close).Show();
+        if (!caption_visible)
+            info.Dock().TopDockable(false).BottomDockable(false).Floatable(false);
     }
 
     if ((m_aui_mgr.GetFlags() & wxAUI_MGR_ALLOW_FLOATING) == 0) {
@@ -11621,11 +11651,59 @@ void Plater::priv::add_dock_pane(wxWindow* window, const std::string& name, cons
             info.Right();
     }
 
-    const DockPane& dock_pane = m_dock_panes[window] = DockPane{std::move(on_close)};
+    const DockPane& dock_pane = m_dock_panes[window] = DockPane{std::move(on_close), true, destroy_on_close};
     info.Show(dock_pane_visible(dock_pane, info));
     m_aui_mgr.AddPane(window, info);
     m_aui_mgr.track_docked_size(window);
     m_aui_mgr.Update();
+}
+
+void Plater::priv::toggle_ai_print_assistant()
+{
+    if (!m_ai_assistant) {
+        m_ai_assistant  = create_ai_print_assistant(q, q, [this] { toggle_ai_print_assistant(); });
+        wxWindow* panel = m_ai_assistant;
+        // wxWindowDestroyEvent propagates from child widgets up to m_ai_assistant (e.g. clearing messages in New chat
+        // or closing modal dialogs parented to it). Ignore child destructions and let the event continue propagating.
+        m_ai_assistant->Bind(wxEVT_DESTROY, [this, panel](wxWindowDestroyEvent& evt) {
+            if (evt.GetEventObject() == panel && m_ai_assistant == panel)
+                m_ai_assistant = nullptr;
+            evt.Skip();
+        });
+        add_dock_pane(m_ai_assistant, "ai_assistant", _L("AI Assistant"), "right", wxSize(400, 640),
+                      [this] {
+                          suspend_ai_print_assistant();
+                          set_current_canvas_as_dirty();
+                      },
+                      /*destroy_on_close=*/false, /*caption_visible=*/false);
+        set_current_canvas_as_dirty();
+        return;
+    }
+    const bool shown = is_ai_print_assistant_shown();
+    if (shown)
+        suspend_ai_print_assistant();
+    show_dock_pane(m_ai_assistant, !shown);
+    set_current_canvas_as_dirty();
+}
+
+bool Plater::priv::is_ai_print_assistant_shown() const
+{
+    if (!m_ai_assistant)
+        return false;
+    const auto it = m_dock_panes.find(m_ai_assistant);
+    return it != m_dock_panes.end() && it->second.shown;
+}
+
+void Plater::priv::suspend_ai_print_assistant()
+{
+    if (m_ai_assistant)
+        Slic3r::GUI::suspend_ai_print_assistant(m_ai_assistant);
+}
+
+void Plater::priv::update_ai_print_assistant_theme()
+{
+    if (m_ai_assistant)
+        Slic3r::GUI::update_ai_print_assistant_theme(m_ai_assistant);
 }
 
 void Plater::priv::remove_dock_pane(wxWindow* window)
@@ -13852,6 +13930,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
         // update string by type
         q->post_process_string_object_exception(err);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": validate err=%1%, warning=%2%")%err.string%warning.string;
+        last_validation = {partplate_list.get_curr_plate_index(), err.string.empty() ? "ok" : "error", err.string, warning.string};
 
         if (err.string.empty()) {
             // Pass a warning from validation and either show a notification,
@@ -13928,6 +14007,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
         actualize_object_warnings(*this->background_process.current_print());
         show_warning_dialog = false;
         process_completed_with_error = -1;
+        last_slicing = {};
     }
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", Line %1%: was_running = %2%, running %3%, invalidated=%4%, return_state=%5%, internal_cancel=%6%")
@@ -15459,6 +15539,7 @@ void Plater::priv::on_slicing_began()
     if(!m_slice_timing_active)
         m_slice_start_time    = std::chrono::steady_clock::now();
     m_slice_timing_active = true;
+    last_slicing          = {partplate_list.get_curr_plate_index(), "running"};
     clear_warnings();
     notification_manager->close_notification_of_type(NotificationType::SignDetected);
     notification_manager->close_notification_of_type(NotificationType::ExportFinished);
@@ -15592,6 +15673,9 @@ void Plater::priv::on_process_completed(SlicingProcessCompletedEvent &evt)
     }
     const auto [error_message, error_object_ids] =
         evt.error() ? evt.format_error_message() : std::pair<std::string, std::vector<size_t>>{};
+    last_slicing = {partplate_list.get_curr_plate_index(), evt.error() ? "error" : evt.cancelled() ? "cancelled" : "finished"};
+    if (evt.error())
+        last_slicing.error = error_message;
     {
         auto ctx = evt.lifecycle_context();
         if (ctx.source.empty())
@@ -20432,14 +20516,20 @@ Sidebar::DockingState Plater::get_sidebar_docking_state() const { return p->get_
 void Plater::reset_window_layout() { p->reset_window_layout(); }
 
 void Plater::add_dock_pane(wxWindow* window, const std::string& name, const wxString& caption, const std::string& dock,
-                           const wxSize& size, std::function<void()> on_close)
+                           const wxSize& size, std::function<void()> on_close, bool destroy_on_close)
 {
-    p->add_dock_pane(window, name, caption, dock, size, std::move(on_close));
+    p->add_dock_pane(window, name, caption, dock, size, std::move(on_close), destroy_on_close);
 }
 
 void Plater::remove_dock_pane(wxWindow* window) { p->remove_dock_pane(window); }
 
 void Plater::show_dock_pane(wxWindow* window, bool show) { p->show_dock_pane(window, show); }
+
+void Plater::toggle_ai_print_assistant() { p->toggle_ai_print_assistant(); }
+bool Plater::is_ai_print_assistant_shown() const { return p->is_ai_print_assistant_shown(); }
+void Plater::suspend_ai_print_assistant() { p->suspend_ai_print_assistant(); }
+void Plater::update_ai_print_assistant_theme() { p->update_ai_print_assistant_theme(); }
+Ops::AiPreviewSession& Plater::ai_preview_session() { return *p->m_ai_preview_session; }
 
 //BBS
 void Plater::select_curr_plate_all() { p->select_curr_plate_all(); }
@@ -24606,6 +24696,7 @@ void Plater::validate_current_plate(bool& model_fits, bool& validate_error)
         // update string by type
         post_process_string_object_exception(err);
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": validate err=%1%, warning=%2%, model_fits %3%")%err.string%warning.string %model_fits;
+        p->last_validation = {p->partplate_list.get_curr_plate_index(), err.string.empty() ? "ok" : "error", err.string, warning.string};
 
         if (err.string.empty()) {
             // Print::validate() passed, but GUI-layer blockers (filament temp
@@ -24998,6 +25089,14 @@ bool Plater::is_background_process_slicing() const
 {
     return p->m_is_slicing;
 }
+
+bool Plater::is_background_process_running() const
+{
+    return p->background_process.running();
+}
+
+Plater::NativeCheckResult Plater::last_validation_result() const { return p->last_validation; }
+Plater::NativeCheckResult Plater::last_slicing_result() const { return p->last_slicing; }
 
 //BBS: update slicing context
 void Plater::update_slicing_context_to_current_partplate()

@@ -355,6 +355,19 @@ set(lisbslic3r_sources
     PrintBase.cpp
     PrintBase.hpp
     PrintConfig.cpp
+    ai_assistant/AIPrintAssistant.cpp
+    ai_assistant/AISliceTools.cpp
+    ai_assistant/AISliceTools.hpp
+    ai_assistant/AIKnowledgeBase.cpp
+    ai_assistant/AIKnowledgeBase.hpp
+    ai_assistant/AIModelTools.cpp
+    ai_assistant/AIModelTools.hpp
+    ai_assistant/AIGeneratedModel.cpp
+    ai_assistant/AIGeneratedModel.hpp
+    ai_assistant/AIModelFeatures.cpp
+    ai_assistant/AIModelFeatures.hpp
+    ai_assistant/AIPrintAssistantCatalog.cpp
+    ai_assistant/AIPrintAssistant.hpp
     PrintConfig.hpp
     SlicingPipeline.cpp
     SlicingPipeline.hpp

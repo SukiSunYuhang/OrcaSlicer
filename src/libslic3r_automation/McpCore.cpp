@@ -36,6 +36,12 @@ void McpCore::leave()
         m_threads_cv.notify_all();
 }
 
+void McpCore::set_mutate_observer(MutateObserver observer)
+{
+    std::lock_guard<std::mutex> lock(m_observer_mutex);
+    m_mutate_observer = std::move(observer);
+}
+
 void McpCore::shutdown()
 {
     {
@@ -166,6 +172,19 @@ ToolResult McpCore::call(const std::string& tool, const nlohmann::json& raw_args
             m_jobs.finish(job_id, res);
             log_activity(origin, command->key, res, dur, args);
             m_mutate_busy.store(false);
+            if (!res.is_error) {
+                MutateObserver obs;
+                {
+                    std::lock_guard<std::mutex> lock(m_observer_mutex);
+                    obs = m_mutate_observer;
+                }
+                if (obs) {
+                    try {
+                        obs(command->key, origin);
+                    } catch (...) {
+                    }
+                }
+            }
             leave();
         }).detach();
     } catch (const std::exception& ex) {

@@ -4,6 +4,8 @@
 #include "libslic3r_automation/McpArguments.hpp"
 #include "slic3r/GUI/Mcp/NativeCommands.hpp"
 
+#include <cstdlib>
+#include <fstream>
 #include <set>
 #include <string>
 
@@ -42,7 +44,7 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "project_export",
         "project_get_settings",
         "project_set_settings",
-        // Plate (10)
+        // Plate (11)
         "plate_list",
         "plate_arrange",
         "plate_slice",
@@ -53,7 +55,8 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "plate_get_settings",
         "plate_set_settings",
         "plate_slice_stats",
-        // Objects (16)
+        "plater_native_action",
+        // Objects (24)
         "object_list",
         "object_select",
         "object_add_primitive",
@@ -70,6 +73,14 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "object_set_height_ranges",
         "object_fix",
         "object_reload_from_disk",
+        "object_set_part_type",
+        "object_text",
+        "object_paint_surface",
+        "object_boolean",
+        "object_simplify",
+        "object_cut",
+        "object_add_feature_modifier",
+        "object_set_modifier_settings",
         // Preset (8)
         "preset_list",
         "preset_select",
@@ -79,23 +90,26 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "settings_set",
         "settings_list",
         "settings_reset",
-        // Filament (5)
+        // Filament (7)
         "filament_list",
         "filament_add",
         "filament_delete",
         "filament_set_colour",
         "filament_set_flushing",
+        "filament_create_mix",
+        "filament_match_color",
         // Printer (5)
         "printer_list_models",
         "printer_list_devices",
         "printer_select_device",
         "printer_status",
         "printer_test_host",
-        // View (4)
+        // View (5)
         "view_set",
         "view_get",
         "window_list",
         "window_set",
+        "gizmo_open",
         // Recording (6)
         "window_screenshot",
         "window_save_screenshot",
@@ -110,9 +124,23 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "plugin_uninstall",
         "plugin_refresh",
         "plugin_install_local",
+        // AI (12)
+        "knowledge_search",
+        "model_features_detect",
+        "slice_context_get",
+        "gcode_read",
+        "model_get_source",
+        "model_generate_openscad",
+        "ai_context_snapshot",
+        "settings_propose",
+        "preview_status",
+        "preview_apply",
+        "preview_dismiss",
+        "preview_revert",
     };
 
     const auto& listed = catalog.commands();
+    REQUIRE(expected.size() == 109);
     REQUIRE(listed.size() >= expected.size());
 
     std::set<std::string> seen;
@@ -149,5 +177,66 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         const auto recover = catalog.find(key);
         REQUIRE(recover != nullptr);
         REQUIRE(recover->guard == Slic3r::Automation::CommandGuard::Recover);
+    }
+
+    // Verify semantic enhancements on existing tools and zero-overlap AI/model tools.
+    const auto* xform = catalog.find("object_transform");
+    REQUIRE(xform != nullptr);
+    REQUIRE(xform->input_schema["properties"].contains("size_mm"));
+    REQUIRE(xform->input_schema["properties"].contains("object_id"));
+    REQUIRE(xform->input_schema["properties"].contains("preview"));
+
+    const auto* del_obj = catalog.find("object_delete");
+    REQUIRE(del_obj != nullptr);
+    REQUIRE(del_obj->input_schema["properties"].contains("object_id"));
+    REQUIRE(del_obj->input_schema["properties"].contains("volume_id"));
+    REQUIRE(del_obj->input_schema["properties"].contains("preview"));
+
+    for (const char* key : {"object_clone", "object_rename", "object_mirror", "object_split", "object_set_filament"}) {
+        const auto* cmd = catalog.find(key);
+        REQUIRE(cmd != nullptr);
+        REQUIRE(cmd->input_schema["properties"].contains("object_id"));
+        REQUIRE(cmd->input_schema["properties"].contains("preview"));
+    }
+
+    const auto* add_prim = catalog.find("object_add_primitive");
+    REQUIRE(add_prim != nullptr);
+    REQUIRE(add_prim->input_schema["properties"].contains("parent_object_id"));
+    REQUIRE(add_prim->input_schema["properties"].contains("part_type"));
+    REQUIRE(add_prim->input_schema["properties"].contains("preview"));
+
+    const auto* set_fil = catalog.find("object_set_filament");
+    REQUIRE(set_fil != nullptr);
+    REQUIRE(set_fil->input_schema["properties"]["filament_slot"]["maximum"] == 64);
+
+    const auto* propose = catalog.find("settings_propose");
+    REQUIRE(propose != nullptr);
+    REQUIRE(propose->input_schema["properties"].contains("confirm_keep_default"));
+    REQUIRE(propose->input_schema["properties"].contains("preview"));
+
+    const auto* gen_scad = catalog.find("model_generate_openscad");
+    REQUIRE(gen_scad != nullptr);
+    REQUIRE(gen_scad->input_schema["properties"].contains("preview"));
+
+    if (const char* dump_path = std::getenv("ORCA_DUMP_TOOLS_JSON"); dump_path && *dump_path) {
+        nlohmann::json tools_arr = nlohmann::json::array();
+        for (const auto& cmd : listed) {
+            if (!cmd.listed)
+                continue;
+            tools_arr.push_back({
+                {"name", cmd.key},
+                {"title", cmd.title},
+                {"description", cmd.description},
+                {"inputSchema", cmd.input_schema},
+                {"annotations",
+                 {{"readOnlyHint", cmd.read_only},
+                  {"destructiveHint", cmd.destructive},
+                  {"idempotentHint", cmd.idempotent},
+                  {"openWorldHint", cmd.open_world}}},
+            });
+        }
+        std::ofstream ofs(dump_path, std::ios::binary | std::ios::trunc);
+        REQUIRE(ofs.good());
+        ofs << tools_arr.dump(2);
     }
 }

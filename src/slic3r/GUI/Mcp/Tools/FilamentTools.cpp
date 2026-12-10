@@ -1,8 +1,12 @@
 #include "slic3r/GUI/Mcp/McpTools.hpp"
 
+#include "libslic3r/ai_assistant/AIModelTools.hpp"
 #include "libslic3r_automation/CommandTypes.hpp"
+#include "slic3r/GUI/AIModelTools.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Mcp/OpsAdapter.hpp"
 #include "slic3r/GUI/Operations/FilamentOps.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -44,7 +48,7 @@ void register_filament_tools(Automation::CommandCatalog& catalog)
     list_cmd.key         = "filament_list";
     list_cmd.title       = "List filament slots";
     list_cmd.group       = "Filament";
-    list_cmd.description = "List active 1-based filament slots with their assigned preset, hex colour, material type, vendor, and flushing volumes.";
+    list_cmd.description = "List active 1-based filament slots with preset, hex colour, material type, vendor, flushing volumes, and Snapmaker mixed_filaments recipes.";
     list_cmd.listed      = true;
     list_cmd.read_only   = true;
     list_cmd.idempotent  = true;
@@ -56,6 +60,14 @@ void register_filament_tools(Automation::CommandCatalog& catalog)
             if (!res)
                 throw refusal_to_failure(res.refusal());
             out = serialize_filament_list(res.value());
+            if (Plater* plater = wxGetApp().plater()) {
+                try {
+                    const auto mctx = ai_model_context(*plater, false);
+                    if (mctx.data.contains("mixed_filaments"))
+                        out["mixed_filaments"] = mctx.data["mixed_filaments"];
+                } catch (...) {
+                }
+            }
         });
         return Automation::ToolResult::ok(std::move(out));
     };

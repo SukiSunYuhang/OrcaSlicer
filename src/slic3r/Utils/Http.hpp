@@ -81,6 +81,9 @@ public:
 	// for a GET and a POST request respectively.
 	static Http get(std::string url);
 	static Http post(std::string url);
+	// Verify TLS certificates for third-party services; do not inherit printer/
+	// account headers or forward API credentials through redirects.
+	static Http post_external(std::string url);
 	static Http put(std::string url);
 	static Http del(std::string url);
 
@@ -100,8 +103,11 @@ public:
 
 	// Sets a maximum connection timeout in seconds
 	Http& timeout_connect(long timeout);
-    // Sets a maximum total request timeout in seconds
-    Http& timeout_max(long timeout);
+	// Sets a maximum total request timeout in seconds
+	Http& timeout_max(long timeout);
+	// Abort if no body bytes arrive for timeout seconds. A slow streaming
+	// response that keeps arriving is not cut off.
+	Http& timeout_idle(long timeout);
 	// Sets a maximum size of the data that can be received.
 	// A value of zero sets the default limit, which is is 5MB.
 	Http& size_limit(size_t sizeLimit);
@@ -198,7 +204,7 @@ public:
 
 	static std::string get_filename_from_url(const std::string &url);
 private:
-	Http(const std::string &url);
+	Http(const std::string &url, bool use_extra_headers = true);
 
 	std::unique_ptr<priv> p;
 };

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -20,11 +21,15 @@ namespace Slic3r { namespace Automation {
 class McpCore : public ToolCaller
 {
 public:
+    using MutateObserver = std::function<void(const std::string& tool, const CallOrigin& origin)>;
+
     McpCore(const CommandCatalog& catalog, UiInvoker& ui, JobRegistry& jobs, ActivityLog* activity = nullptr,
             std::chrono::milliseconds reply_budget = std::chrono::seconds(45), McpJournal* journal = nullptr);
     ~McpCore() override;
 
     ToolResult call(const std::string& tool, const nlohmann::json& args, const CallOrigin& origin) override;
+
+    void set_mutate_observer(MutateObserver observer);
 
     void shutdown();
     bool drain(std::chrono::milliseconds timeout);
@@ -50,6 +55,8 @@ private:
     std::chrono::milliseconds m_reply_budget;
 
     std::atomic<bool>       m_mutate_busy{false};
+    std::mutex              m_observer_mutex;
+    MutateObserver          m_mutate_observer;
     std::mutex              m_threads_mutex;
     std::condition_variable m_threads_cv;
     int                     m_active   = 0;

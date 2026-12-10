@@ -16,6 +16,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/3DScene.hpp
     GUI/AboutDialog.cpp
     GUI/AboutDialog.hpp
+    GUI/AIModelTools.cpp
+    GUI/AIModelTools.hpp
+    GUI/AIPrintAssistantDialog.cpp
+    GUI/AIPrintAssistantDialog.hpp
     GUI/AmsMappingPopup.cpp
     GUI/AmsMappingPopup.hpp
     GUI/AMSMaterialsSetting.cpp
@@ -640,6 +644,16 @@ set(SLIC3R_GUI_SOURCES
     Utils/GatewayService.hpp
     Utils/HexFile.cpp
     Utils/HexFile.hpp
+    Utils/AIPrintAssistantProvider.cpp
+    Utils/AIPrintAssistantChat.cpp
+    Utils/AIPrintAssistantChat.hpp
+    Utils/AIOpenSCAD.cpp
+    Utils/AIOpenSCAD.hpp
+    Utils/AIPrintAssistantCredentials.cpp
+    Utils/AIPrintAssistantCredentials.hpp
+    Utils/AIChatMarkdown.cpp
+    Utils/AIChatMarkdown.hpp
+    Utils/AIPrintAssistantProvider.hpp
     Utils/Http.cpp
     Utils/Http.hpp
     Utils/InstanceID.cpp
@@ -752,6 +766,8 @@ endif()
 list(APPEND SLIC3R_GUI_SOURCES
     GUI/AgentActivityPanel.cpp
     GUI/AgentActivityPanel.hpp
+    GUI/Operations/AiPreviewOps.cpp
+    GUI/Operations/AiPreviewOps.hpp
     GUI/Operations/FilamentOps.cpp
     GUI/Operations/FilamentOps.hpp
     GUI/Operations/ObjectOps.cpp
@@ -788,6 +804,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/Mcp/UiInspector.cpp
     GUI/Mcp/UiInspector.hpp
     GUI/Mcp/Tools/AppTools.cpp
+    GUI/Mcp/Tools/AiModelMcpTools.cpp
+    GUI/Mcp/Tools/AiTools.cpp
     GUI/Mcp/Tools/CatalogTools.cpp
     GUI/Mcp/Tools/DialogTools.cpp
     GUI/Mcp/Tools/FilamentTools.cpp
@@ -952,7 +970,7 @@ target_link_libraries(libslic3r_gui libslic3r libslic3r_automation cereal::cerea
 target_link_libraries(libslic3r_gui app_common)
 
 if (MSVC)
-    target_link_libraries(libslic3r_gui Setupapi.lib)
+    target_link_libraries(libslic3r_gui Setupapi.lib bcrypt.lib crypt32.lib)
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     FIND_LIBRARY(WAYLAND_SERVER_LIBRARIES NAMES wayland-server)
     FIND_LIBRARY(WAYLAND_EGL_LIBRARIES    NAMES wayland-egl)

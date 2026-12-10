@@ -27,6 +27,8 @@ const Automation::CommandCatalog& NativeCommands::instance()
         register_view_tools(*cat);
         register_recording_tools(*cat);
         register_plugin_tools(*cat);
+        register_ai_tools(*cat);
+        register_ai_model_tools(*cat);
         cat->add_source(PluginOperations::make_command_source());
         cat->seal();
         catalog = std::move(cat);

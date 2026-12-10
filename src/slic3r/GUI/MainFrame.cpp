@@ -1051,6 +1051,7 @@ void MainFrame::shutdown(bool isRecreate)
 #endif // _WIN32
 
     if (m_plater != nullptr) {
+        m_plater->suspend_ai_print_assistant();
         m_plater->get_ui_job_worker().cancel_all();
 
         // Unbinding of wxWidgets event handling in canvases needs to be done here because on MAC,
@@ -2381,6 +2382,8 @@ void MainFrame::on_sys_color_changed()
 
     // update Plater
     wxGetApp().plater()->sys_color_changed();
+    if (m_plater)
+        m_plater->update_ai_print_assistant_theme();
     if(m_monitor)
         m_monitor->on_sys_color_changed();
     if(m_calibration)
@@ -4215,6 +4218,17 @@ void MainFrame::downloadOpenProject(const std::string& fileUrl, const std::strin
     }
 
     
+}
+
+void MainFrame::toggle_ai_print_assistant()
+{
+    if (m_plater != nullptr)
+        m_plater->toggle_ai_print_assistant();
+}
+
+bool MainFrame::is_ai_print_assistant_shown() const
+{
+    return m_plater != nullptr && m_plater->is_ai_print_assistant_shown();
 }
 
 void MainFrame::technology_changed()

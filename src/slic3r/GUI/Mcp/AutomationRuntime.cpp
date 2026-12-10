@@ -2,6 +2,8 @@
 
 #include "NativeCommands.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/Operations/AiPreviewOps.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
 #include <wx/thread.h>
 
@@ -57,6 +59,19 @@ void AutomationRuntime::start()
     m_invoker    = std::make_unique<Automation::UiInvoker>(*m_dispatcher);
     m_core       = std::make_unique<Automation::McpCore>(NativeCommands::instance(), *m_invoker, m_jobs, &m_activity,
                                                        std::chrono::seconds(45), &m_journal);
+    m_core->set_mutate_observer([](const std::string& tool, const Automation::CallOrigin& origin) {
+        if (origin.source == "ai_preview_internal" ||
+            tool == "preview_apply" || tool == "preview_dismiss" || tool == "preview_revert")
+            return;
+        if (wxTheApp == nullptr || wxGetApp().is_closing())
+            return;
+        wxGetApp().CallAfter([tool]() {
+            if (wxTheApp == nullptr || wxGetApp().is_closing())
+                return;
+            if (Plater* plater = wxGetApp().plater())
+                plater->ai_preview_session().invalidate_if_externally_edited(*plater, tool);
+        });
+    });
     m_started    = true;
 }
 

@@ -23,6 +23,7 @@ enum class PrimitiveShape
 struct ObjectPartSummary
 {
     std::size_t index = 0;
+    std::string volume_id;
     std::string name;
     std::string type;
     int         extruder = 0;
@@ -32,6 +33,7 @@ struct ObjectPartSummary
 struct ObjectInfo
 {
     std::size_t                    index          = 0;
+    std::string                    object_id;
     std::string                    name;
     int                            plate_index    = -1;
     std::size_t                    instance_count = 0;
@@ -55,6 +57,7 @@ struct ObjectTransformArgs
     std::optional<std::array<double, 3>> position;
     std::optional<std::array<double, 3>> rotate_deg;
     std::optional<std::array<double, 3>> scale;
+    std::optional<std::array<double, 3>> size_mm;
     bool                                 drop_to_bed    = false;
     bool                                 center_on_bed  = false;
 };

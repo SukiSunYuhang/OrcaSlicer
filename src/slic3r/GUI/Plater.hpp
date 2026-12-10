@@ -70,6 +70,10 @@ namespace UndoRedo {
 
 namespace GUI {
 
+namespace Ops {
+class AiPreviewSession;
+}
+
 class MainFrame;
 class ConfigOptionsGroup;
 class ObjectSettings;
@@ -467,11 +471,17 @@ public:
     void reset_window_layout();
 
     // Adds a window beside the 3D view. dock is "left", "right", "bottom" or "float".
-    // on_close runs once when the user closes the pane. size is in DIP.
+    // on_close runs when the user closes the pane. size is in DIP.
     void add_dock_pane(wxWindow* window, const std::string& name, const wxString& caption, const std::string& dock,
-                       const wxSize& size, std::function<void()> on_close);
+                       const wxSize& size, std::function<void()> on_close, bool destroy_on_close = true);
     void remove_dock_pane(wxWindow* window);
     void show_dock_pane(wxWindow* window, bool show);
+
+    void toggle_ai_print_assistant();
+    bool is_ai_print_assistant_shown() const;
+    void suspend_ai_print_assistant();
+    void update_ai_print_assistant_theme();
+    Ops::AiPreviewSession& ai_preview_session();
 
     // Called after the Preferences dialog is closed and the program settings are saved.
     // Update the UI based on the current preferences.
@@ -820,8 +830,19 @@ public:
     int select_sliced_plate(int plate_index);
     //BBS: set bed positions
     void set_bed_position(Vec2d& pos);
+    // Most recent native validation and slicing results, for read-only consumers
+    // such as the print assistant. plate_index stays -1 until something is recorded.
+    struct NativeCheckResult
+    {
+        int         plate_index = -1;
+        std::string status; // validation: "ok" or "error"; slicing: "running", "finished", "error" or "cancelled"
+        std::string error, warning;
+    };
+    NativeCheckResult last_validation_result() const;
+    NativeCheckResult last_slicing_result() const;
     //BBS: is the background process slicing currently
     bool is_background_process_slicing() const;
+    bool is_background_process_running() const;
     //BBS: update slicing context
     void update_slicing_context_to_current_partplate();
     //BBS: show object info

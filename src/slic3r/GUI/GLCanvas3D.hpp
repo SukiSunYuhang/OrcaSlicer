@@ -573,6 +573,8 @@ private:
     mutable IMToolbar m_sel_plate_toolbar;
     mutable GLToolbar m_assemble_view_toolbar;
     mutable IMReturnToolbar m_return_toolbar;
+    float                                 m_ai_assistant_tab_hover{0.f};
+    std::chrono::steady_clock::time_point m_ai_assistant_tab_time;
     std::unique_ptr<GLToolbarBackgroundTextureCache> m_toolbarBackgroundTextureCache;
     std::unique_ptr<GLSubTextureBindRenderer> m_subTextureBindRenderer;
     mutable float m_paint_toolbar_width;
@@ -1316,6 +1318,7 @@ private:
     void _render_imgui_select_plate_toolbar();
     void _render_assemble_view_toolbar() const;
     void _render_return_toolbar() const;
+    void _render_ai_assistant_tab();
     void _render_separator_toolbar_right() const;
     void _render_separator_toolbar_left() const;
     void _render_collapse_toolbar() const;

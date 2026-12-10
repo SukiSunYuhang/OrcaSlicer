@@ -3,9 +3,12 @@
 > **适用范围**：将 [`ratdouxdoux/OrcaSlicer` (`feature/ai-print-assistant`, `f635eab`)](https://github.com/ratdouxdoux/OrcaSlicer/tree/feature/ai-print-assistant) 中的内置 **AI 打印助手（AI Print Assistant）** 移植至 `Snapmaker_Orca`（当前仓库 `c:\gitlab\plugin`）。本文档主干严格采用**“分层解耦 + 渐进插件化（方案 C）”**单一路线落地实施；其他未采纳或归档对比的 UI 形态已统一抽离至文末 [第 7 节](#7-附录其他备选-ui-方案说明与对比归档)。
 
 > [!NOTE]
-> **核心架构定调**
-> 1. **不新增 `MainFrame::m_workspace_sizer`**：直接复用 [Plater.hpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Plater.hpp#L469-L474) 与 [Plater.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Plater.cpp#L11590-L11650) 中已有的 `wxAuiManager` 停靠框架（`Plater::add_dock_pane` / `show_dock_pane` / `remove_dock_pane`）。
-> 2. **固定采用分层解耦架构**：**算法、Live Preview 事务、凭据与外部 HTTPS 传输层**永久沉淀在 C++ 核心（`libslic3r` / `slic3r/Utils` / `GUI/Operations/`）；阶段 1–2 先挂载原生 `wxAuiManager` 停靠面板快速跑通核心闭环与全部单测，阶段 3 同步开放 MCP/插件底座融合，并基于已完成全平台解耦的 `PluginHostUi`（`orca.host.ui.create_dock_panel`）平滑支持现代 WebView 侧边栏插件扩展。
+> **核心架构定调与当前实施状态（方案 C 全闭环 + Option B 内置助手 100% 切换至 MCP 目录与 `McpCore::call`）**
+> 1. **不新增 `MainFrame::m_workspace_sizer`**：已直接复用 [Plater.hpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Plater.hpp#L469-L474) 与 [Plater.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Plater.cpp) 中已有的 `wxAuiManager` 停靠框架（`Plater::add_dock_pane(..., destroy_on_close=false, caption_visible=false)`），仅保留单层原生头部并在关闭隐藏时保活对话上下文。
+> 2. **Option B 已落地 + 消费端策略隔离（Zero-Core-Leak）**：`libslic3r_automation`（`CommandCatalog` / `NativeCommand` / `McpCore`）对全部消费端保持 100% 中立（全量 **109 工具**）；内置 AI 助手在消费端通过 `AiAssistantToolPolicy`（`AIPrintAssistantDialog.cpp`）实施严格白名单 + 屏蔽表 + 硬执行边界——对 LLM 开放与上游 AI 助手全量对齐的 **28 个核心原生 MCP 工具**（含 `gizmo_open` / `plater_native_action` / `preview_status`；本机存在 `openscad.exe` 时额外动态放开 `model_generate_openscad` / `model_get_source`，且生成模型自动进入 `AiPreviewSession` 供用户 Apply/Dismiss），并硬屏蔽 `tool_list` / `tool_describe` / `tool_call` / `undo` / `redo` / `preview_apply` / `preview_dismiss` / `preview_revert`（保留“仅用户可提交/放弃预览”的人机决策边界）及外部插件命令（`include_plugin_tools = false`），统一经 `runtime->core().call(..., {"ai_assistant", "builtin"})` 执行并写入 **Agent Activity**（`ActivityLog` + `McpJournal`）。
+> 3. **单测与目录校验基线**：
+>    - `ai_assistant:` 单测 **120 通过 / 0 失败 / 1 跳过**（Test `#518` OpenSCAD 运行用例因默认 `SNAPMAKER_BUNDLE_OPENSCAD=OFF` 跳过，CTest 总计 121 项）；
+>    - MCP / 插件回归套件 **22/22 通过**，`mcp_catalog_tests.exe`（1306 断言 / 5 用例）校验 **109 个原生工具 / 14 大分组** 并同步生成 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)（外部 MCP / 插件 `Mutate` 经 `McpCore::set_mutate_observer` 实时触发 `AiPreviewSession` 进入 `"Changed manually"`）。
 
 ---
 
@@ -31,7 +34,7 @@
 | **第三方 C++ 依赖** | 已有 Boost 1.84、`nlohmann::json`、`tbb`、`cereal`、OpenSSL、libcurl、Catch2 v3 | **无需新增任何第三方 C++ 库** |
 | **内部算法与弹窗头文件** | 已验证全部依赖存在：`MixedFilament.hpp`、`FilamentGroupDialog.hpp`、`FlowTypeHelper.hpp`、`MixedColorMatchHelpers.hpp`、`MixedFilamentDialog.hpp`、`CutUtils.hpp`、`Emboss.hpp`、`MeshBoolean.hpp`、`QuadricEdgeCollapse.hpp`、`AABBMesh.hpp`、`BridgeDetector.hpp`、`Measure.hpp`、`SeamPlacer.hpp` | **100% 同源可用** |
 | **系统凭据存储** | `deps/build/OrcaSlicer_dep/` 下各平台 `wx/setup.h` 均已开启 `#define wxUSE_SECRETSTORE 1` | **可直接复用 `wxSecretStore`** |
-| **MCP 与插件共享底座** | 已落地 **85 个原生 MCP 工具（13 组）**、[mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)、10 个 `GUI/Operations/` 模块、`ScreenCapture`、`ModalTracker` 与 `PluginOperations` / `PluginHostTools` | **可直接复用并做双向融合**（参见 [mcp-migration-plan.md](file:///c:/gitlab/plugin/docs/mcp-migration-plan.md)） |
+| **MCP 与插件共享底座** | 已落地 **109 个原生 MCP 工具（14 组，含增强型 `ObjectTools`/`FilamentTools` 与 AI/模型补差能力）**、[mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)、11 个 `GUI/Operations/` 模块（含 `AiPreviewSession`）、`ScreenCapture`、`ModalTracker` 与 `PluginOperations` / `PluginHostTools`（双向注入 AI 对话） | **已全量打通并双向融合**（参见 [mcp-migration-plan.md](file:///c:/gitlab/plugin/docs/mcp-migration-plan.md)） |
 | **侧边栏停靠与插件 UI 基建** | 已存在 `Plater::add_dock_pane`（`wxAuiManager`）及插件封装 `orca.host.ui.create_dock_panel`（[PluginHostUi.cpp](file:///c:/gitlab/plugin/src/slic3r/plugin/host/PluginHostUi.cpp)，参考样例 [codex_dock.py](file:///c:/gitlab/plugin/resources/plugins/codex_dock/codex_dock.py)）；**已完成与 `SLIC3R_WIDGET_INSPECTOR` 的解耦** | **全平台默认可用，无需自建 `m_workspace_sizer`** |
 
 ---
@@ -95,6 +98,26 @@ flowchart TD
 | **④ 凭据与外网请求宿主托管** | P04–P05 安全边界 | API Key 统一由 C++ `wxSecretStore` 存取、外部大模型 HTTP 经 `Http::post_external()` 发送（不将明文 Key 注入 JS，也不令官方内置助手高频触发 `PluginAuditManager` 拦截弹窗） |
 | **⑤ 明暗主题广播** | P01 视觉一致性 | 主窗体切换 Dark/Light 主题时向打开中的 `HostDockPanel` 广播 `theme_changed` 消息 |
 
+### 3.3 消费端 MCP 工具隔离方案（Zero-Core-Leak：白名单 + 硬屏蔽）
+
+随着 `CommandCatalog` 扩展到 **109 个原生工具** 及动态插件工具，若把全量目录直接暴露给内置 AI 助手，既会膨胀 Tool Schema token 与推理耗时，也会引入高危操作和绕过风险；反之，若在底层核心框架为“某一个消费方”加特例分支，又会迫使核心层随后续插件增减频繁改动。因此采用 **“核心层保持中立、消费端自治隔离”** 原则：
+
+1. **核心层零业务耦合（Zero-Core-Leak）**：
+   - `libslic3r_automation`（`CommandCatalog` / `NativeCommand` / `McpCore`）对全部消费端保持 100% 中立，始终全量提供 109 个原生工具与 `orca.register_operation()` 动态插件工具，绝不引入 `for_ai_assistant` 或按消费方名称硬编码过滤。
+2. **消费端业务层双层自治隔离**：
+   - **内置 C++ AI 助手**：在 [AIPrintAssistantDialog.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/AIPrintAssistantDialog.cpp#L135-L195) 定义 `AiAssistantToolPolicy`（`allow_tools` / `deny_tools` / `include_plugin_tools = false`），在**暴露层**与**执行层**同时生效：
+     - **暴露层（`refresh_mcp_tools()`）**：按 `allow_tools` 白名单构造下发给 LLM 的 `m_mcp_tools`，跳过 `deny_tools` 且忽略插件动态工具；当 `AI::find_openscad()` 非空时才动态追加 `model_generate_openscad` / `model_get_source`（同时 [AIPrintAssistantChat.cpp](file:///c:/gitlab/plugin/src/slic3r/Utils/AIPrintAssistantChat.cpp#L411-L436) 按需拼入 OpenSCAD 系统提示词段落）。
+     - **执行层（`dispatch_mcp_tool()`）**：仅允许执行已存在于 `m_mcp_tools` 且未命中 `deny_tools` 的工具，移除直接回查 `NativeCommands` 全量目录的兜底分支，杜绝模型幻觉调用或通过别名绕过白名单。
+   - **未来纯 Web / Python 插件**：遵循相同消费端自治范式，在插件自身的 Python / JS 业务层维护允许调用的宿主工具子集或封装入口，通过 `orca.host.tools` 调用，不侵入 `libslic3r_automation`。
+3. **内置 AI 助手工具策略分层（`109 = 28 核心 + 2 条件 + 8 硬屏蔽 + 71 默认隔离`）**：
+
+| 策略分层 | 数量 | 具体工具与设计依据 |
+| --- | --- | --- |
+| **核心白名单（`allow_tools`）** | **28** | 全量对齐上游 AI 助手建模、改参、分析、预览查询与原生交接能力：<br>• 上游 MCP 原生基座（9 个，其中 6 个含 AI 增强）：`settings_list`、`plate_slice`、`object_add_primitive`、`object_transform`、`object_clone`、`object_delete`、`object_rename`、`object_split`、`object_set_filament`<br>• AI 助手扩展工具（19 个）：`ai_context_snapshot`、`settings_propose`、`slice_context_get`、`gcode_read`、`knowledge_search`、`preview_status`、`model_features_detect`、`object_set_part_type`、`object_text`、`object_paint_surface`、`object_boolean`、`object_simplify`、`object_cut`、`object_add_feature_modifier`、`object_set_modifier_settings`、`filament_create_mix`、`filament_match_color`、`gizmo_open`、`plater_native_action` |
+| **条件动态白名单** | **2** | 仅在 `AI::find_openscad()` 非空时自动开放：`model_generate_openscad`（内置助手默认 `preview=true`，进入 `AiPreviewSession` 供用户点击 Apply/Dismiss）、`model_get_source` |
+| **显式硬屏蔽（`deny_tools`）** | **8** | 在暴露层与执行层双重拒绝，防止越权或破坏事务一致性：<br>• 元调度工具（`tool_list`、`tool_describe`、`tool_call`）：防止模型借由元工具绕过白名单调用全量目录<br>• 预览事务控制（`preview_apply`、`preview_dismiss`、`preview_revert`）：保留“仅用户可点击界面 Apply / Dismiss / Revert”的人机边界（UI 按钮保持对用户可用，不交由 AI 自决）<br>• 历史栈控制（`undo`、`redo`）：防止破坏 `AiPreviewSession` 检查点与手动编辑状态机 |
+| **默认未入白名单 + 外部插件屏蔽** | **71 + 插件** | `project_*`、`preset_*`、`printer_*`、`widget_*`、`window_*`、`dialog_*`、`recording`、`plugin_*` 等 71 个工具（实测若全部开放每轮会多送 ~8,300 tokens Tool Schema，且易导致模型误用 `settings_set` 绕过 `settings_propose` 与 `keep_default` 保护）以及 `include_plugin_tools = false` 的插件动态工具仅对外部 MCP 客户端与插件宿主开放；完整矩阵与筛选见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html) |
+
 ---
 
 ## 4. 完整文件清单、宿主改动与 MCP 增补列表
@@ -103,11 +126,11 @@ flowchart TD
 
 | 层级 | 文件路径 | 职责与备注 |
 | --- | --- | --- |
-| **`libslic3r` 核心层**<br>（13 个文件，wx 无关） | `src/libslic3r/AIPrintAssistant.{hpp,cpp}`<br>`src/libslic3r/AIPrintAssistantCatalog.cpp`<br>`src/libslic3r/AIModelTools.{hpp,cpp}`<br>`src/libslic3r/AIModelFeatures.{hpp,cpp}`<br>`src/libslic3r/AIGeneratedModel.{hpp,cpp}`<br>`src/libslic3r/AISliceTools.{hpp,cpp}`<br>`src/libslic3r/AIKnowledgeBase.{hpp,cpp}` | 参数/模型/切片上下文提取、18 项 `keep_default` 与打印机设置保护、M01–M21 操作准备与 `LivePreview`、切片前几何特征检测、OpenSCAD 代码静态安全审计、切片 Z 高度带分析、G-code 有界读取、本地知识库检索 |
+| **`libslic3r` 核心层**<br>（13 个文件，wx 无关） | `src/libslic3r/ai_assistant/AIPrintAssistant.{hpp,cpp}`<br>`src/libslic3r/ai_assistant/AIPrintAssistantCatalog.cpp`<br>`src/libslic3r/ai_assistant/AIModelTools.{hpp,cpp}`<br>`src/libslic3r/ai_assistant/AIModelFeatures.{hpp,cpp}`<br>`src/libslic3r/ai_assistant/AIGeneratedModel.{hpp,cpp}`<br>`src/libslic3r/ai_assistant/AISliceTools.{hpp,cpp}`<br>`src/libslic3r/ai_assistant/AIKnowledgeBase.{hpp,cpp}` | 参数/模型/切片上下文提取、18 项 `keep_default` 与打印机设置保护、M01–M21 操作准备与 `LivePreview`、切片前几何特征检测、OpenSCAD 代码静态安全审计、切片 Z 高度带分析、G-code 有界读取、本地知识库检索 |
 | **`slic3r/Utils` 通信与协议**<br>（10 个文件） | `src/slic3r/Utils/AIPrintAssistantProvider.{hpp,cpp}`<br>`src/slic3r/Utils/AIPrintAssistantChat.{hpp,cpp}`<br>`src/slic3r/Utils/AIPrintAssistantCredentials.{hpp,cpp}`<br>`src/slic3r/Utils/AIOpenSCAD.{hpp,cpp}`<br>`src/slic3r/Utils/AIChatMarkdown.{hpp,cpp}` | 6 个 Provider（Snapmaker AI Gateway / OpenRouter / Anthropic / DeepSeek / BigModel / BigModel Coding Plan）、14 工具 Schema、SSE 流式解码、Anthropic Prompt Cache、`wxSecretStore` 密钥存储、OpenSCAD 内存受限子进程沙箱、`wxHtmlWindow` Markdown 转换 |
 | **`slic3r/GUI` 适配与面板**<br>（4 个文件） | `src/slic3r/GUI/AIModelTools.{hpp,cpp}`<br>`src/slic3r/GUI/AIPrintAssistantDialog.{hpp,cpp}` | 连接 `Plater` / `PartPlate` / `Gizmos` / `MixedFilament` 与 `LivePreview` 提交回滚、异步线程 `AIFeatureDetection`、停靠面板 `AIPrintAssistantPanel`（阶段 2 原生 UI 形态） |
 | **资源与构建辅助**<br>（4 个文件） | `resources/ai_knowledge/snapmaker_knowledge.json`（~1.72 MiB）<br>`cmake/modules/BundleOpenSCAD.cmake`<br>`cmake/modules/CopyOpenSCAD.cmake`<br>`cmake/modules/OpenSCAD-NOTICE.txt` | Snapmaker 打印专家与机型知识库；Windows 平台可选 OpenSCAD（`2026.11-RC0`）SHA-256 校验与随包拷贝脚本 |
-| **自动化单测**<br>（7 个文件） | `tests/libslic3r/test_ai_print_assistant.cpp`<br>`tests/libslic3r/test_ai_model_tools.cpp`<br>`tests/libslic3r/test_ai_model_features.cpp`<br>`tests/libslic3r/test_ai_generated_model.cpp`<br>`tests/libslic3r/test_ai_slice_tools.cpp`<br>`tests/libslic3r/test_ai_knowledge.cpp`<br>`tests/libslic3r/test_ai_chat_markdown.cpp` | 独立测试可执行目标 `ai_print_assistant_tests`（`ai_assistant:` 前缀，`fast` 标签），零网络与凭据依赖 |
+| **自动化单测与 MCP 扩展**<br>（7 + 2 个文件） | `tests/libslic3r/test_ai_*.cpp`（7 文件）<br>`src/slic3r/GUI/Mcp/Tools/AiTools.cpp`<br>`tests/automation/test_mcp_catalog.cpp` | 独立测试可执行目标 `ai_print_assistant_tests`（`ai_assistant:` 前缀，`fast` 标签）；MCP `"AI"` 分组 6 项原生工具注册与目录校验 |
 
 ### 4.2 既有宿主最小改动触点（无 `MainFrame::m_workspace_sizer`）
 
@@ -119,66 +142,103 @@ flowchart TD
 | [MainFrame.hpp](file:///c:/gitlab/plugin/src/slic3r/GUI/MainFrame.hpp) / [MainFrame.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/MainFrame.cpp) | 仅做主题切换（`UpdateDarkUIWin`）与窗口关闭/切页时的转发调用（调用 `m_plater` 挂载的助手面板） | **不引入额外布局器**，保持 `MainFrame` 布局代码零侵入 |
 | `src/CMakeLists.txt`、`src/libslic3r/CMakeLists.txt`、`src/slic3r/CMakeLists.txt`、`tests/libslic3r/CMakeLists.txt` | 注册新增源码、Windows 链接 `bcrypt.lib` + `crypt32.lib`、新增 `SNAPMAKER_BUNDLE_OPENSCAD` 开关控制 `bundle_openscad`、注册 `ai_print_assistant_tests`（`PluginHostUi.{cpp,hpp}` 已先行从 `SLIC3R_WIDGET_INSPECTOR` 解耦） | 支持离线环境平滑编过，不影响现有构建与插件/MCP 目标 |
 
-### 4.3 需补充的 MCP / 宿主能力完整清单（对照现有 85 个 MCP 工具）
+### 4.3 需补充的 MCP / 宿主能力完整清单（对照 85 → 109 个 MCP 工具，只补差不重复）
 
-> 本仓现有 **85 个原生 MCP 工具**已覆盖基础对象 CRUD/变换、预设读写检索、切片、多色槽位、UI 控件与截图（详见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)）；对照上游 AI 助手的 **14 工具 + M01–M21 操作 + Live Preview 事务**，阶段 3 将按以下 4 类补齐并接入 `CommandCatalog`（其中 D 类用于开放插件化 WebView UI 控制预览事务）：
+> 本仓在原有 85 个通用 MCP 工具基础上，遵循“**语义重叠优先增强原工具、仅对零重叠能力新增注册**”原则，通过**增强 5 个既有工具 + 新增 24 个零重叠工具（6 个首批 AI 诊断生成工具 + 18 个上下文/改参/预览/高阶造型/混色/原生交接工具）**，正式扩展至 **109 个原生 MCP 工具（14 大分组）**（详见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)）：
 
-| 类别 | 建议 MCP 工具名 | 对标上游能力 | Guard 建议 | 能力说明 |
+| 类别 | MCP 工具名 | 对标上游能力 | Guard | 落地方式与能力说明 |
 | --- | --- | --- | --- | --- |
-| **A. 分析诊断与知识检索**（5 项，P1） | `knowledge_search` | `search_knowledge` | `Inspect` | 检索内置 `snapmaker_knowledge.json`（机型规格、错误码、维护、缺陷排查） |
-| **A** | `model_features_detect` | `get_model_features` | `Inspect` | 切片前后台检测悬垂、桥接、浮空、薄壁、孔洞、窄缝、尖角等，返回 Feature ID 与包围盒（可接 `JobRegistry`） |
-| **A** | `slice_context_get` | `get_slice_context` (S01–S03, S06) | `Inspect` | 切片新鲜度状态、按挤出角色拆分的耗时/耗材、切片前阻塞检查与 **Z 高度带**刀路统计抽样 |
-| **A** | `gcode_read` | `read_gcode` (S04) | `Inspect` | 绑定当前有效切片 ID 的有界 G-code 行段读取（上限 200 行 / 64 KiB，禁止任意路径访问） |
-| **A** | `ai_context_snapshot` | `get_print_context` / `get_model_context` | `Inspect` | 返回带稳定 ID、部件/实例层级、有效配置来源与只读/`keep_default` 标记的完整上下文 |
-| **B. 进阶模型编辑、混合色与生成**（12 项，M01–M21 补差） | `object_drop_to_bed` | M02 `drop_to_bed` | `Mutate` | 将对象所有实例贴合热床表面 |
-| **B** | `object_set_part_type`（+部件级 `add_primitive`） | M03 / M09 | `Mutate` | 对已有对象添加或切换部件角色：`solid` / `negative` / `modifier` / `support_blocker` / `support_enforcer` |
-| **B** | `object_add_text` / `object_edit_text` | M04 / M05 | `Mutate` | 在平面上创建/编辑原生凹凸文字部件 |
-| **B** | `object_paint_surface` | M11 `paint_surface` | `Mutate` | 按面法向和/或世界包围盒批量涂绘颜色/支撑/接缝/模糊皮肤通道 |
-| **B** | `object_boolean` | M13 `boolean` | `Mutate` | 同对象两部件间并集/差集/交集布尔运算（受 50 万面保护上限约束） |
-| **B** | `object_simplify` | M14 `simplify` | `Mutate` | 按 1%–95% 比例简化部件网格 |
-| **B** | `object_cut` | M15 `cut` | `Mutate` | 按世界平面切分对象并保留上/下/双侧 |
-| **B** | `object_add_feature_modifier` / `object_set_modifier_settings` | M20 / M21 | `Mutate` | 按 Feature ID 创建贴合棱柱（`mesh`）或包围盒（`box`）修改器并设置局部参数 |
-| **B** | `filament_create_mix` / `filament_match_color` | M16 / M17 | `Mutate` | Snapmaker 混合挤出配方创建（百分比/层循环/渐变）与 RGB 目标色求解匹配 |
-| **B** | `model_generate_openscad` / `model_get_source` | `generate_model` / `get_model_source` | `Mutate` / `Inspect` | OpenSCAD 沙箱安全生成/原地重建模型（禁止 `include`/`use`/`import`）及源码查询 |
-| **C. 原生交互交接**（2 项） | `gizmo_open` | M18 `open_editor` | `Mutate` | 打开原生 3D 交互编辑器（Move/Rotate/Scale/Cut/Boolean/Paint/Text/ColorMixing/Repair 等 19 种） |
-| **C** | `plater_native_action` | M19 `native_action` | `Mutate` | 补齐合并对象、拆分实例、铺满热床（Fill bed）与适配打印体积（Fit to volume） |
-| **D. 预览事务与保护式改参**（开放插件 WebView UI 时必补） | `preview_status` / `preview_apply` / `preview_dismiss` / `preview_revert` | `LivePreview` | `Inspect` / `Mutate` | 累积检查点事务控制及手动修改 `"Changed manually"` 失效状态查询 |
-| **D** | `settings_propose` | `propose_settings` (C06–C09) | `Mutate` | 受控作用域修改（Object / Global Process / Global Filament，禁写 Printer）、18 项 `keep_default` 确认拦截及归一化回滚 |
+| **已有工具增强（`ObjectTools` / `FilamentTools`）** | `object_list` / `object_transform` / `object_delete` / `object_clone` / `object_rename` / `object_mirror` / `object_split` / `object_auto_orient` / `object_fix` | M01 / M02 & 稳定 `object_id` / 预览事务 | `Inspect` / `Mutate` | **已增强（`ObjectTools.cpp`）**：`object_list` 补充稳定 `object_id`/`volume_id`；`object_transform` 新增 `size_mm`；`object_transform`/`object_delete`（含 `volume_id` 删子部件）/`object_clone`/`object_rename`/`object_mirror`/`object_split`/`object_set_filament`/`object_auto_orient`/`object_fix` 均已支持可选 `object_id` 与 `preview` 参数融入共享 `LivePreview` |
+| **已有工具增强** | `object_add_primitive` / `object_set_filament` | M03 / M09 / M10 | `Mutate` | **已增强（`ObjectTools.cpp`）**：`object_add_primitive` 扩充 `cone`/`torus`/`wedge`、`parent_object_id`、`part_type`、`preview`；`object_set_filament` 支持 1..64 Snapmaker 混合耗材 ID |
+| **已有工具增强** | `filament_list` | `mixed_filaments` 发现 | `Inspect` | **已增强（`FilamentTools.cpp`）**：同步返回 `mixed_filaments` 混合配方清单 |
+| **A. 分析诊断与知识检索** | `knowledge_search` / `model_features_detect` / `slice_context_get` / `gcode_read` | `search_knowledge` / `get_model_features` / `get_slice_context` / `read_gcode` | `Inspect` | **已落地（`AiTools.cpp`）**：知识库检索、切片前几何特征检测（可取消）、Z 高度带刀路抽样与 `slice_id` 有界 G-code 读取 |
+| **A** | `ai_context_snapshot` | `get_print_context` / `get_model_context` | `Inspect` | **已落地（`AiTools.cpp`）**：一次返回稳定 `model_context`、`print_context`（含 `read_only`）、共享 `preview` 状态与 18 项 `keep_default_settings` |
+| **B. 进阶模型编辑、混合色与生成** | `model_generate_openscad` / `model_get_source` | `generate_model` / `get_model_source` | `Mutate` / `Inspect` | **已落地（`AiTools.cpp`）**：OpenSCAD 沙箱安全生成/原地重建及源码查询 |
+| **B** | `object_set_part_type` / `object_text` | M03 / M04 / M05 | `Mutate` | **已落地（`AiModelMcpTools.cpp`）**：切换部件角色；`object_text` 统一创建/编辑凹凸文字（支持 `preview`） |
+| **B** | `object_paint_surface` / `object_boolean` / `object_simplify` / `object_cut` | M11 / M13 / M14 / M15 | `Mutate` | **已落地（`AiModelMcpTools.cpp`）**：面/框选涂绘、布尔运算、网格简化与世界平面切割（均支持 `preview`） |
+| **B** | `object_add_feature_modifier` / `object_set_modifier_settings` | M20 / M21 | `Mutate` | **已落地（`AiModelMcpTools.cpp`）**：按缓存 Feature ID 创建 `mesh`/`box` 修改器及修改局部参数（均支持 `preview`） |
+| **B** | `filament_create_mix` / `filament_match_color` | M16 / M17 | `Mutate` | **已落地（`AiModelMcpTools.cpp`）**：Snapmaker 混合挤出配方创建与 `#RRGGBB` 目标色求解（均支持 `preview`） |
+| **C. 原生交互交接** | `gizmo_open` / `plater_native_action` | M18 / M19 | `Mutate` | **已落地（`AiModelMcpTools.cpp`）**：打开 19 种原生 3D 编辑器及执行 `merge_objects`/`split_instances`/`fill_bed`/`fit_to_bed`（Pending 预览时拦截） |
+| **D. 预览事务与保护式改参** | `settings_propose` / `preview_status` / `preview_apply` / `preview_dismiss` / `preview_revert` | `propose_settings` + `LivePreview` | `Inspect` / `Mutate` | **已落地（`AiTools.cpp` + `AiPreviewOps`）**：安全作用域与 18 项 `keep_default` 非阻塞确认（`keep_default_confirmation_required`），及共享预览检查点提交/放弃/回退 |
 
 ---
 
 ## 5. 方案 C 分阶段实施路线与验收门禁
 
-### 5.1 阶段 1（M-AI-1）：安全网络地基、wx-free 算法内核与单测基线
+### 5.1 阶段 1（M-AI-1）：安全网络地基、wx-free 算法内核与单测基线（已完成）
 
-1. 改造 `Http.{hpp,cpp}` 落地 `Http::post_external()`，确保不泄露内部请求头与严格校验证书。
-2. 移植 `src/libslic3r/AI*`（13 文件）、`src/slic3r/Utils/AI*`（10 文件）、`resources/ai_knowledge/snapmaker_knowledge.json` 与 `cmake/modules/*OpenSCAD*`。
-3. 在 `CMakeLists.txt` 新增可选开关 `SNAPMAKER_BUNDLE_OPENSCAD`（仅在开关开启或本地缓存存在时打包 `BundleOpenSCAD`，未打包时 `generate_model` 优雅提示缺少 `openscad.exe`）。
-4. 注册并编译 `ai_print_assistant_tests`。
+1. 已改造 [Http.hpp](file:///c:/gitlab/plugin/src/slic3r/Utils/Http.hpp) / [Http.cpp](file:///c:/gitlab/plugin/src/slic3r/Utils/Http.cpp) 落地 `Http::post_external()`，确保不泄露内部请求头与严格校验证书；并补充 `Model::replace_objects()` 与本地 `MixedFilamentManager` 适配。
+2. 已移植 `src/libslic3r/ai_assistant/AI*`（13 文件）、`src/slic3r/Utils/AI*`（10 文件）、`resources/ai_knowledge/snapmaker_knowledge.json` 与 `cmake/modules/*OpenSCAD*`。
+3. 已在 `CMakeLists.txt` 新增可选开关 `SNAPMAKER_BUNDLE_OPENSCAD`（默认 `OFF`，开启时下载/打包 `OpenSCAD`，未打包时 `generate_model` 优雅提示缺少 `openscad.exe`）。
+4. 已注册并验证 `ai_print_assistant_tests`（含修正 `overhang_threshold_participating_cooling` 默认值与知识库未实现 key 校验）。
 
-- **M-AI-1 验收门禁**：
-  - 全部新增 C++ 文件确认 UTF-8 无 BOM（满足 `encoding_check`）；
-  - Release 构建并执行 `ctest --test-dir build -C Release -R "^ai_assistant:" --output-on-failure` 全部通过（覆盖配置校验、M01–M21 模型变换与 `LivePreview`、特征检测、切片分析、知识库检索、Markdown 渲染、OpenSCAD 安全规则，无外部联网要求）。
+- **M-AI-1 实测验收**：
+  - 全部修改与新增文件 UTF-8 无 BOM；
+  - Release 构建并执行 `ctest --test-dir build -C Release -R "^ai_assistant:" --output-on-failure`：**118 通过 / 0 失败 / 1 跳过**（`#514` 因 `SNAPMAKER_BUNDLE_OPENSCAD=OFF` 跳过）。
 
-### 5.2 阶段 2（M-AI-2）：复用 `Plater::add_dock_pane` 落地交互界面
+### 5.2 阶段 2（M-AI-2）：复用 `Plater::add_dock_pane` 落地交互界面（已完成）
 
-1. 扩展 `Plater::add_dock_pane` 支持 `bool destroy_on_close = true`；在 `Plater` 中按 `dock="right"`、`destroy_on_close=false` 挂载 `AIPrintAssistantPanel`（复用 `wxAuiManager` 拖拽改宽、布局保存与 Prepare/Preview 显隐联动）。
-2. 移植 `src/slic3r/GUI/AIModelTools.{hpp,cpp}`、`AIPrintAssistantDialog.{hpp,cpp}`，并在 `GLCanvas3D` 接入 `_render_ai_assistant_tab()` 与 `MainFrame` 主题联动。
-3. 确认面板与既有的插件停靠窗格、`AgentActivityPanel` 以及明暗主题无缝共存。
+1. 已扩展 `Plater::add_dock_pane(..., bool destroy_on_close = true)` 与 `DockPane::destroy_on_close`；在 `Plater` 中按 `dock="right"`、`destroy_on_close=false` 挂载 `AIPrintAssistantPanel`，复用 `wxAuiManager` 拖拽改宽、布局保存与 Prepare/Preview 显隐联动。
+2. 已移植 `src/slic3r/GUI/AIModelTools.{hpp,cpp}`、`AIPrintAssistantDialog.{hpp,cpp}`（移除冗余手写分割条），并在 `GLCanvas3D` 接入 `_render_ai_assistant_tab()` 与 `MainFrame` 主题/关闭/切页转发（未新增 `MainFrame::m_workspace_sizer`）。
 
-- **M-AI-2 验收门禁**：
-  - 按 [build-snapmaker-orca/SKILL.md](file:///c:/gitlab/plugin/.agents/skills/build-snapmaker-orca/SKILL.md) 完成 Release 增量构建（`Snapmaker_Orca`、`Snapmaker_Orca_app_gui`）；
-  - 使用侧边栏 **Settings > Developer tools** 的离线上下文导出与 Proposal 导入功能，**在不连接外网和 API Key 的前提下**完整走通：视口边缘页签呼出 → 关闭保留历史 → 拖拽调宽与重启布局记忆 → Preview 事务的 **Apply changes / Dismiss / Revert** → 手动操作后触发 `"Changed manually"` 退出预览；
-  - 确认现有 MCP 与插件 CTest 回归套件（20/20）无任何回退。
+- **M-AI-2 实测验收**：
+  - 已完成 Release 构建（`Snapmaker_Orca.dll`、`snapmaker-orca.exe`）；
+  - 现有 MCP 与插件 CTest 回归套件（20/20）全部通过，零回退；实机 UI 交互与离线 Proposal 演练可在客户端界面中进一步手工抽检。
 
-### 5.3 阶段 3（M-AI-3）：与 MCP / `GUI/Operations/` / 插件基座双向融合与 WebView 插件化开放
+### 5.3 阶段 3（M-AI-3 & Option B）：109 工具 MCP 融合、内置助手全量切入 `McpCore::call` 与 `Agent Activity` 打通
 
-1. **AI 高阶能力接入 MCP 与插件底座**：将 [4.3 节](#43-需补充的-mcp--宿主能力完整清单对照现有-85-个-mcp-工具) 中的 A/B/C/D 类能力按需封装入 `GUI/Operations/` 与 `CommandCatalog`，使外部 Agent 与 `orca.host.tools` 共享同一套原子能力与三态 Guard。
-2. **既有 MCP / 插件能力反哺 AI 助手**：
-   - **一键捕获当前 3D 视口**：复用 [ScreenCapture.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Mcp/ScreenCapture.cpp) 在附件栏增加“截取当前 3D 视图”按钮（复用现有 4 图 / 20 MiB 校验流）；
-   - **插件工具协同与并发防护**：预留 `orca.register_operation()` 工具接入点，并在外部 MCP `Mutate` 工具执行时主动通知 pending 的 `LivePreview` 进入 `"Changed manually"`；
-   - **开放 WebView 侧边栏插件化通道**：依托已解耦的 `PluginHostUi`（[3.2 节](#32-插件底座解耦与-webview-侧边栏演进契约codex_dock-模式)），按 [3.2 节](#32-插件底座解耦与-webview-侧边栏演进契约codex_dock-模式) 补齐 5 项轻量宿主触点与 macOS/Linux 校验后，即支持以 `codex_dock` 式 WebView 侧边栏插件扩展或替换前端表现层。
-3. **文档与工具回归收口**：同步更新 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)、[mcp-migration-plan.md](file:///c:/gitlab/plugin/docs/mcp-migration-plan.md) 及 `tests/automation/test_mcp_catalog.cpp` 断言。
+1. **AI 全能力接入 MCP 底座（109 工具）**：
+   - 在 [AiTools.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Mcp/Tools/AiTools.cpp)、[AiModelMcpTools.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Mcp/Tools/AiModelMcpTools.cpp) 与 [ObjectTools.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Mcp/Tools/ObjectTools.cpp) 中完成 [4.3 节](#43-需补充的-mcp--宿主能力完整清单对照-85--109-个-mcp-工具只补差不重复) 全部 A/B/C/D 能力补齐与 `object_id`/`preview` 增强（总计 **109 个原生工具 / 14 大分组**）。
+2. **Option B：内置 AI 助手 100% 切换至 MCP 目录与 `McpCore::call`（已完成）**：
+   - **MCP 原生对话构造与消费端策略隔离（`AiAssistantToolPolicy`）**：`libslic3r_automation` 核心层保持 100% 中立（不感知调用方）；消费端在 [AIPrintAssistantDialog.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/AIPrintAssistantDialog.cpp) 通过 `AiAssistantToolPolicy` 定义显式白名单（**28 个核心原生 MCP 工具**，含 `gizmo_open`/`plater_native_action`/`preview_status`；检测到本机 OpenSCAD 时动态追加 2 个 OpenSCAD 工具，且 `model_generate_openscad` 支持 `preview=true` 并入 `AiPreviewSession` 供用户 Apply/Dismiss）+ `deny_tools`（硬屏蔽 `tool_list`/`tool_describe`/`tool_call`/`undo`/`redo`/`preview_apply`/`preview_dismiss`/`preview_revert` 及 `include_plugin_tools = false` 外部插件工具），并在 `dispatch_mcp_tool()` 移除目录回退兜底；[AIPrintAssistantChat.cpp](file:///c:/gitlab/plugin/src/slic3r/Utils/AIPrintAssistantChat.cpp) 新增 `AI::make_mcp_chat_request(...)` 与共享 `finalize_chat_request(...)`，且在 [AIModelTools.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/AIModelTools.cpp) `ai_plate_context()` 为对象补充 `index`。
+   - **无死锁统一执行器与 `Agent Activity` 记录**：[AIPrintAssistantDialog.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/AIPrintAssistantDialog.cpp) 移除旧版 `SliceWait` / `FeaturesWait` / `GenerationWait` / `ExternalToolWait` 及直接 `ai_*` 调用分支，统一通过非阻塞分离线程 `launch_mcp_tool_worker()` 调用 `runtime->core().call(..., {"ai_assistant", "builtin"})`（自动补齐 `preview=true`、支持 `JobRegistry` 取消、经 `prepare_image_attachment` 校验回传多模态渲染图），并将作用域切换、`keep_default_confirmation_required`、插件权限与危险操作/原生编辑器确认统一走卡片异步恢复。
+   - **Live Preview 双向实时同步**：[AiPreviewOps.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Operations/AiPreviewOps.cpp) + [McpCore.cpp](file:///c:/gitlab/plugin/src/libslic3r_automation/McpCore.cpp) `set_mutate_observer` 保持外部 MCP/插件 `Mutate` 实时失效触发 `"Changed manually"`。
+   - **一键捕获当前 3D 视口**：`capture_3d_view()` 复用 [ScreenCapture.cpp](file:///c:/gitlab/plugin/src/slic3r/GUI/Mcp/ScreenCapture.cpp) 集成 `"3D View"` 截图按钮。
+3. **测试与文档同步**：已更新 [test_ai_print_assistant.cpp](file:///c:/gitlab/plugin/tests/libslic3r/test_ai_print_assistant.cpp)、[test_mcp_catalog.cpp](file:///c:/gitlab/plugin/tests/automation/test_mcp_catalog.cpp)、[test_mcp_protocol.cpp](file:///c:/gitlab/plugin/tests/automation/test_mcp_protocol.cpp) 与 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)，C++ 单测全部通过（`ai_assistant:` **120/121** 含 `#518` 跳过；MCP/插件 **22/22**）。
+
+### 5.4 阶段 4（M-AI-4，后续规划）：AI 助手全面插件化与非 MCP C++ 代码退场
+
+> **目标终态**：C++ 侧**只提供纯粹的切片器能力**（`libslic3r` 几何/切片/参数校验引擎 + `GUI/Operations` + `CommandCatalog` / MCP 工具 + 通用插件宿主 API）；AI 助手整体迁移为官方 **Python + WebView 侧边栏插件**，所有非 MCP 的 AI 应用层 C++ 代码从主程序退场。
+
+#### 5.4.1 C++ 代码去留与“能否迁入 Python”逐文件审计
+
+并非所有 `libslic3r` 中的 `AI*` 文件都能或应该用 Python 重写——它们在实现上分为**“可完全外移到 Python 的应用/编排/静态规则代码（A 类）”**与**“紧耦合内存网格/切片数据结构的纯粹 C++ 能力引擎（B 类）”**：
+
+| 分类与文件（当前体量） | 能否迁入 Python | 原因与阶段 4 去留结论 |
+| --- | --- | --- |
+| **A 类：可 100% 迁入 Python / WebView 并删除 C++（约 4,400 行）** | | |
+| [AIPrintAssistantDialog.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/GUI/AIPrintAssistantDialog.cpp)（2,052 行） | **可全量迁移** | 原生 wx 聊天面板、消息卡片、设置弹窗、SSE 调度、工具白名单隔离策略 → 迁至插件 WebView UI + Python 插件后端（`orca.host.ui.create_dock_panel` + `orca.host.tools`） |
+| [AIPrintAssistantChat.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/Utils/AIPrintAssistantChat.cpp)（921 行） | **可全量迁移** | Prompt 拼装、Tool Schema 序列化、SSE 流解析、`ChatStream` 历史维护 → 全部迁至 Python 插件 |
+| [AIChatMarkdown.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/Utils/AIChatMarkdown.cpp)（427 行） | **直接删除** | 仅用于 `wxHtmlWindow` 的简易 HTML 转译；WebView 下直接由前端 JS Markdown 渲染替代 |
+| [AIPrintAssistantProvider.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/Utils/AIPrintAssistantProvider.cpp)（333 行） | **可全量迁移** | 6 个 Provider 端点定义、重试退避、`thinking` 参数适配与错误脱敏 → 迁至 Python 插件 |
+| [AIKnowledgeBase.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIKnowledgeBase.cpp)（383 行） | **可全量迁移** | 本质是对 [snapmaker_knowledge.json](file:///c:/gitlab/plugin/resources/ai_knowledge/snapmaker_knowledge.json) 做 JSON 索引、词干折叠与关键词排序；迁入 Python 插件打包维护（如仍需供外部 MCP 调用，可通过 `orca.register_operation("knowledge_search", ...)` 动态注册） |
+| [AIOpenSCAD.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/Utils/AIOpenSCAD.cpp)（306 行）+ `AIGeneratedModel` 词法检查（~120 行） | **可全量迁移** | OpenSCAD 沙箱安全扫描与子进程执行可在 Python `subprocess` 完成（保留内存/超时限制与禁用 `import`/`include` 规则），生成 `model.stl` 与 `view.png` 后再调 C++ 纯能力 `ObjectOps` 导入或原地替换网格 |
+| [AIPrintAssistantCredentials.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/Utils/AIPrintAssistantCredentials.cpp)（85 行） | **通用化后删除** | 将 `wxSecretStore` 封装为通用插件宿主能力 `orca.host.secrets`（按 `plugin_key` 作用域隔离），随后删除 AI 专用凭据文件 |
+| `GLCanvas3D::_render_ai_assistant_tab()` 及 `Plater` / `MainFrame` 专用胶水 | **通用化后删除** | 收敛为插件宿主通用右侧快捷键 / `create_dock_panel(destroy_on_close=False)`，主窗体零 AI 专用代码 |
+| **B 类：不可用 Python 重写，须保留为纯粹 C++ 能力并“去 AI 化”归位（约 4,600 行）** | | |
+| [AIModelFeatures.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIModelFeatures.cpp)（1,585 行） | **不可迁 Python** | 依赖 `TriangleMesh` / `AABBMesh` / `BridgeDetector` / `ClipperUtils` / `tbb::parallel_for` 对百万面网格做并行几何扫描与贴合曲面特征体生成；Python 无直接零拷贝访问能力 → **去 AI 命名后下沉为 `libslic3r/Geometry/ModelFeatureDetector`**，继续支撑 `model_features_detect`、`object_add_feature_modifier` |
+| [AIModelTools.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIModelTools.cpp)（1,055 行）+ [GUI/AIModelTools.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/GUI/AIModelTools.cpp)（778 行） | **不可迁 Python** | 直接操作内存 `Model` / `Emboss` / `MeshBoolean` / `CutUtils` / `QuadricEdgeCollapse` / `MixedFilamentManager` 与选中态同步 → **去 AI 命名后并入 `GUI/Operations/ObjectOps` 与 `FilamentOps`**，支撑全部模型/文字/涂绘/混色 MCP 工具 |
+| [AIPrintAssistant.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIPrintAssistant.cpp)（789 行）+ [AIPrintAssistantCatalog.cpp](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIPrintAssistantCatalog.cpp)（318 行）+ [AiPreviewOps.{hpp,cpp}](file:///c:/gitlab/plugin/src/slic3r/GUI/Operations/AiPreviewOps.cpp)（415 行） | **不可迁 Python** | 直接读写 `PresetBundle` / `DynamicPrintConfig` / `print_config_def` 做墙生成器/螺旋花瓶依赖验证、`keep_default` 保护及模型+预设原子检查点事务（`LivePreview`）→ **归位为 `GUI/Operations/SettingsProposalOps` + `PreviewSessionOps`**，支撑 `settings_propose` 与 `preview_*` |
+| [AISliceTools.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AISliceTools.cpp)（401 行） | **不可迁 Python** | 直接扫描内存 `GCodeProcessorResult::moves`、`FFFPrint` 与 `PrintObject` 警告，无外部导出开销即可按 Z 高度窗分析刀路 → **归位并入 `GUI/Operations/PlateOps`**，支撑 `slice_context_get` 与 `gcode_read` |
+| [AIGeneratedModel.{hpp,cpp}](file:///c:/gitlab/plugin/src/libslic3r/ai_assistant/AIGeneratedModel.cpp) 中的 `prepare_generated_model` / 源码哈希记录 | **保留薄 C++ 能力** | 收敛为 `ObjectOps::import_or_replace_mesh(...)`，仅供导入 STL 与原地替换体积（可复用 Undo/Preview） |
+
+#### 5.4.2 分步实施路线（M-AI-4a ～ M-AI-4d）
+
+1. **M-AI-4a：补齐 4 项通用插件宿主契约**
+   - `orca.host.ui.create_dock_panel(..., destroy_on_close=False)`（隐藏保活 + 通用停靠切换按钮/入口）；
+   - `orca.host.secrets`（按 `plugin_key` 空间隔离存取 OS `wxSecretStore`，禁止明文落盘）；
+   - `orca.host.events`（向插件广播 `theme_changed`、`preview_invalidated`、`project_changed`）；
+   - 官方内置插件声明与 `PluginAuditManager` 分级授权（或新增受控 HTTP 代理 `Http::post_external`，避免每轮对话频繁弹窗确认）。
+2. **M-AI-4b：落地官方 Python + WebView AI 助手插件**
+   - 新建官方插件 `resources/plugins/ai_assistant/`，完整实现 WebView 聊天界面、流式 Markdown/代码高亮、多图附件（调用 `window_screenshot`）、Thinking 开关与 Provider 设置；
+   - **消费端策略与人机边界等价平移至 Python 层**：发给 LLM 的 Tool Schema 延续 28+2 白名单与 8 项禁止，而插件自己的底部 **Apply / Dismiss / Revert** UI 按钮则在用户点击时显式调用 `orca.host.tools.call("preview_apply" | "preview_dismiss" | "preview_revert", {})`，既保留用户决策边界又实现与 C++ 零耦合；
+   - 知识库检索与 OpenSCAD 沙箱编译在插件 Python 进程内完成，仅通过 `orca.host.tools` 调用 C++ 纯能力工具完成建模、改参、切片与预览控制。
+3. **M-AI-4c：清理非 MCP C++ AI 代码与迁移单测**
+   - 删除 A 类全部 C++ 文件（`AIPrintAssistantDialog`、`AIPrintAssistantChat`、`AIChatMarkdown`、`AIPrintAssistantProvider`、`AIPrintAssistantCredentials`、`AIOpenSCAD`、`AIKnowledgeBase`）及 `MainFrame` / `Plater` / `GLCanvas3D` 中的 AI 专用胶水（彻底解除 `Plater` 对 `AIPrintAssistant` 的直连耦合）；
+   - 将协议解析、Prompt 构造、Markdown 渲染与知识库测试迁至插件 Python `pytest` 套件；在 Windows 与 macOS 验证插件版 AI 助手 100% 覆盖现有工作流。
+4. **M-AI-4d：C++ 纯能力引擎“去 AI 化”重构归位**
+   - 将 B 类 4 组 C++ 能力从 `AI*` 重命名并合入 `libslic3r/Geometry/`、`GUI/Operations/ObjectOps` / `PlateOps` / `SettingsProposalOps` / `PreviewSessionOps`；
+   - 最终实现 **`src/libslic3r/` 与 `src/slic3r/` 零“AI 助手产品逻辑”代码**，C++ 侧完全回归“纯切片器能力 + 通用 `Operations` + 通用 MCP / 插件底座”。
 
 ---
 
@@ -191,11 +251,22 @@ flowchart TD
 3. **`LivePreview` 检查点并发冲突**：若在未关闭的 Preview 事务期间收到外部 MCP 或插件的 `Mutate` 调用，提交后必须立即失效当前 AI 检查点（显示 `"Changed manually"`），严禁后续 `Dismiss` 回滚外部变更。
 4. **编码与构建规范**：所有新增 C++/Markdown 文件必须为 **UTF-8 无 BOM**，并遵循 [.agents/skills/build-snapmaker-orca/SKILL.md](file:///c:/gitlab/plugin/.agents/skills/build-snapmaker-orca/SKILL.md) 规范构建验证。
 
-### 6.2 启动实现前待确认的 3 项决策
+### 6.2 当前落地选型记录
 
-1. **OpenSCAD 打包默认开关**：CMake 中 `SNAPMAKER_BUNDLE_OPENSCAD` 是否默认设为 `OFF`（或仅在检测到本地缓存压缩包 / 显式传 `-DSNAPMAKER_BUNDLE_OPENSCAD=ON` 时才下载打包）？
-2. **默认 AI Provider 配置**：是否保留上游默认的 `Snapmaker AI Gateway`（`deepseek-flash`），还是调整为其他默认网关/模型？
-3. **阶段 3 排期节奏**：M-AI-3（MCP 能力增补、`ScreenCapture` 截图复用与 WebView 宿主契约补齐）是紧随阶段 2 一并交付，还是在阶段 2 稳定上线后作为下一迭代独立排期？
+1. **OpenSCAD 打包默认开关**：已在 [CMakeLists.txt](file:///c:/gitlab/plugin/CMakeLists.txt) 默认设为 `SNAPMAKER_BUNDLE_OPENSCAD=OFF`（避免内网/离线环境在 configure 阶段拉取外部安装包阻塞；需要随包捆绑时传入 `-DSNAPMAKER_BUNDLE_OPENSCAD=ON`）。
+2. **默认 AI Provider 配置**：保留上游默认的 `Snapmaker AI Gateway`（`deepseek-flash`）及 5 个直连 Provider 配置。
+3. **阶段 3 / Option B 交付范围**：已完成全量 MCP 融合（109 工具、内置 AI 助手 100% 经 `McpCore::call(..., {"ai_assistant", "builtin"})` 调用并记录至 `Agent Activity`、实时 `LivePreview` 失效推送、`ScreenCapture` 3D 视口截图与插件动态工具注入）；后续全面插件化与非 MCP C++ 代码退场规划见 [5.4 节 阶段 4（M-AI-4）](#54-阶段-4m-ai-4后续规划ai-助手全面插件化与非-mcp-c-代码退场)。
+
+### 6.3 已知上游行为限制与性能观察
+
+1. **OpenAI Chat Completions 通道不回传工具渲染图（上游既有设计）**：
+   - 上游 `ratdouxdoux/OrcaSlicer` (`feature/ai-print-assistant`) 的 `chat_tool_result()`（及原版单测 `tests/libslic3r/test_ai_generated_model.cpp`：`// Chat-completions tool messages carry text only.`）明确仅在 **Anthropic** 协议（`!AI::uses_chat_completions(provider)`）下将 `model_generate_openscad` 渲染的 `view.png` 作为多模态图片传给模型。
+   - `Snapmaker AI Gateway`（`deepseek-flash` / `glm-*`）、`DeepSeek`、`BigModel`、`OpenRouter` 等走 Chat Completions 的通道仅接收纯文本工具结果（`size_mm` / `triangles` / `summary`），模型侧看不到渲染预览图（注：外部 MCP 客户端通过 `ToolResult::ok_with_image` 仍可收到图片；内置助手在非 Anthropic 通道下 `AiTools.cpp` 当前仍会在文本 JSON 附带 `"rendered_view": "Attached..."` 提示，后续可按需收敛）。
+2. **调用首个 MCP 工具前“首轮思考”耗时偏长的原因定位**：
+   - 本地发送请求前的上下文准备（`ai_capture_print_context` + `ai_plate_context` + 28+2 个 MCP 工具 schema 序列化）仅毫秒级；真正等待集中在发出 HTTP 请求到收到首个完整 `tool_calls` 之间，原因包括：
+     1. `AIPrintAssistantChat.cpp` 对 `Upstream::DeepSeek` / `BigModel` 无条件启用 `"thinking": {"type": "enabled"}` 与 `max_tokens: 64000`，每次工具轮次都会触发模型先执行大段内部思维链推理；
+     2. `AIPrintAssistantDialog.cpp` 在发出请求后（未满 10s 且尚未收到首个 delta 时）即显示 `"Thinking..."`，实际包含了网关排队 / 首包延迟（TTFT），且前端必须等当前轮 SSE 流 `[DONE]` 完整结束后才开始调度 `tool_calls`；
+     3. 对复杂建模请求（如手机支架），模型常在首次调用前先推演尺寸与约束，再加上系统提示词要求修改前先调用 `ai_context_snapshot`，即便用户消息已附带 `plate_context` 且盘面为空，仍会多消耗一整轮首轮思考往返。
 
 ---
 

@@ -364,6 +364,8 @@ public:
     void        reload_gateway_pages();
     bool        is_printer_view() const;
     void        refresh_plugin_tips();
+    void        toggle_ai_print_assistant();
+    bool        is_ai_print_assistant_shown() const;
     void        RunScript(wxString js);
 
     void        downloadOpenProject(const std::string& fileUrl, 

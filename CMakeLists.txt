@@ -292,6 +292,7 @@ option(BUILD_TESTS       "Build unit tests" OFF)
 option(ORCA_USE_OCCT_LINK_GROUP "Use a Linux OCCT/freetype linker group for Clang sanitizer builds" OFF)
 option(ORCA_TOOLS       "Build Orca tools" OFF)
 option(SLIC3R_WIDGET_INSPECTOR "Build the opt-in widget inspector and Host API browser on Windows" OFF)
+option(SNAPMAKER_BUNDLE_OPENSCAD "Download and bundle OpenSCAD for the AI assistant generate_model tool" OFF)
 
 if (IS_CROSS_COMPILE)
     message("Detected cross compilation setup. Tests and encoding checks will be forcedly disabled!")

@@ -66,6 +66,7 @@ ObjectInfo summarize_object(GUI::Plater& plater, std::size_t index, const ModelO
 {
     ObjectInfo info;
     info.index          = index;
+    info.object_id      = obj.id().valid() ? std::to_string(obj.id().id) : std::string{};
     info.name           = obj.name;
     info.plate_index    = plate_for_object(plater, static_cast<int>(index));
     info.instance_count = obj.instances.size();
@@ -102,8 +103,9 @@ ObjectInfo summarize_object(GUI::Plater& plater, std::size_t index, const ModelO
             if (v == nullptr)
                 continue;
             ObjectPartSummary p;
-            p.index    = vi;
-            p.name     = v->name;
+            p.index     = vi;
+            p.volume_id = v->id().valid() ? std::to_string(v->id().id) : std::string{};
+            p.name      = v->name;
             p.type     = ModelVolume::type_to_string(v->type());
             p.manifold = v->mesh().stats().manifold();
             if (const auto* vext = v->config.get().opt<ConfigOptionInt>("extruder"))
@@ -277,7 +279,7 @@ Outcome<ObjectInfo> add_primitive_object(PrimitiveShape shape, const std::array<
         default_name = "Cube";
         break;
     case PrimitiveShape::Slab:
-        mesh         = make_cube(size_mm[0], size_mm[1], std::min(size_mm[2], 5.0));
+        mesh         = make_cube(size_mm[0], size_mm[1], size_mm[2]);
         default_name = "Slab";
         break;
     case PrimitiveShape::Cylinder:
@@ -435,6 +437,12 @@ Outcome<ObjectInfo> transform_object(const ObjectTransformArgs& args)
                 return Refusal{RefusalKind::Precondition, "invalid_arguments", "All scale factors must be > 0", {}, {}};
         }
     }
+    if (args.size_mm.has_value()) {
+        for (double s : *args.size_mm) {
+            if (!(s > 0.0))
+                return Refusal{RefusalKind::Precondition, "invalid_arguments", "All dimensions in size_mm must be > 0", {}, {}};
+        }
+    }
 
     GUI::Plater::TakeSnapshot snapshot(&plater, "Transform object");
     ModelInstance*            inst = obj->instances[inst_idx];
@@ -451,6 +459,16 @@ Outcome<ObjectInfo> transform_object(const ObjectTransformArgs& args)
     }
     if (args.scale.has_value()) {
         inst->set_scaling_factor(Vec3d((*args.scale)[0], (*args.scale)[1], (*args.scale)[2]));
+    }
+    if (args.size_mm.has_value()) {
+        const BoundingBoxf3 cur_bb = obj->instance_bounding_box(*inst, /*dont_translate=*/true);
+        const Vec3d         cur_sz = cur_bb.size();
+        const Vec3d         cur_sc = inst->get_scaling_factor();
+        if (!(cur_sz.x() > 0.0 && cur_sz.y() > 0.0 && cur_sz.z() > 0.0))
+            return Refusal{RefusalKind::Failed, "invalid_geometry", "Cannot resize object with zero bounding box extent", {}, {}};
+        inst->set_scaling_factor(Vec3d(cur_sc.x() * ((*args.size_mm)[0] / cur_sz.x()),
+                                       cur_sc.y() * ((*args.size_mm)[1] / cur_sz.y()),
+                                       cur_sc.z() * ((*args.size_mm)[2] / cur_sz.z())));
     }
 
     obj->invalidate_bounding_box();

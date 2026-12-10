@@ -1,8 +1,14 @@
 #include "slic3r/GUI/Mcp/McpTools.hpp"
 
+#include "libslic3r/ai_assistant/AIModelTools.hpp"
+#include "libslic3r/Model.hpp"
 #include "libslic3r_automation/CommandTypes.hpp"
+#include "slic3r/GUI/AIModelTools.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Mcp/OpsAdapter.hpp"
+#include "slic3r/GUI/Operations/AiPreviewOps.hpp"
 #include "slic3r/GUI/Operations/ObjectOps.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +27,7 @@ json object_info_to_json(const Ops::ObjectInfo& o)
 {
     json out{
         {"index", o.index},
+        {"object_id", o.object_id},
         {"name", o.name},
         {"plate_index", o.plate_index},
         {"instance_count", o.instance_count},
@@ -40,6 +47,7 @@ json object_info_to_json(const Ops::ObjectInfo& o)
         for (const auto& p : o.parts) {
             parts.push_back(json{
                 {"index", p.index},
+                {"volume_id", p.volume_id},
                 {"name", p.name},
                 {"type", p.type},
                 {"extruder", p.extruder},
@@ -70,6 +78,52 @@ std::string stringify_hr_val(const json& v)
     if (v.is_boolean())
         return v.get<bool>() ? "1" : "0";
     return v.dump();
+}
+
+const json kObjectIdProp{{"type", "string"}, {"description", "Stable object_id string (alternative to 0-based index)."}};
+const json kPreviewProp{{"type", "boolean"}, {"default", false}, {"description", "If true, record into shared AI Live Preview instead of direct commit."}};
+
+std::size_t resolve_object_index(const json& args)
+{
+    if (args.contains("index"))
+        return args.at("index").get<std::size_t>();
+    if (args.contains("object_id") && args["object_id"].is_string()) {
+        const std::string id     = args["object_id"].get<std::string>();
+        Plater*           plater = wxGetApp().plater();
+        if (plater == nullptr)
+            throw Automation::ToolFailure("Plater is not available", {{"code", "no_plater"}});
+        const auto& objects = plater->model().objects;
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            if (objects[i] != nullptr && std::to_string(objects[i]->id().id) == id)
+                return i;
+        }
+        throw Automation::ToolFailure("Object not found for object_id: " + id, {{"code", "object_not_found"}});
+    }
+    throw Automation::ToolFailure("Provide 'index' or 'object_id'.", {{"code", "invalid_arguments"}});
+}
+
+template <class Fn>
+json run_object_op_with_preview(Automation::ToolContext& ctx, bool preview, Fn&& fn)
+{
+    json out;
+    ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+        if (!preview) {
+            out = fn();
+            return;
+        }
+        Plater* plater = wxGetApp().plater();
+        if (plater == nullptr)
+            throw Automation::ToolFailure("Plater is not available", {{"code", "no_plater"}});
+        plater->ai_preview_session().begin_or_continue(*plater);
+        {
+            Plater::SuppressSnapshots suppress(plater);
+            out = fn();
+        }
+        plater->ai_preview_session().record_step(*plater);
+        if (out.is_object())
+            out["preview_steps"] = plater->ai_preview_session().steps();
+    });
+    return out;
 }
 
 } // namespace
@@ -155,9 +209,9 @@ void register_object_tools(Automation::CommandCatalog& catalog)
 
     Automation::NativeCommand add_prim_cmd;
     add_prim_cmd.key         = "object_add_primitive";
-    add_prim_cmd.title       = "Add primitive geometry object";
+    add_prim_cmd.title       = "Add primitive object or sub-part";
     add_prim_cmd.group       = "Objects";
-    add_prim_cmd.description = "Add a cube, cylinder, sphere, or slab primitive mesh directly onto the active plate.";
+    add_prim_cmd.description = "Add a cube, cylinder, sphere, slab, cone, torus, or wedge primitive (auto-centered on the active plate with bottom at Z=0 when position is omitted), or attach as a part/negative/modifier inside parent_object_id.";
     add_prim_cmd.listed      = true;
     add_prim_cmd.guard       = Automation::CommandGuard::Mutate;
     add_prim_cmd.input_schema = json{
@@ -166,20 +220,28 @@ void register_object_tools(Automation::CommandCatalog& catalog)
         {"required", json::array({"shape"})},
         {"properties",
          {
-             {"shape", {{"type", "string"}, {"enum", json::array({"cube", "cylinder", "sphere", "slab"})}, {"description", "Primitive geometry shape."}}},
+             {"shape", {{"type", "string"}, {"enum", json::array({"cube", "cylinder", "sphere", "slab", "cone", "torus", "wedge"})}, {"description", "Primitive geometry shape."}}},
              {"size_mm",
-              {{"description", "Uniform size in mm (number) or [x, y, z] dimensions in mm. Default 20."},
+              {{"description", "Uniform size in mm (number) or [x, y, z] dimensions in mm. Default 20 (or [20, 20, 5] for slab)."},
                {"type", json::array({"number", "array"})}}},
-             {"name", {{"type", "string"}, {"description", "Optional display name for the created object."}}},
-             {"position", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Optional [x, y, z] bed position."}}},
+             {"name", {{"type", "string"}, {"description", "Optional display name for the created object or part."}}},
+             {"position", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Optional [x, y, z] world position in mm. Omit for standalone objects to auto-center on the active build plate with bottom at Z=0; never guess [0,0,0] (plate corner). For multi-part shapes, pass parent_object_id instead of merging separate objects."}}},
+             {"parent_object_id", {{"type", "string"}, {"description", "Optional parent object_id to attach as a sub-part instead of creating a new top-level object."}}},
+             {"part_type", {{"type", "string"}, {"enum", json::array({"part", "negative", "modifier", "support_blocker", "support_enforcer"})}, {"description", "Part role when parent_object_id is set. Default 'part'."}}},
+             {"instance_id", {{"type", "string"}, {"description", "Optional instance_id when placing a sub-part on a specific instance."}}},
+             {"preview", {{"type", "boolean"}, {"default", false}, {"description", "If true, record into the AI Live Preview transaction instead of final commit."}}},
          }},
     };
     add_prim_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        auto shape_res = Ops::parse_primitive_shape(args.at("shape").get<std::string>());
-        if (!shape_res)
-            return refusal_to_result(shape_res.refusal());
+        const std::string shape_str        = args.at("shape").get<std::string>();
+        const std::string parent_object_id = args.value("parent_object_id", std::string{});
+        const std::string part_type        = args.value("part_type", std::string("part"));
+        const std::string instance_id      = args.value("instance_id", std::string{});
+        const bool        preview          = args.value("preview", false);
 
-        std::array<double, 3> size_mm{20.0, 20.0, 20.0};
+        std::array<double, 3> size_mm = (shape_str == "slab")
+            ? std::array<double, 3>{20.0, 20.0, 5.0}
+            : std::array<double, 3>{20.0, 20.0, 20.0};
         if (args.contains("size_mm")) {
             const auto& sz = args["size_mm"];
             if (sz.is_number()) {
@@ -198,12 +260,59 @@ void register_object_tools(Automation::CommandCatalog& catalog)
         }
         const std::string name = args.value("name", std::string{});
 
+        const bool use_ai_engine = preview || !parent_object_id.empty() || shape_str == "cone" || shape_str == "torus" || shape_str == "wedge";
+        if (!use_ai_engine) {
+            auto shape_res = Ops::parse_primitive_shape(shape_str);
+            if (!shape_res)
+                return refusal_to_result(shape_res.refusal());
+            json out;
+            ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+                auto res = Ops::add_primitive_object(shape_res.value(), size_mm, name, pos);
+                if (!res)
+                    throw refusal_to_failure(res.refusal());
+                out = object_info_to_json(res.value());
+            });
+            return Automation::ToolResult::ok(std::move(out));
+        }
+
+        const std::string effective_shape = (shape_str == "slab") ? std::string("cube") : shape_str;
+        json params{
+            {"shape", effective_shape},
+            {"size_mm", json::array({size_mm[0], size_mm[1], size_mm[2]})},
+            {"type", part_type},
+        };
+        if (!name.empty())
+            params["name"] = name;
+        if (pos.has_value())
+            params["position_mm"] = json::array({(*pos)[0], (*pos)[1], (*pos)[2]});
+        if (!instance_id.empty())
+            params["instance_id"] = instance_id;
+
         json out;
         ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::add_primitive_object(shape_res.value(), size_mm, name, pos);
-            if (!res)
-                throw refusal_to_failure(res.refusal());
-            out = object_info_to_json(res.value());
+            Plater* plater = wxGetApp().plater();
+            if (plater == nullptr)
+                throw Automation::ToolFailure("Plater is not available", {{"code", "no_plater"}});
+            try {
+                AIPrintAssistant::ModelOperation op{ai_model_context(*plater, false).id, "add_primitive", parent_object_id, "", params};
+                auto                             edit = ai_prepare_model_edit(*plater, op);
+                out                                   = edit.result;
+                if (preview) {
+                    plater->ai_preview_session().begin_or_continue(*plater);
+                    {
+                        Plater::SuppressSnapshots suppress(plater);
+                        ai_commit_model_edit(*plater, std::move(edit), "Preview add_primitive (MCP)");
+                    }
+                    plater->ai_preview_session().record_step(*plater);
+                    out["preview_steps"] = plater->ai_preview_session().steps();
+                } else {
+                    ai_commit_model_edit(*plater, std::move(edit), "Add primitive (MCP)");
+                }
+            } catch (const Automation::ToolFailure&) {
+                throw;
+            } catch (const std::exception& ex) {
+                throw Automation::ToolFailure(ex.what(), {{"code", "ai_tool_error"}});
+            }
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -211,33 +320,66 @@ void register_object_tools(Automation::CommandCatalog& catalog)
 
     Automation::NativeCommand del_cmd;
     del_cmd.key         = "object_delete";
-    del_cmd.title       = "Delete objects";
+    del_cmd.title       = "Delete objects or sub-parts";
     del_cmd.group       = "Objects";
-    del_cmd.description = "Delete one or more objects from the project by 0-based object indices.";
+    del_cmd.description = "Delete one or more objects by 0-based indices or object_id, or delete a specific sub-part/modifier via object_id + volume_id.";
     del_cmd.listed      = true;
     del_cmd.destructive = true;
     del_cmd.guard       = Automation::CommandGuard::Mutate;
     del_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"indices"})},
         {"properties",
          {
              {"indices", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}}}, {"minItems", 1}, {"description", "0-based object indices to remove."}}},
+             {"object_id", kObjectIdProp},
+             {"volume_id", {{"type", "string"}, {"description", "Optional sub-part/modifier volume_id to remove inside object_id."}}},
+             {"preview", kPreviewProp},
          }},
     };
     del_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        std::vector<std::size_t> idxs;
-        for (const auto& it : args.at("indices"))
-            idxs.push_back(it.get<std::size_t>());
-        std::size_t deleted = 0;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+        const bool        preview = args.value("preview", false);
+        const std::string obj_id  = args.value("object_id", std::string{});
+        const std::string vol_id  = args.value("volume_id", std::string{});
+        if (!vol_id.empty()) {
+            if (obj_id.empty())
+                return Automation::ToolResult::error("object_id is required when volume_id is set", {{"code", "invalid_arguments"}});
+            json out = run_object_op_with_preview(ctx, preview, [&]() -> json {
+                Plater* plater = wxGetApp().plater();
+                if (plater == nullptr)
+                    throw Automation::ToolFailure("Plater is not available", {{"code", "no_plater"}});
+                try {
+                    AIPrintAssistant::ModelOperation op{ai_model_context(*plater, false).id, "delete", obj_id, vol_id, json::object()};
+                    auto                             edit = ai_prepare_model_edit(*plater, op);
+                    json                             res  = edit.result;
+                    ai_commit_model_edit(*plater, std::move(edit), "Delete object part (MCP)");
+                    return res;
+                } catch (const Automation::ToolFailure&) {
+                    throw;
+                } catch (const std::exception& ex) {
+                    throw Automation::ToolFailure(ex.what(), {{"code", "ai_tool_error"}});
+                }
+            });
+            return Automation::ToolResult::ok(std::move(out));
+        }
+
+        if (!args.contains("indices") && obj_id.empty())
+            return Automation::ToolResult::error("Provide 'indices' or 'object_id'", {{"code", "invalid_arguments"}});
+
+        json out = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            std::vector<std::size_t> idxs;
+            if (args.contains("indices")) {
+                for (const auto& it : args.at("indices"))
+                    idxs.push_back(it.get<std::size_t>());
+            } else {
+                idxs.push_back(resolve_object_index(args));
+            }
             auto res = Ops::delete_objects(idxs);
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            deleted = res.value();
+            return json{{"deleted_count", res.value()}};
         });
-        return Automation::ToolResult::ok({{"deleted_count", deleted}});
+        return Automation::ToolResult::ok(std::move(out));
     };
     catalog.add(std::move(del_cmd));
 
@@ -245,28 +387,29 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     ren_cmd.key         = "object_rename";
     ren_cmd.title       = "Rename an object";
     ren_cmd.group       = "Objects";
-    ren_cmd.description = "Rename an object specified by 0-based index.";
+    ren_cmd.description = "Rename an object specified by 0-based index or object_id.";
     ren_cmd.listed      = true;
     ren_cmd.guard       = Automation::CommandGuard::Mutate;
     ren_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index", "name"})},
+        {"required", json::array({"name"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
+             {"object_id", kObjectIdProp},
              {"name", {{"type", "string"}, {"minLength", 1}, {"description", "New object name."}}},
+             {"preview", kPreviewProp},
          }},
     };
     ren_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t idx  = args.at("index").get<std::size_t>();
-        const std::string name = args.at("name").get<std::string>();
-        json              out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::rename_object(idx, name);
+        const std::string name    = args.at("name").get<std::string>();
+        const bool        preview = args.value("preview", false);
+        json              out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            auto res = Ops::rename_object(resolve_object_index(args), name);
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            out = object_info_to_json(res.value());
+            return object_info_to_json(res.value());
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -282,25 +425,25 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     clone_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "Source 0-based object index."}}},
+             {"object_id", kObjectIdProp},
              {"copies", {{"type", "integer"}, {"minimum", 1}, {"maximum", 20}, {"description", "Number of clones to create. Default 1."}}},
+             {"preview", kPreviewProp},
          }},
     };
     clone_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t idx    = args.at("index").get<std::size_t>();
-        const int         copies = args.value("copies", 1);
-        json              out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::clone_object(idx, copies);
+        const int  copies  = args.value("copies", 1);
+        const bool preview = args.value("preview", false);
+        json       out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            auto res = Ops::clone_object(resolve_object_index(args), copies);
             if (!res)
                 throw refusal_to_failure(res.refusal());
             json items = json::array();
             for (const auto& o : res.value())
                 items.push_back(object_info_to_json(o));
-            out = json{{"created_count", items.size()}, {"objects", std::move(items)}};
+            return json{{"created_count", items.size()}, {"objects", std::move(items)}};
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -310,16 +453,16 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     xform_cmd.key         = "object_transform";
     xform_cmd.title       = "Transform object placement, rotation, and scale";
     xform_cmd.group       = "Objects";
-    xform_cmd.description = "Translate, set position, rotate (degrees), scale, center on bed, or drop an object instance to the build plate.";
+    xform_cmd.description = "Translate, set position, rotate (degrees), scale, resize (size_mm), center on bed, or drop an object instance to the build plate.";
     xform_cmd.listed      = true;
     xform_cmd.guard       = Automation::CommandGuard::Mutate;
     xform_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
+             {"object_id", kObjectIdProp},
              {"instance_index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based instance index. Default 0."}}},
              {"translate", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Relative [dx, dy, dz] offset in mm."}}},
              {"position", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Absolute [x, y, z] position in mm."}}},
@@ -327,13 +470,16 @@ void register_object_tools(Automation::CommandCatalog& catalog)
              {"scale",
               {{"type", json::array({"number", "array"})},
                {"description", "Uniform scale factor (>0) or [sx, sy, sz] non-uniform scale factors."}}},
+             {"size_mm",
+              {{"type", json::array({"number", "array"})},
+               {"description", "Target absolute size in mm (uniform number or [x, y, z] bounding-box extent)."}}},
              {"drop_to_bed", {{"type", "boolean"}, {"description", "Snap object bottom to bed Z=0 after transform."}}},
              {"center_on_bed", {{"type", "boolean"}, {"description", "Center XY on build plate."}}},
+             {"preview", kPreviewProp},
          }},
     };
     xform_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
         Ops::ObjectTransformArgs targs;
-        targs.index         = args.at("index").get<std::size_t>();
         targs.drop_to_bed   = args.value("drop_to_bed", false);
         targs.center_on_bed = args.value("center_on_bed", false);
         if (args.contains("instance_index"))
@@ -368,13 +514,26 @@ void register_object_tools(Automation::CommandCatalog& catalog)
                 targs.scale = v;
             }
         }
+        if (args.contains("size_mm")) {
+            const auto& sz = args["size_mm"];
+            if (sz.is_number()) {
+                const double v = sz.get<double>();
+                targs.size_mm  = std::array<double, 3>{v, v, v};
+            } else {
+                std::array<double, 3> v{};
+                if (!parse_vec3_arg(sz, v))
+                    return Automation::ToolResult::error("size_mm must be number or [x, y, z]", {{"code", "invalid_arguments"}});
+                targs.size_mm = v;
+            }
+        }
 
-        json out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::transform_object(targs);
+        const bool preview = args.value("preview", false);
+        json       out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            targs.index = resolve_object_index(args);
+            auto res    = Ops::transform_object(targs);
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            out = object_info_to_json(res.value());
+            return object_info_to_json(res.value());
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -390,24 +549,25 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     mirror_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index", "axis"})},
+        {"required", json::array({"axis"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
+             {"object_id", kObjectIdProp},
              {"axis", {{"type", "string"}, {"enum", json::array({"x", "y", "z"})}, {"description", "Mirror axis: x, y, or z."}}},
+             {"preview", kPreviewProp},
          }},
     };
     mirror_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t idx     = args.at("index").get<std::size_t>();
-        auto              ax_res  = Ops::parse_axis(args.at("axis").get<std::string>());
+        auto ax_res = Ops::parse_axis(args.at("axis").get<std::string>());
         if (!ax_res)
             return refusal_to_result(ax_res.refusal());
-        json out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::mirror_object(idx, ax_res.value());
+        const bool preview = args.value("preview", false);
+        json       out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            auto res = Ops::mirror_object(resolve_object_index(args), ax_res.value());
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            out = object_info_to_json(res.value());
+            return object_info_to_json(res.value());
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -417,25 +577,30 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     orient_cmd.key         = "object_auto_orient";
     orient_cmd.title       = "Auto-orient object(s) for printing";
     orient_cmd.group       = "Objects";
-    orient_cmd.description = "Run automatic optimal print orientation on the specified object index or current selection.";
+    orient_cmd.description = "Run automatic optimal print orientation on the specified object index/object_id or current selection.";
     orient_cmd.listed      = true;
     orient_cmd.guard       = Automation::CommandGuard::Mutate;
     orient_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"properties", {{"index", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional 0-based object index. Omit to use current selection."}}}}},
+        {"properties",
+         {
+             {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional 0-based object index. Omit to use current selection."}}},
+             {"object_id", kObjectIdProp},
+             {"preview", kPreviewProp},
+         }},
     };
     orient_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::optional<std::size_t> idx =
-            args.contains("index") ? std::optional<std::size_t>(args["index"].get<std::size_t>()) : std::nullopt;
-        std::size_t count = 0;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::auto_orient_objects(idx);
+        const bool has_target = args.contains("index") || (args.contains("object_id") && args["object_id"].is_string());
+        const bool preview    = args.value("preview", false);
+        json       out        = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            const std::optional<std::size_t> idx = has_target ? std::optional<std::size_t>(resolve_object_index(args)) : std::nullopt;
+            auto                             res = Ops::auto_orient_objects(idx);
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            count = res.value();
+            return json{{"oriented_count", res.value()}};
         });
-        return Automation::ToolResult::ok({{"oriented_count", count}});
+        return Automation::ToolResult::ok(std::move(out));
     };
     catalog.add(std::move(orient_cmd));
 
@@ -449,24 +614,25 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     split_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index", "mode"})},
+        {"required", json::array({"mode"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
+             {"object_id", kObjectIdProp},
              {"mode", {{"type", "string"}, {"enum", json::array({"objects", "parts"})}, {"description", "Split mode: 'objects' or 'parts'."}}},
+             {"preview", kPreviewProp},
          }},
     };
     split_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t idx  = args.at("index").get<std::size_t>();
-        const std::string mode = args.at("mode").get<std::string>();
-        std::size_t       cnt  = 0;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::split_object(idx, mode);
+        const std::string mode    = args.at("mode").get<std::string>();
+        const bool        preview = args.value("preview", false);
+        json              out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            auto res = Ops::split_object(resolve_object_index(args), mode);
             if (!res)
                 throw refusal_to_failure(res.refusal());
-            cnt = res.value();
+            return json{{"split", true}, {"mode", mode}, {"resulting_delta_count", res.value()}};
         });
-        return Automation::ToolResult::ok({{"split", true}, {"mode", mode}, {"resulting_delta_count", cnt}});
+        return Automation::ToolResult::ok(std::move(out));
     };
     catalog.add(std::move(split_cmd));
 
@@ -537,33 +703,60 @@ void register_object_tools(Automation::CommandCatalog& catalog)
 
     Automation::NativeCommand fil_cmd;
     fil_cmd.key         = "object_set_filament";
-    fil_cmd.title       = "Assign filament slot to object or part";
+    fil_cmd.title       = "Assign physical or mixed filament slot to object or part";
     fil_cmd.group       = "Objects";
-    fil_cmd.description = "Assign a 1-based filament/extruder slot to an entire object or a specific sub-part (part_index).";
+    fil_cmd.description = "Assign a 1-based physical or mixed filament ID (1..64) to an entire object or a specific sub-part (part_index).";
     fil_cmd.listed      = true;
     fil_cmd.guard       = Automation::CommandGuard::Mutate;
     fil_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index", "filament_slot"})},
+        {"required", json::array({"filament_slot"})},
         {"properties",
          {
              {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
-             {"filament_slot", {{"type", "integer"}, {"minimum", 1}, {"description", "1-based filament/extruder slot."}}},
+             {"object_id", kObjectIdProp},
+             {"filament_slot", {{"type", "integer"}, {"minimum", 1}, {"maximum", 64}, {"description", "1-based physical or mixed filament slot/ID."}}},
              {"part_index", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional 0-based part/volume index."}}},
+             {"preview", kPreviewProp},
          }},
     };
     fil_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t                idx  = args.at("index").get<std::size_t>();
         const int                        slot = args.at("filament_slot").get<int>();
         const std::optional<std::size_t> part =
             args.contains("part_index") ? std::optional<std::size_t>(args["part_index"].get<std::size_t>()) : std::nullopt;
-        json out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::set_object_filament(idx, slot, part);
-            if (!res)
+        const bool preview = args.value("preview", false);
+        json       out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            const std::size_t idx = resolve_object_index(args);
+            auto              res = Ops::set_object_filament(idx, slot, part);
+            if (res)
+                return object_info_to_json(res.value());
+            if (res.refusal().code != "slot_out_of_range")
                 throw refusal_to_failure(res.refusal());
-            out = object_info_to_json(res.value());
+
+            // Try assigning as a Snapmaker virtual mixed filament ID.
+            Plater* plater = wxGetApp().plater();
+            if (plater == nullptr || idx >= plater->model().objects.size() || plater->model().objects[idx] == nullptr)
+                throw refusal_to_failure(res.refusal());
+            const ModelObject* obj = plater->model().objects[idx];
+            std::string        vol_id;
+            if (part.has_value()) {
+                if (*part >= obj->volumes.size() || obj->volumes[*part] == nullptr)
+                    throw refusal_to_failure(res.refusal());
+                vol_id = std::to_string(obj->volumes[*part]->id().id);
+            }
+            try {
+                AIPrintAssistant::ModelOperation op{ai_model_context(*plater, false).id, "assign_filament",
+                                                    std::to_string(obj->id().id), vol_id, {{"filament_id", slot}}};
+                auto                             edit = ai_prepare_model_edit(*plater, op);
+                ai_commit_model_edit(*plater, std::move(edit), "Assign mixed filament (MCP)");
+                auto updated = Ops::list_objects(std::nullopt, part.has_value());
+                if (updated && idx < updated.value().size())
+                    return object_info_to_json(updated.value()[idx]);
+                return {{"index", idx}, {"filament_slot", slot}};
+            } catch (const std::exception& ex) {
+                throw Automation::ToolFailure(ex.what(), {{"code", "slot_out_of_range"}});
+            }
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -634,18 +827,21 @@ void register_object_tools(Automation::CommandCatalog& catalog)
     fix_cmd.input_schema = json{
         {"type", "object"},
         {"additionalProperties", false},
-        {"required", json::array({"index"})},
-        {"properties", {{"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}}}},
+        {"properties",
+         {
+             {"index", {{"type", "integer"}, {"minimum", 0}, {"description", "0-based object index."}}},
+             {"object_id", kObjectIdProp},
+             {"preview", kPreviewProp},
+         }},
     };
     fix_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
-        const std::size_t idx = args.at("index").get<std::size_t>();
-        json              out;
-        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-            auto res = Ops::fix_object_mesh(idx);
+        const bool preview = args.value("preview", false);
+        json       out     = run_object_op_with_preview(ctx, preview, [&]() -> json {
+            auto res = Ops::fix_object_mesh(resolve_object_index(args));
             if (!res)
                 throw refusal_to_failure(res.refusal());
             const auto& r = res.value();
-            out           = json{
+            return json{
                 {"index", r.index},
                 {"name", r.name},
                 {"manifold", r.manifold},
