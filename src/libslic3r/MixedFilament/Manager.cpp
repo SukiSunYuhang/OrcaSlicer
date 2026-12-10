@@ -448,13 +448,13 @@ void MixedFilamentManager::add_batch_custom_filaments(const std::vector<MixedFil
         return;
 
     size_t current_total = total_filaments(num_physical);
-    size_t registered    = registered_count();
     for (const MixedFilamentBatchEntry& entry : entries) {
-        if (registered >= MAXIMUM_MIXED_FILAMENT_NUMBER) {
-            if (out_assigned_ids != nullptr)
-                out_assigned_ids->push_back(0u);
-            continue;
-        }
+        // Batch match creates first, maps painting, then the post-match
+        // cleanup removes the superseded recipes — the registered count
+        // settles back to the cap at cleanup time, not at insert time.
+        // Blocking here dropped every new entry on a full-256 project and
+        // the rejected-match guard then skipped the cleanup (2026-12
+        // regression: confirm became a silent no-op).
 
         unsigned int component_a = std::clamp(entry.component_a, 1u, static_cast<unsigned int>(num_physical));
         unsigned int component_b = std::clamp(entry.component_b, 1u, static_cast<unsigned int>(num_physical));
@@ -515,7 +515,6 @@ void MixedFilamentManager::add_batch_custom_filaments(const std::vector<MixedFil
         if (out_assigned_ids != nullptr)
             out_assigned_ids->push_back(static_cast<unsigned int>(current_total + 1));
         ++current_total;
-        ++registered;
     }
 
     invalidate_legacy_cache();
