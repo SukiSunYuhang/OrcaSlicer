@@ -88,6 +88,20 @@ void GCodeWriter::apply_print_config(const PrintConfig &print_config)
 {
     this->config.apply(print_config, true);
     m_single_extruder_multi_material = print_config.single_extruder_multi_material.value;
+    // BBS: cache the bed printable-area bounding box so spiral lift can keep its arc inside the bed.
+    m_bed_bbox_valid = false;
+    const std::vector<Vec2d> &bed_pts = print_config.printable_area.values;
+    if (bed_pts.size() >= 3) {
+        Vec2d bmin = bed_pts.front();
+        Vec2d bmax = bed_pts.front();
+        for (const Vec2d &p : bed_pts) {
+            bmin = bmin.cwiseMin(p);
+            bmax = bmax.cwiseMax(p);
+        }
+        m_bed_min = bmin;
+        m_bed_max = bmax;
+        m_bed_bbox_valid = true;
+    }
     bool use_mach_limits = print_config.gcode_flavor.value == gcfMarlinLegacy || print_config.gcode_flavor.value == gcfMarlinFirmware ||
                            print_config.gcode_flavor.value == gcfKlipper || print_config.gcode_flavor.value == gcfRepRapFirmware;
     m_max_acceleration = std::lrint(use_mach_limits ? print_config.machine_max_acceleration_extruding.values.front() : 0);
@@ -750,11 +764,35 @@ template<class Output> void GCodeWriter::travel_to_xyz_impl(Output& out, const V
         if (delta(2) > 0 && delta_no_z.norm() != 0.0f)    {
             //BBS: SpiralLift
             if (m_to_lift_type == LiftType::SpiralLift && this->is_current_position_clear()) {
-                //BBS: todo: check the arc move all in bed area, if not, then use lazy lift
+                //BBS: check the arc move all in bed area, if not, then use lazy lift
                 double radius = delta(2) / (2 * PI * atan(this->extruder()->travel_slope()));
-                Vec2d ij_offset = radius * delta_no_z.normalized();
-                ij_offset = { -ij_offset(1), ij_offset(0) };
-                this->_spiral_travel_to_z_impl(out, target(2), ij_offset, "spiral lift Z");
+                // The spiral centre sits a radius away from the current point; the full
+                // circle spans [centre - radius, centre + radius] on both axes. Prefer the
+                // legacy centre (perpendicular to the travel direction); if its circle would
+                // leave the bed, try axis-aligned centres and finally fall back to a plain
+                // vertical lift (aligned with Bambu Studio's spiral bed check).
+                const Vec2d cur_xy = { source(0), source(1) };
+                const Vec2d dirs[5] = {
+                    Vec2d(-delta_no_z(1), delta_no_z(0)).normalized(),
+                    Vec2d(1, 0), Vec2d(-1, 0), Vec2d(0, 1), Vec2d(0, -1)
+                };
+                Vec2d ij_offset = { radius, 0 };
+                bool found = false;
+                for (const Vec2d &d : dirs) {
+                    const Vec2d off = radius * d;
+                    if (this->spiral_arc_within_bed(cur_xy + off, radius)) {
+                        ij_offset = off;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) {
+                    this->_spiral_travel_to_z_impl(out, target(2), ij_offset, "spiral lift Z");
+                }
+                else {
+                    // no in-bed spiral direction, fall back to a plain vertical lift
+                    this->_travel_to_z_impl(out, target.z(), "normal lift Z");
+                }
                 source(2) = target(2);
             }
             //BBS: LazyLift
@@ -899,6 +937,18 @@ std::string GCodeWriter::_spiral_travel_to_z(double z, const Vec2d &ij_offset, c
     std::string out;
     this->_spiral_travel_to_z_impl(out, z, ij_offset, comment);
     return out;
+}
+
+// BBS: return true if the full spiral-lift circle (centre, radius) stays inside the bed
+// printable area. When the bed bounding box is unknown, keep the legacy behavior (no block).
+bool GCodeWriter::spiral_arc_within_bed(const Vec2d &center, double radius) const
+{
+    if (!m_bed_bbox_valid)
+        return true;
+    return center.x() - radius >= m_bed_min.x() &&
+           center.x() + radius <= m_bed_max.x() &&
+           center.y() - radius >= m_bed_min.y() &&
+           center.y() + radius <= m_bed_max.y();
 }
 
 void GCodeWriter::_spiral_travel_to_z(GCodeString& out, double z, const Vec2d& ij_offset, std::string_view comment)
