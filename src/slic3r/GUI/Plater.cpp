@@ -9755,6 +9755,11 @@ struct Plater::priv
     PrinterTechnology           printer_technology = ptFFF;
     Slic3r::GCodeProcessorResult gcode_result;
 
+    // Objects the running calibration consists of; ids survive copies and undo/redo.
+    std::set<ObjectID>          calib_object_ids;
+    // Plates whose custom G-code was replaced by the PA pattern generator.
+    std::set<int>               calib_pa_pattern_plates;
+
     // GUI elements
     AuiMgr m_aui_mgr;
     wxString m_default_window_layout;
@@ -10038,6 +10043,10 @@ struct Plater::priv
     bool delete_object_from_model(size_t obj_idx, bool refresh_immediately = true); //BBS
     void delete_all_objects_from_model();
     void reset(bool apply_presets_change = false);
+    void enter_calib_mode(const Calib_Params& params);
+    void exit_calib_mode();
+    void sync_calib_mode();
+    bool has_calib_objects() const;
     void center_selection();
     void drop_selection();
     void mirror(Axis axis);
@@ -11761,7 +11770,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
     if (input_files.empty()) { return std::vector<size_t>(); }
     
     // SoftFever: ugly fix so we can exist pa calib mode
-    background_process.fff_print()->calib_mode() = CalibMode::Calib_None;
+    exit_calib_mode();
 
 
     // BBS
@@ -13367,6 +13376,50 @@ bool Plater::priv::delete_object_from_model(size_t obj_idx, bool refresh_immedia
     return true;
 }
 
+// Called by the Plater::calib_*() entry points, which all start from new_project().
+void Plater::priv::enter_calib_mode(const Calib_Params& params)
+{
+    for (const auto *object : model.objects)
+        calib_object_ids.insert(object->id());
+
+    auto *print = printer_technology == ptFFF ? background_process.fff_print() : nullptr;
+    if (print != nullptr)
+        print->set_calib_params(params);
+}
+
+// Drops the whole calibration state: the params the exporter branches on, the PA pattern
+// generator and the custom G-code it injected.
+void Plater::priv::exit_calib_mode()
+{
+    auto *print = printer_technology == ptFFF ? background_process.fff_print() : nullptr;
+    if (print != nullptr)
+        print->set_calib_params(Calib_Params{});
+
+    model.calib_pa_pattern.reset();
+    for (int plate_idx : calib_pa_pattern_plates)
+        model.plates_custom_gcodes.erase(plate_idx);
+    calib_pa_pattern_plates.clear();
+    calib_object_ids.clear();
+}
+
+bool Plater::priv::has_calib_objects() const
+{
+    for (const auto *object : model.objects)
+        if (calib_object_ids.count(object->id()) > 0)
+            return true;
+    return false;
+}
+
+// Exits the calibration mode once none of its objects are left.
+void Plater::priv::sync_calib_mode()
+{
+    auto *print = printer_technology == ptFFF ? background_process.fff_print() : nullptr;
+    const bool print_in_calib = print != nullptr && print->calib_mode() != CalibMode::Calib_None;
+
+    if ((print_in_calib || model.calib_pa_pattern) && !has_calib_objects())
+        exit_calib_mode();
+}
+
 void Plater::priv::delete_all_objects_from_model()
 {
     Plater::TakeSnapshot snapshot(q, "Delete All Objects");
@@ -13394,7 +13447,7 @@ void Plater::priv::delete_all_objects_from_model()
     object_list_changed();
 
     //BBS
-    model.calib_pa_pattern.reset();
+    exit_calib_mode();
     model.plates_custom_gcodes.clear();
     q->notify_filament_usage_changed();
 }
@@ -13472,7 +13525,7 @@ void Plater::priv::reset(bool apply_presets_change)
         wxGetApp().load_current_presets(false, false);
 
     //BBS
-    model.calib_pa_pattern.reset();
+    exit_calib_mode();
     model.plates_custom_gcodes.clear();
 
     // BBS
@@ -13831,6 +13884,7 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
         this->partplate_list.update_slice_context_to_current_plate(background_process);
         this->preview->update_gcode_result(partplate_list.get_current_slice_result());
     }
+    sync_calib_mode();
     Print::ApplyStatus invalidated = background_process.apply(this->model, wxGetApp().preset_bundle->full_config());
     notify_filament_compatibility_after_apply();
 
@@ -18888,7 +18942,7 @@ void Plater::calib_pa(const Calib_Params& params)
     }
     auto printer_config = &wxGetApp().preset_bundle->printers.get_edited_preset().config;
     printer_config->set_key_value("resonance_avoidance", new ConfigOptionBool{false});
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::_calib_pa_pattern(const Calib_Params& params)
@@ -19116,8 +19170,10 @@ void Plater::_calib_pa_pattern_gen_gcode()
     }
 
     // move first item into model custom gcode
-    auto &pcgc = model().plates_custom_gcodes[get_partplate_list().get_curr_plate_index()];
+    const int curr_plate_index = get_partplate_list().get_curr_plate_index();
+    auto &pcgc = model().plates_custom_gcodes[curr_plate_index];
     pcgc = std::move(mgc[0]);
+    p->calib_pa_pattern_plates.insert(curr_plate_index);
     mgc.erase(mgc.begin());
 
     // concat layer gcodes for each test
@@ -19424,7 +19480,7 @@ void Plater::calib_temp(const Calib_Params& params) {
         }
     }
     
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::calib_max_vol_speed(const Calib_Params& params)
@@ -19507,7 +19563,7 @@ void Plater::calib_max_vol_speed(const Calib_Params& params)
     new_params.step = params.step / mm3_per_mm;
 
 
-    p->background_process.fff_print()->set_calib_params(new_params);
+    p->enter_calib_mode(new_params);
 }
 
 void Plater::calib_retraction(const Calib_Params& params)
@@ -19550,7 +19606,7 @@ void Plater::calib_retraction(const Calib_Params& params)
         cut_horizontal(0, 0, height, ModelObjectCutAttribute::KeepLower);
     }
 
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::calib_VFA(const Calib_Params& params)
@@ -19594,7 +19650,7 @@ void Plater::calib_VFA(const Calib_Params& params)
         cut_horizontal(0, 0, height, ModelObjectCutAttribute::KeepLower);
     }
 
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::calib_input_shaping_freq(const Calib_Params& params)
@@ -19642,7 +19698,7 @@ void Plater::calib_input_shaping_freq(const Calib_Params& params)
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_ui_from_settings();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_ui_from_settings();
 
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::calib_input_shaping_damp(const Calib_Params& params)
@@ -19690,7 +19746,7 @@ void Plater::calib_input_shaping_damp(const Calib_Params& params)
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_ui_from_settings();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_ui_from_settings();
 
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 void Plater::calib_junction_deviation(const Calib_Params& params)
@@ -19743,7 +19799,7 @@ void Plater::calib_junction_deviation(const Calib_Params& params)
     wxGetApp().get_tab(Preset::TYPE_PRINT)->update_ui_from_settings();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->update_ui_from_settings();
     
-    p->background_process.fff_print()->set_calib_params(params);
+    p->enter_calib_mode(params);
 }
 
 BuildVolume_Type Plater::get_build_volume_type() const { return p->bed.get_build_volume_type(); }
@@ -22057,6 +22113,7 @@ bool Plater::reslice(const std::string& trigger)
     }
 
     // Orca: regenerate CalibPressureAdvancePattern custom G-code to apply changes
+    p->sync_calib_mode();
     if (model().calib_pa_pattern) {
         _calib_pa_pattern_gen_gcode();
     }
