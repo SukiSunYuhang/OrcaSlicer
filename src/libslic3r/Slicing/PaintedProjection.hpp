@@ -5,6 +5,9 @@
 
 namespace Slic3r {
 
+namespace EdgeGrid { class Grid; }
+
+void build_painted_layer_grid(EdgeGrid::Grid &grid, ExPolygons &outlines, const BoundingBox &bbox);
 bool painted_projection_uses_x_scan(const ExPolygons &merged);
 ExPolygons open_painted_projection(const Polygons &projection, float radius);
 
