@@ -1,6 +1,7 @@
 #include "PresetUpdater.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <functional>
@@ -250,7 +251,7 @@ struct PresetUpdater::priv
 	fs::path rsrc_path;
 	fs::path vendor_path;
 
-	bool cancel;
+	std::atomic<bool> cancel {false};
 	std::thread thread;
 
 	bool has_waiting_updates { false };
@@ -278,7 +279,7 @@ struct PresetUpdater::priv
 	void sync_version() const;
 	void parse_version_string(const std::string& body) const;
     void sync_resources(std::string http_url, std::map<std::string, Resource> &resources, bool check_patch = false,  std::string current_version="", std::string changelog_file="");
-    void sync_config(bool isAuto_check = true);
+    void sync_config(bool isAuto_check, const std::string &profile_update_url, const Semver &current_preset_version);
     void download_profiles_resource_async(const std::string& url, const std::string& target_path, const std::string& version, bool isAuto_check);
     bool download_file(const std::string&            url,
                        const std::string&            target_path,
@@ -795,7 +796,7 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
         })
         .on_error([this, target_path, isAuto_check](std::string body, std::string error, unsigned http_status) {
             BOOST_LOG_TRIVIAL(error) << "[Profiles Updater] Download failed: " << target_path << ", HTTP status: " << http_status << ", error: " << error;
-            if (!isAuto_check) {
+            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
                 wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
                 wxString errorMsg = wxString::Format(_L("Profiles resource download failed: %s"), error);
                 evt->SetString(errorMsg);
@@ -803,6 +804,8 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
             }
         })
         .on_complete([this, target_path, tmp_path, version, isAuto_check](std::string body, unsigned http_status) {
+            if (cancel)
+                return;
             if (http_status != 200) {
                 BOOST_LOG_TRIVIAL(error) << "[Profiles Updater] Download failed with HTTP status: " << http_status;
                 return;
@@ -863,8 +866,20 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
                 }
             }
             
+            // The app can be destroyed while this download callback runs on the worker thread;
+            // posting via a dead app dereferences null (Sentry SNAPMAKER_ORCA-PEB).
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing()) {
+                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead/closing, drop CallAfter post";
+                return;
+            }
             GUI::wxGetApp().CallAfter([isAuto_check]() {
                 Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                    return;
+                if (app.is_recreating_gui()) {
+                    app.defer_preset_check(!isAuto_check);
+                    return;
+                }
                 app.check_config_updates_from_updater(!isAuto_check);
             });
         })
@@ -874,28 +889,46 @@ void PresetUpdater::priv::download_profiles_resource_async(const std::string& ur
 
 
 // Orca: sync config update for currect App version
-void PresetUpdater::priv::sync_config(bool isAuto_check)
+void PresetUpdater::priv::sync_config(bool isAuto_check, const std::string &profile_update_url,
+                                      const Semver &current_preset_version)
 {
+    // Runs on the worker thread spawned by sync_config_async()/sync(); the app may already
+    // be gone by the time the thread body executes (fast quit right after a check starts).
+    if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
+        BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, skip sync_config";
+        return;
+    }
     auto cache_profile_path        = cache_path;
-  
-    AppConfig *app_config = GUI::wxGetApp().app_config;
 
-    auto profile_update_url = app_config->get_preset_upgrade_url();
     // parse the assets section and get the latest asset by comparing the name
 
     Http::get(profile_update_url)
         .on_error([cache_profile_path, isAuto_check](std::string body, std::string error, unsigned http_status) {
             // Orca: we check the response body to see if it's "Not Found", if so, it means for the current Orca version we don't have OTA
             // updates, we can delete the cache file
-            wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
-            wxString errorMsg   = wxString::Format(_L("request to server update preset resource fail with body:%s,error:%s,status:%d"), body,error, http_status);
-            evt->SetString(errorMsg);
-            if (!isAuto_check)
+            if (!isAuto_check && Slic3r::GUI::GUI_App::m_app_alive.load()) {
+                wxCommandEvent* evt = new wxCommandEvent(EVT_REQUEST_SERVER_FAIL);
+                wxString errorMsg = wxString::Format(
+                    _L("request to server update preset resource fail with body:%s,error:%s,status:%d"),
+                    body, error, http_status);
+                evt->SetString(errorMsg);
                 GUI::wxGetApp().QueueEvent(evt);
+            }
             BOOST_LOG_TRIVIAL(info) << format("Error getting: `%1%`: HTTP %2%, %3%", "sync_config_orca", http_status, error);
         })
+        .on_progress([this](Slic3r::Http::Progress, bool &cancel_http) {
+            if (cancel)
+                cancel_http = true;
+        })
         .timeout_connect(TIMEOUT_CONNECT)
-        .on_complete([this, cache_profile_path, isAuto_check](std::string body, unsigned http_status) {
+        .on_complete(
+            [this, cache_profile_path, isAuto_check, current_preset_version](std::string body, unsigned http_status) {
+            // The handling below dereferences wxGetApp() (preset_bundle, QueueEvent) on this
+            // worker thread; the app can die while the metadata request is in flight.
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load()) {
+                BOOST_LOG_TRIVIAL(warning) << "[PRESET-UPDATE] app dead, drop on_complete";
+                return;
+            }
             // Http response OK
             if (http_status != 200)
                 return;
@@ -920,13 +953,8 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
             auto reservedData2   = dataObj.value("reserved_2", "");
 
             std::string fileName = (cache_profile_path / ("profiles_" + fileVersion + ".zip")).string();
-            // Compare server package against the vendor version actually loaded in the running app (not OTA cache / stale file).
-            Semver currentPresetVersion;
-            if (GUI::wxGetApp().preset_bundle)
-                currentPresetVersion =
-                    GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE);
-            else
-                currentPresetVersion = get_version_from_json(data_dir() + "/system/Snapmaker.json");
+            // currentPresetVersion was snapshotted on the main thread before the sync
+            // thread started - no AppConfig / PresetBundle access here (MR !62 review, finding 4).
 
             std::regex matcher("[0-9]+\\.[0-9]+(\\.[0-9]+)*(-[A-Za-z0-9]+)?(\\+[A-Za-z0-9]+)?");
 
@@ -997,7 +1025,7 @@ void PresetUpdater::priv::sync_config(bool isAuto_check)
                 return;
             }
 
-            if (currentPresetVersion < remoteVersion) {
+            if (current_preset_version < remoteVersion) {
                 fs::path tmpPath = fileName;
                 auto     dirPath = tmpPath.parent_path() / "profiles/profiles";
 
@@ -1234,15 +1262,28 @@ void PresetUpdater::priv::sync_plugins(std::string http_url, std::string plugin_
     bool result = get_cached_plugins_version(cached_version, force_upgrade);
     if (result) {
         BOOST_LOG_TRIVIAL(info) << format("[Orca Updater] found new plugins: %1%, prompt to update, force_upgrade %2%", cached_version, force_upgrade);
-        if (force_upgrade) {
-            auto app_config = GUI::wxGetApp().app_config;
-            if (!app_config)
-                GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
-            else
-                app_config->set("update_network_plugin", "true");
-        }
-        else
-            GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+        // plater / notification_manager / app_config are main-thread state - marshal
+        // everything and re-check the close / recreate windows in the callback
+        // (MR !62 review).
+        if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
+            return;
+        GUI::wxGetApp().CallAfter([force_upgrade]() {
+            Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                return;
+            // The app-level upgrade flag is not window-bound - keep setting it
+            // across recreate_GUI; only the plater-bound notification waits for
+            // a settled window (MR !767 review, P2).
+            if (force_upgrade && app.app_config != nullptr)
+                app.app_config->set("update_network_plugin", "true");
+            else if (app.is_recreating_gui())
+                app.defer_plugin_notify();
+            else {
+                Slic3r::GUI::Plater *plater = app.plater();
+                if (plater != nullptr)
+                    plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPluginUpdateAvailable);
+            }
+        });
     }
 }
 
@@ -1314,7 +1355,23 @@ void PresetUpdater::priv::sync_printer_config(std::string http_url)
         waiting_printer_updates = get_printer_config_updates(true);
         if (waiting_printer_updates.updates.size() > 0) {
             has_waiting_printer_updates = true;
-            GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || GUI::wxGetApp().is_closing())
+                return;
+            // Marshal to the main thread: plater / notification_manager are
+            // main-thread state, and the callback re-checks the close / recreate
+            // windows that the worker-side flags cannot cover (MR !62 review).
+            GUI::wxGetApp().CallAfter([]() {
+                Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+                if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                    return;
+                if (app.is_recreating_gui()) {
+                    app.defer_printer_notify();
+                    return;
+                }
+                Slic3r::GUI::Plater *plater = app.plater();
+                if (plater != nullptr)
+                    plater->get_notification_manager()->push_notification(GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
+            });
         }
     }
 }
@@ -1711,7 +1768,19 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 
     VendorMap vendors = preset_bundle ? preset_bundle->vendors : VendorMap{};
 
-	p->thread = std::thread([this, vendors, http_url, language, plugin_version]() {
+    // Snapshot URL / installed preset version on the main thread - the worker
+    // must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
+    std::string profile_update_url = GUI::wxGetApp().app_config
+                                         ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
+                                         : std::string();
+    // The installed version is only consumed when vendors is non-empty (i.e.
+    // preset_bundle != nullptr) - skip the file read / JSON parse otherwise.
+    Semver current_preset_version;
+    if (preset_bundle != nullptr)
+        current_preset_version = preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE);
+
+	p->thread = std::thread([this, vendors, http_url, language, plugin_version, profile_update_url,
+	                         current_preset_version]() {
 		this->p->prune_tmps();
 		if (p->cancel)
 			return;
@@ -1719,7 +1788,7 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 		if (p->cancel)
 			return;
         if (!vendors.empty()) {
-		    this->p->sync_config();
+		    this->p->sync_config(true, profile_update_url, current_preset_version);
 		    if (p->cancel)
 			    return;
             // Note: check_config_updates_from_updater will be called automatically after download completes in download_profiles_resource_async
@@ -1727,6 +1796,8 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 		if (p->cancel)
 			return;
         this->p->sync_plugins(http_url, plugin_version);
+        if (p->cancel)
+            return;
         this->p->sync_printer_config(http_url);
 	
 	});
@@ -1868,13 +1939,36 @@ void PresetUpdater::sync_config_async()
 		p->cancel = true;
 		p->thread.join();
 	}
-	
+
 	p->cancel = false;
-	p->thread = std::thread([this]() {
-		BOOST_LOG_TRIVIAL(debug) << "[Orca Updater] sync_config_async started";
-		this->p->sync_config(false);
+    // Snapshot URL / installed preset version on the main thread - the worker
+    // must not touch AppConfig / PresetBundle (MR !62 review, finding 4).
+    std::string profile_update_url = GUI::wxGetApp().app_config
+        ? GUI::wxGetApp().app_config->get_preset_upgrade_url()
+        : std::string();
+    Semver current_preset_version = GUI::wxGetApp().preset_bundle
+        ? GUI::wxGetApp().preset_bundle->get_vendor_profile_version(PresetBundle::SM_BUNDLE)
+        : get_version_from_json(data_dir() + "/system/Snapmaker.json");
+    p->thread = std::thread([this, profile_update_url, current_preset_version]() {
+        BOOST_LOG_TRIVIAL(debug) << "[Orca Updater] sync_config_async started";
+        this->p->sync_config(false, profile_update_url, current_preset_version);
 		// Note: check_config_updates_from_updater will be called automatically after download completes in download_profiles_resource_async
 	});
+}
+
+void PresetUpdater::cancel_active()
+{
+    if (p)
+        p->cancel = true;
+}
+
+void PresetUpdater::cancel_and_join()
+{
+    if (!p)
+        return;
+    p->cancel = true;
+    if (p->thread.joinable())
+        p->thread.join();
 }
 
 void PresetUpdater::on_update_notification_confirm()

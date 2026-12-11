@@ -304,6 +304,24 @@ public:
     // A queried session end was cancelled: restore interactive close.
     void reset_session_end();
 
+    /// True once MainFrame::shutdown has reached GUI_App::shutdown (near its end):
+    /// the main frame (plater with it) is destroyed BEFORE ~GUI_App flips
+    /// m_app_alive, so worker threads must check this too before touching plater
+    /// (Sentry SNAPMAKER_ORCA-PEB, MR !62 review). Not set during recreate_GUI or
+    /// session end. atomic: written on the main thread, read from worker threads.
+    bool is_closing() const { return m_is_closing.load(); }
+
+    /// Defer a preset-updater check across the recreate_GUI() window; re-run at
+    /// the recreate completion point (MR !767 review P2).
+    void defer_preset_check(bool by_user) {
+        m_pending_preset_check = true;
+        m_pending_preset_check_by_user = by_user;
+    }
+    /// Defer the plugin-update notification across the recreate_GUI() window.
+    void defer_plugin_notify() { m_pending_plugin_notify = true; }
+    /// Defer the printer-config notification across the recreate_GUI() window.
+    void defer_printer_notify() { m_pending_printer_notify = true; }
+
     static void log_version_info();
 
 private:
@@ -333,6 +351,12 @@ private:
     bool            m_pending_version_event{ false };
     int             m_pending_version_by_user{ 0 };
     wxString        m_pending_version_url;
+    // Deferred preset-updater results across a recreate_GUI() window (same
+    // pattern as m_pending_version_*; MR !767 review P2).
+    bool            m_pending_preset_check{ false };
+    bool            m_pending_preset_check_by_user{ false };
+    bool            m_pending_plugin_notify{ false };
+    bool            m_pending_printer_notify{ false };
     int             m_updateDialogByUser{ 0 };
     /// Set only for the duration of profile/preset `MsgUpdateConfig::ShowModal()` (atomic: safe vs updater threads + CallAfter).
     std::atomic<bool> m_profile_config_update_dlg_open{ false };
@@ -386,7 +410,7 @@ private:
     DownloadManager* m_download_manager;
 
     //BBS
-    bool m_is_closing {false};
+    std::atomic<bool> m_is_closing {false};
     Slic3r::DeviceManager* m_device_manager { nullptr };
     Slic3r::UserManager* m_user_manager { nullptr };
     Slic3r::TaskManager* m_task_manager { nullptr };

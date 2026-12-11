@@ -1341,8 +1341,12 @@ void GUI_App::shutdown(bool isRecreate)
     }
 #endif
 
-    if (!m_is_recreating_gui)
+    if (!m_is_recreating_gui) {
         m_is_closing = true;
+        // start aborting in-flight preset updater transfers before ~GUI_App joins them
+        if (preset_updater != nullptr)
+            preset_updater->cancel_active();
+    }
     stop_gateway_service();
 
 	if (m_removable_drive_manager) {
@@ -2111,6 +2115,17 @@ GUI_App::~GUI_App()
         BOOST_LOG_TRIVIAL(warning) << "~GUI_App: version-check callbacks still in flight, proceeding with teardown";
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": enter");
+    // Join the preset-updater worker BEFORE destroying app_config / preset_bundle:
+    // its worker callbacks check m_app_alive at entry, but one that passed the check
+    // just before the flag flipped may still be reading these members (Sentry
+    // SNAPMAKER_ORCA-PEB; MR !62 review). Waiting here keeps them alive until the
+    // chain is done - the join acts as the drain for that path.
+    if (preset_updater != nullptr) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": destroy preset updater (join-as-drain)");
+        delete preset_updater;
+        preset_updater = nullptr;
+    }
+
     if (app_config != nullptr) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy app_config");
         delete app_config;
@@ -2119,11 +2134,6 @@ GUI_App::~GUI_App()
     if (preset_bundle != nullptr) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset_bundle");
         delete preset_bundle;
-    }
-
-    if (preset_updater != nullptr) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": destroy preset updater");
-        delete preset_updater;
     }
 
     FilamentRulesManager::uninit();
@@ -2498,6 +2508,13 @@ int GUI_App::OnExit()
     // object's lifetime (Sentry SNAPMAKER_ORCA-MG).
     SSWCP::shutdown_timeout_workers();
     Moonraker_Mqtt::shutdown_timeout_workers();
+
+    // Same pattern for the preset updater worker: cancel + join it BEFORE
+    // wxWidgets cleanup - after this point no worker callback can run in any
+    // wx-teardown window, whatever the global app pointer ordering is
+    // (Sentry SNAPMAKER_ORCA-PEB, MR !767 review).
+    if (preset_updater != nullptr)
+        preset_updater->cancel_and_join();
 
     if (m_device_manager) {
         delete m_device_manager;
@@ -2994,12 +3011,16 @@ bool GUI_App::on_init_inner()
         });
 
         Bind(EVT_NO_PRESET_UPDATE, [this](const wxCommandEvent& evt) {
+            if (m_is_closing)
+                return;
             wxString   msg = _L("The configuration is up to date.");
             InfoDialog dlg(nullptr, _L("Info"), msg);
             dlg.ShowModal();
         });
 
         Bind(EVT_REQUEST_SERVER_FAIL, [this](const wxCommandEvent& evt) {
+            if (m_is_closing)
+                return;
             wxString   msg = evt.GetString();
             InfoDialog dlg(nullptr, _L("Error"), msg);
             dlg.ShowModal();
@@ -4352,6 +4373,40 @@ void GUI_App::recreate_GUI(const wxString &msg_name)
         evt->SetInt(m_pending_version_by_user);
         evt->SetString(m_pending_version_url);
         QueueEvent(evt);
+    }
+
+    // Deferred preset-updater results: re-run the check / deliver the deferred
+    // notifications now that the new frame is ready (MR !767 review P2).
+    if (m_pending_preset_check) {
+        m_pending_preset_check = false;
+        // Re-post instead of running inline: check_updates() can open a modal
+        // MsgUpdateConfig (or Close() on incompat) - it must not nest inside
+        // recreate_GUI()'s stack while the progress dialog is alive; the
+        // sibling version prompt re-posts the same way (MR !767 review).
+        const bool by_user = m_pending_preset_check_by_user;
+        CallAfter([by_user]() {
+            Slic3r::GUI::GUI_App &app = GUI::wxGetApp();
+            if (!Slic3r::GUI::GUI_App::m_app_alive.load() || app.is_closing())
+                return;
+            if (app.is_recreating_gui()) {
+                // Same deferral the marshalled notifications use (PresetUpdater).
+                app.defer_preset_check(by_user);
+                return;
+            }
+            app.check_updates(by_user);
+        });
+    }
+    if (m_pending_plugin_notify) {
+        m_pending_plugin_notify = false;
+        if (plater_ != nullptr)
+            plater()->get_notification_manager()->push_notification(
+                GUI::NotificationType::BBLPluginUpdateAvailable);
+    }
+    if (m_pending_printer_notify) {
+        m_pending_printer_notify = false;
+        if (plater_ != nullptr)
+            plater()->get_notification_manager()->push_notification(
+                GUI::NotificationType::BBLPrinterConfigUpdateAvailable);
     }
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "recreate_GUI exit";
