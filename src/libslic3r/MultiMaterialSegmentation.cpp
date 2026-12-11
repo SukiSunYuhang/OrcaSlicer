@@ -2094,6 +2094,20 @@ static bool has_layer_only_one_color(const std::vector<ColoredLines> &colored_po
     return true;
 }
 
+void build_painted_layer_grid(EdgeGrid::Grid &grid, ExPolygons &outlines, const BoundingBox &bbox)
+{
+    const coord_t resolution = scaled<coord_t>(10.);
+    grid.set_bbox(bbox);
+    grid.create(outlines, resolution);
+    if (grid.has_intersecting_edges()) {
+        // Simplifying rings independently can leave holes crossing each other or the exterior.
+        // A sub-micron opening separates their edges before paint projection and Voronoi partitioning.
+        outlines = opening_ex(outlines, float(SCALED_EPSILON));
+        grid.set_bbox(bbox);
+        grid.create(outlines, resolution);
+    }
+}
+
 std::vector<std::vector<ExPolygons>> segmentation_by_painting(
     const PrintObject&                                              print_object,
     const std::function<ModelVolumeFacetsInfo(const ModelVolume&)>& extract_facets_info,
@@ -2166,8 +2180,7 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(
         if (layer_idx < num_layers - 1) bbox.merge(layer_bboxes[layer_idx + 1]);
         // Projected triangles may slightly exceed the input polygons.
         bbox.offset(20 * SCALED_EPSILON);
-        edge_grids[layer_idx].set_bbox(bbox);
-        edge_grids[layer_idx].create(input_expolygons[layer_idx], coord_t(scale_(10.)));
+        build_painted_layer_grid(edge_grids[layer_idx], input_expolygons[layer_idx], bbox);
     }
 
     BOOST_LOG_TRIVIAL(debug) << "Print object segmentation - Projection of painted triangles - Begin";
