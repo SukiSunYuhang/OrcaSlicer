@@ -42,6 +42,7 @@
 #include <array>
 #include <algorithm>
 #include <chrono>
+#include <optional>
 
 namespace Slic3r {
 namespace GUI {
@@ -4900,6 +4901,13 @@ void GCodeViewer::render_all_plates_stats(const std::vector<const GCodeProcessor
     return;
 }
 
+void GCodeViewer::refresh_legend_visibility()
+{
+    refresh_render_paths(false, false);
+    update_moves_slider();
+    wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
+}
+
 void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canvas_height, int right_margin)
 {
     if (!m_legend_enabled)
@@ -5066,11 +5074,25 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         }
     };
 
-    auto append_headers = [&imgui, window_padding, this](const std::vector<std::pair<std::string, float>>& title_offsets) {
+    auto append_headers = [&imgui, window_padding, this](const std::vector<std::pair<std::string, float>>& title_offsets,
+                                                         size_t visible_count = 0, size_t item_count = 0) {
+        std::optional<bool> requested_visibility;
         for (size_t i = 0; i < title_offsets.size(); i++) {
-            if (title_offsets[i].first == _u8L("Display")) { // ORCA Hide Display header
+            if (title_offsets[i].first == _u8L("Display")) {
                 ImGui::SameLine(title_offsets[i].second);
-                ImGui::Dummy({16.f * m_scale, 1}); // 16(icon_size)
+                if (item_count > 0 && wxGetApp().get_mode() == ConfigOptionMode::comDevelop) {
+                    bool all_visible = visible_count == item_count;
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, 0.f));
+                    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, visible_count > 0 && !all_visible);
+                    if (ImGui::Checkbox("##legend_select_all", &all_visible))
+                        requested_visibility = all_visible;
+                    ImGui::PopItemFlag();
+                    ImGui::PopStyleVar();
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", all_visible ? _u8L("Deselect all").c_str() : _u8L("Select all").c_str());
+                } else {
+                    ImGui::Dummy({16.f * m_scale, 1});
+                }
                 continue;
             }
             ImGui::SameLine(title_offsets[i].second);
@@ -5080,6 +5102,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         ImGui::SameLine();
         ImGui::Dummy({window_padding, 1});
         ImGui::Separator();
+        return requested_visibility;
     };
 
     auto max_width = [](const std::vector<std::string>& items, const std::string& title, float extra_size = 0.0f) {
@@ -5233,10 +5256,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                 m_view_type_sel = i;
                 set_view_type(view_type_items[m_view_type_sel]);
                 reset_visible(view_type_items[m_view_type_sel]);
-                // update buffers' render paths
-                refresh_render_paths(false, false);
-                update_moves_slider();
-                wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
+                refresh_legend_visibility();
             }
             if (is_selected) {
                 ImGui::SetItemDefaultFocus();
@@ -5374,9 +5394,13 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     {
         // calculate offsets to align time/percentage data
         char buffer[64];
+        unsigned int role_mask     = 0;
+        size_t       visible_count = 0;
         for (size_t i = 0; i < m_roles.size(); ++i) {
             ExtrusionRole role = m_roles[i];
             if (role < erCount) {
+                role_mask |= 1u << role;
+                visible_count += is_visible(role);
                 labels.push_back(_u8L(ExtrusionEntity::role_to_string(role)));
                 auto [time, percent] = role_time_and_percent(role);
                 times.push_back((time > 0.0f) ? short_time(get_time_dhms(time)) : "");
@@ -5407,7 +5431,20 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
 
         // ORCA use % symbol for percentage and use "Usage" for "Used filaments"
         offsets = calculate_offsets({ {_u8L("Line Type"), labels}, {_u8L("Time"), times}, {"%", percents}, {"", used_filaments_length}, {"", used_filaments_weight}, {_u8L("Display"), {""}}}, icon_size);
-        append_headers({{_u8L("Line Type"), offsets[0]}, {_u8L("Time"), offsets[1]}, {"%", offsets[2]}, {_u8L("Usage"), offsets[3]}, {_u8L("Display"), offsets[5]}});
+        for (EMoveType type : options_items)
+            visible_count += is_toolpath_move_type_visible(type);
+        if (const auto visibility = append_headers({{_u8L("Line Type"), offsets[0]},
+                                                    {_u8L("Time"), offsets[1]},
+                                                    {"%", offsets[2]},
+                                                    {_u8L("Usage"), offsets[3]},
+                                                    {_u8L("Display"), offsets[5]}},
+                                                   visible_count, labels.size() + options_items.size())) {
+            const unsigned int flags = get_toolpath_role_visibility_flags();
+            set_toolpath_role_visibility_flags(*visibility ? flags | role_mask : flags & ~role_mask);
+            for (EMoveType type : options_items)
+                set_toolpath_move_type_visible(type, *visibility);
+            refresh_legend_visibility();
+        }
         break;
     }
     case EViewType::Height:         { imgui.title(_u8L("Layer Height (mm)")); break; }
@@ -5468,12 +5505,19 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         }
         title_columns.push_back({ _u8L("Display"), {""}}); // ORCA Add spacing for eye icon. used as color_print_offsets[_u8L("Display")]
         auto offsets_ = calculate_offsets(title_columns, icon_size);
+        offsets_.back() = std::max(predictable_icon_pos, offsets_.back());
         std::vector<std::pair<std::string, float>> title_offsets;
         for (int i = 0; i < offsets_.size(); i++) {
             title_offsets.push_back({ title_columns[i].first, offsets_[i] });
             color_print_offsets[title_columns[i].first] = offsets_[i];
         }
-        append_headers(title_offsets);
+        const size_t visible_count = std::count_if(m_extruder_ids.begin(), m_extruder_ids.end(),
+                                                   [this](unsigned char id) { return m_tools.m_tool_visibles[id]; });
+        if (const auto visibility = append_headers(title_offsets, visible_count, m_extruder_ids.size())) {
+            for (unsigned char id : m_extruder_ids)
+                m_tools.m_tool_visibles[id] = *visibility;
+            refresh_legend_visibility();
+        }
 
         break;
     }
@@ -5484,11 +5528,8 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         auto append_option_item_with_type = [this, offsets, append_item](EMoveType type, const ColorRGBA& color, const std::string& label, bool visible) {
             append_item(EItemType::Rect, color, {{ label , offsets[0] }}, true, offsets.back()/*ORCA checkbox_pos*/, visible, [this, type, visible]() {
                 // routed through the setter so the GPU path pipeline sees the change too
-                set_toolpath_move_type_visible(type, !is_toolpath_move_type_visible(type));
-                // update buffers' render paths
-                refresh_render_paths(false, false);
-                update_moves_slider();
-                wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
+                set_toolpath_move_type_visible(type, !visible);
+                refresh_legend_visibility();
                 });
         };
         const bool visible = is_toolpath_move_type_visible(type);
@@ -5527,10 +5568,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             append_item(EItemType::Rect, Extrusion_Role_Colors[static_cast<unsigned int>(role)], columns_offsets,
                 true, offsets.back(), visible, [this, role, visible]() {
                     m_extrusions.role_visibility_flags = visible ? m_extrusions.role_visibility_flags & ~(1 << role) : m_extrusions.role_visibility_flags | (1 << role);
-                    // update buffers' render paths
-                    refresh_render_paths(false, false);
-                    update_moves_slider();
-                    wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
+                    refresh_legend_visibility();
                 });
         }
 
@@ -5545,11 +5583,8 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                 columns_offsets.push_back({ travel_time, offsets[1] });
                 columns_offsets.push_back({ travel_percent, offsets[2] });
                 append_item(EItemType::Rect, Travel_Colors[0], columns_offsets, true, offsets.back()/*ORCA checkbox_pos*/, visible, [this, item, visible]() {
-                        set_toolpath_move_type_visible(item, !is_toolpath_move_type_visible(item));
-                        // update buffers' render paths
-                        refresh_render_paths(false, false);
-                        update_moves_slider();
-                        wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
+                        set_toolpath_move_type_visible(item, !visible);
+                        refresh_legend_visibility();
                     });
             }
         }
@@ -5652,14 +5687,12 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                     columns_offsets.push_back({ buf, color_print_offsets[_u8L("Total")] });
                 }
 
-                float checkbox_pos = std::max(predictable_icon_pos, color_print_offsets[_u8L("Display")]); // ORCA prefer predictable_icon_pos when header not reacing end
-                append_item(EItemType::Rect, m_tools.m_tool_colors[extruder_idx], columns_offsets, true, checkbox_pos/*ORCA*/, filament_visible, [this, extruder_idx]() {
-                        m_tools.m_tool_visibles[extruder_idx] = !m_tools.m_tool_visibles[extruder_idx];
-                        // update buffers' render paths
-                        refresh_render_paths(false, false);
-                        update_moves_slider();
-                        wxGetApp().plater()->get_current_canvas3D()->set_as_dirty();
-                    });
+                const float checkbox_pos = color_print_offsets[_u8L("Display")];
+                append_item(EItemType::Rect, m_tools.m_tool_colors[extruder_idx], columns_offsets, true, checkbox_pos, filament_visible,
+                            [this, extruder_idx]() {
+                                m_tools.m_tool_visibles[extruder_idx] = !m_tools.m_tool_visibles[extruder_idx];
+                                refresh_legend_visibility();
+                            });
             }
             i++;
         }
@@ -6269,7 +6302,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         ImGui::Dummy({ window_padding, window_padding });
         ImGui::SameLine();
         offsets = calculate_offsets({ { _u8L("Options"), { ""}}, { _u8L("Display"), {""}} }, icon_size);
-        offsets[1] = std::max(predictable_icon_pos, color_print_offsets[_u8L("Display")]); // ORCA prefer predictable_icon_pos when header not reacing end
+        offsets[1] = color_print_offsets[_u8L("Display")];
         append_headers({ {_u8L("Options"), offsets[0] }, { _u8L("Display"), offsets[1]} });
         for (auto item : options_items)
             append_option_item(item, offsets);
