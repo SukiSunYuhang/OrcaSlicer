@@ -121,8 +121,8 @@ void register_project_tools(Automation::CommandCatalog& catalog)
     import_cmd.key         = "project_import";
     import_cmd.title       = "Import models or project files";
     import_cmd.group       = "Project";
-    import_cmd.description = "Load one or more model files (STL, OBJ, 3MF, STEP, AMF) onto the current plate using absolute UTF-8 paths. "
-                             "Reply: imported_count, object_count, objects.";
+    import_cmd.description = "Load one or more model files (STL, OBJ, 3MF, STEP, AMF, or ZIP archive of models) onto the current plate using absolute UTF-8 paths. "
+                             "Reply: imported_count, object_count, objects (plus extracted_files when importing .zip archives).";
     import_cmd.listed      = true;
     import_cmd.guard       = Automation::CommandGuard::Mutate;
     import_cmd.input_schema = json{
@@ -160,6 +160,8 @@ void register_project_tools(Automation::CommandCatalog& catalog)
                 {"object_count", res.value().object_count},
                 {"objects", std::move(objects)},
             };
+            if (!res.value().extracted_files.empty())
+                out["extracted_files"] = res.value().extracted_files;
         });
         return Automation::ToolResult::ok(std::move(out));
     };
@@ -242,9 +244,9 @@ void register_project_tools(Automation::CommandCatalog& catalog)
 
     Automation::NativeCommand export_cmd;
     export_cmd.key         = "project_export";
-    export_cmd.title       = "Export project as 3MF, STL, or G-code";
+    export_cmd.title       = "Export project, sliced 3MF, STL, toolpaths OBJ, or G-code";
     export_cmd.group       = "Project";
-    export_cmd.description = "Unified export helper supporting format='3mf', 'stl', or 'gcode' to an absolute UTF-8 file path.";
+    export_cmd.description = "Unified export helper supporting format='3mf', 'sliced_3mf', 'gcode_3mf', 'stl', 'toolpaths_obj', or 'gcode' (with all_plates / per_object / objects) to an absolute UTF-8 path.";
     export_cmd.listed      = true;
     export_cmd.idempotent  = true;
     export_cmd.guard       = Automation::CommandGuard::Mutate;
@@ -254,20 +256,33 @@ void register_project_tools(Automation::CommandCatalog& catalog)
         {"required", json::array({"format", "path"})},
         {"properties",
          {
-             {"format", {{"type", "string"}, {"enum", json::array({"3mf", "stl", "gcode"})}, {"description", "Output format: 3mf, stl, or gcode."}}},
-             {"path", {{"type", "string"}, {"minLength", 1}, {"description", "Absolute output file path matching the chosen format."}}},
-             {"plate_index", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional 0-based plate index for stl or gcode export."}}},
+             {"format",
+              {{"type", "string"},
+               {"enum", json::array({"3mf", "sliced_3mf", "gcode_3mf", "stl", "toolpaths_obj", "gcode"})},
+               {"description", "Output format: 3mf, sliced_3mf (or gcode_3mf), stl, toolpaths_obj, or gcode."}}},
+             {"path", {{"type", "string"}, {"minLength", 1}, {"description", "Absolute output file path (or directory for per_object STL export)."}}},
+             {"plate_index", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional 0-based plate index for sliced_3mf, stl, toolpaths_obj, or gcode export."}}},
+             {"all_plates", {{"type", "boolean"}, {"description", "For sliced_3mf / gcode_3mf export, package all sliced plates into a single .gcode.3mf (PLATE_ALL_IDX). Default false."}}},
              {"selection_only", {{"type", "boolean"}, {"description", "For stl export, export only currently selected objects. Default false."}}},
-             {"overwrite", {{"type", "boolean"}, {"description", "Overwrite existing file when true. Default false."}}},
+             {"objects", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 0}}}, {"description", "For stl export, specific 0-based object indices."}}},
+             {"per_object", {{"type", "boolean"}, {"description", "For stl export, write one .stl file per object. Default false."}}},
+             {"overwrite", {{"type", "boolean"}, {"description", "Overwrite existing file(s) when true. Default false."}}},
          }},
     };
     export_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
         const std::string        format         = args.at("format").get<std::string>();
         const std::string        path_str       = args.at("path").get<std::string>();
+        const bool               all_plates     = args.value("all_plates", false);
         const bool               selection_only = args.value("selection_only", false);
+        const bool               per_object     = args.value("per_object", false);
         const bool               overwrite      = args.value("overwrite", false);
         const std::optional<int> req_plate =
             args.contains("plate_index") ? std::optional<int>(args["plate_index"].get<int>()) : std::nullopt;
+        std::vector<std::size_t> objects;
+        if (args.contains("objects") && args["objects"].is_array()) {
+            for (const auto& item : args["objects"])
+                objects.push_back(item.get<std::size_t>());
+        }
 
         if (auto pre = Ops::validate_project_export_args(format, path_str, overwrite); !pre)
             return refusal_to_result(pre.refusal());
@@ -288,13 +303,58 @@ void register_project_tools(Automation::CommandCatalog& catalog)
             return Automation::ToolResult::ok({{"format", "3mf"}, {"path", path_str}, {"bytes", static_cast<std::uint64_t>(bytes)}});
         }
 
+        if (format == "sliced_3mf" || format == "gcode_3mf") {
+            json out;
+            ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+                auto res = Ops::export_sliced_3mf_file(path_str, req_plate, all_plates, overwrite);
+                if (!res)
+                    throw refusal_to_failure(res.refusal());
+                out = json{
+                    {"format", format},
+                    {"path", res.value().path},
+                    {"plate_index", res.value().plate_index},
+                    {"all_plates", res.value().all_plates},
+                    {"bytes", res.value().bytes},
+                };
+            });
+            return Automation::ToolResult::ok(std::move(out));
+        }
+
+        if (format == "toolpaths_obj") {
+            json out;
+            ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+                auto res = Ops::export_toolpaths_obj_file(path_str, req_plate, overwrite);
+                if (!res)
+                    throw refusal_to_failure(res.refusal());
+                out = json{
+                    {"format", "toolpaths_obj"},
+                    {"path", res.value().path},
+                    {"plate_index", res.value().plate_index},
+                    {"bytes", res.value().bytes},
+                };
+            });
+            return Automation::ToolResult::ok(std::move(out));
+        }
+
         if (format == "stl") {
             json out;
             ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
-                auto res = Ops::export_stl_file(path_str, req_plate, selection_only, overwrite);
+                auto res = Ops::export_stl_file(path_str, req_plate, selection_only, overwrite, objects, per_object);
                 if (!res)
                     throw refusal_to_failure(res.refusal());
                 out = json{{"format", "stl"}, {"path", res.value().path}, {"plate_index", res.value().plate_index}, {"bytes", res.value().bytes}};
+                if (!res.value().files.empty()) {
+                    json files = json::array();
+                    for (const auto& f : res.value().files) {
+                        files.push_back(json{
+                            {"object_index", f.object_index},
+                            {"name", f.name},
+                            {"path", f.path},
+                            {"bytes", f.bytes},
+                        });
+                    }
+                    out["files"] = std::move(files);
+                }
             });
             return Automation::ToolResult::ok(std::move(out));
         }

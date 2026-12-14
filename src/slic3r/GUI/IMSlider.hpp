@@ -127,14 +127,22 @@ public:
     Type get_post_tick_event_type() { return m_tick_change_event_type; }
 
     float m_scale = 1.0;
-    void set_scale(float scale = 1.0);
     void on_change_color_mode(bool is_dark);
+    void set_scale(float scale = 1.0);
     void set_menu_enable(bool enable = true) { m_menu_enable = enable; }
+
+    // Public helpers for automation/MCP layer G-code editing
+    const std::set<TickCode>& get_ticks() const { return m_ticks.ticks; }
+    const std::vector<std::string>& get_extruder_colors() const { return m_extruder_colors; }
+    bool can_change_color() const { return m_can_change_color; }
+    int  get_tick_from_value(double value, bool force_lower_bound = false);
+    void add_custom_gcode(std::string custom_gcode, int tick);
+    bool add_code_as_tick(Type type, int selected_extruder, int tick);
+    void delete_tick(const TickCode& tick);
 
 protected:
     void add_custom_gcode(std::string custom_gcode);
     void add_code_as_tick(Type type, int selected_extruder = -1);
-    void delete_tick(const TickCode& tick);
     void do_go_to_layer(size_t layer_number); //menu
     void correct_lower_value();
     void correct_higher_value();
@@ -160,7 +168,6 @@ protected:
 private:
     std::string get_label(int tick, LabelType label_type = ltHeightWithLayer);
     double get_double_value(const SelectedSlider& selection);
-    int    get_tick_from_value(double value, bool force_lower_bound = false);
     float get_pos_from_value(int v_min, int v_max, int value, const ImRect& rect);
     int    get_tick_near_point(int v_min, int v_max, const ImVec2& pt, const ImRect& rect);
 

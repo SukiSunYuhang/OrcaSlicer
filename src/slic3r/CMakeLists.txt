@@ -715,6 +715,7 @@ if (WIN32)
             GUI/dark_mode/UAHMenuBar.hpp
             GUI/dark_mode.hpp
             GUI/dark_mode.cpp
+            GUI/Mcp/ScreenCapture_win.cpp
         )
 endif ()
 
@@ -795,6 +796,8 @@ list(APPEND SLIC3R_GUI_SOURCES
     GUI/Mcp/McpPluginCaller.cpp
     GUI/Mcp/McpPluginCaller.hpp
     GUI/Mcp/McpTools.hpp
+    GUI/Mcp/MkvWriter.cpp
+    GUI/Mcp/MkvWriter.hpp
     GUI/Mcp/ModalTracker.cpp
     GUI/Mcp/ModalTracker.hpp
     GUI/Mcp/NativeCommands.cpp
@@ -970,7 +973,7 @@ target_link_libraries(libslic3r_gui libslic3r libslic3r_automation cereal::cerea
 target_link_libraries(libslic3r_gui app_common)
 
 if (MSVC)
-    target_link_libraries(libslic3r_gui Setupapi.lib bcrypt.lib crypt32.lib)
+    target_link_libraries(libslic3r_gui Setupapi.lib bcrypt.lib crypt32.lib d3d11.lib dwmapi.lib runtimeobject.lib)
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     FIND_LIBRARY(WAYLAND_SERVER_LIBRARIES NAMES wayland-server)
     FIND_LIBRARY(WAYLAND_EGL_LIBRARIES    NAMES wayland-egl)

@@ -2,20 +2,32 @@
 
 #include "libslic3r_automation/CommandTypes.hpp"
 #include "libslic3r_automation/McpReplay.hpp"
+#include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
 #include "slic3r/GUI/Mcp/AutomationRuntime.hpp"
+#include "slic3r/GUI/Mcp/MkvWriter.hpp"
 #include "slic3r/GUI/Mcp/ScreenCapture.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/nowide/convert.hpp>
 #include <nlohmann/json.hpp>
 #include <wx/dialog.h>
+#include <wx/glcanvas.h>
+#include <wx/image.h>
+#include <wx/stdpaths.h>
+#include <wx/timer.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <string>
 
 namespace Slic3r { namespace GUI { namespace Mcp {
@@ -45,6 +57,218 @@ boost::filesystem::path rec_path_from_u8(const std::string& p)
 #else
     return boost::filesystem::path(p);
 #endif
+}
+
+wxWindow* resolve_record_window(const std::string& target)
+{
+    if (target == "canvas") {
+        if (Plater* plater = wxGetApp().plater()) {
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D())
+                return canvas->get_wxglcanvas();
+        }
+        return nullptr;
+    }
+    return wxGetApp().mainframe;
+}
+
+class MkvSessionRecorder final : public wxEvtHandler
+{
+public:
+    MkvSessionRecorder() : m_timer(this)
+    {
+        Bind(wxEVT_TIMER, &MkvSessionRecorder::on_timer, this, m_timer.GetId());
+    }
+
+    ~MkvSessionRecorder() override
+    {
+        std::string ignored;
+        stop(ignored);
+    }
+
+    bool start(const std::string& path_u8, const std::string& target, int fps, int max_dim, int jpeg_quality, int max_seconds,
+               bool overwrite, std::string& err)
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        if (m_active) {
+            err = "A recording is already active";
+            return false;
+        }
+        wxWindow* win = resolve_record_window(target);
+        if (win == nullptr) {
+            err = "Target window/canvas is not available";
+            return false;
+        }
+
+        const auto                dst = rec_path_from_u8(path_u8);
+        boost::system::error_code ec;
+        if (!dst.parent_path().empty() && !boost::filesystem::exists(dst.parent_path(), ec)) {
+            err = "Parent directory does not exist";
+            return false;
+        }
+        if (boost::filesystem::exists(dst, ec) && !overwrite) {
+            err = "Destination .mkv file already exists (pass overwrite=true)";
+            return false;
+        }
+
+        wxImage     first_img;
+        std::string cap_err;
+        if (!capture_window_image(win, max_dim, first_img, cap_err) || !first_img.IsOk()) {
+            err = cap_err.empty() ? "Initial frame capture failed" : cap_err;
+            return false;
+        }
+
+        if (!m_writer.open(path_u8, first_img.GetWidth(), first_img.GetHeight(), static_cast<double>(fps), err))
+            return false;
+
+        std::string first_jpeg;
+        if (!encode_image_jpeg(first_img, first_jpeg, jpeg_quality)) {
+            std::string dummy;
+            m_writer.close(0, dummy);
+            err = "Failed to encode initial JPEG frame";
+            return false;
+        }
+        if (!m_writer.add_frame(0, reinterpret_cast<const unsigned char*>(first_jpeg.data()), first_jpeg.size(), err)) {
+            std::string dummy;
+            m_writer.close(0, dummy);
+            return false;
+        }
+
+        m_active         = true;
+        m_path           = path_u8;
+        m_target         = target;
+        m_fps            = fps;
+        m_max_dim        = max_dim;
+        m_jpeg_quality   = jpeg_quality;
+        m_max_seconds    = max_seconds;
+        m_frame_w        = first_img.GetWidth();
+        m_frame_h        = first_img.GetHeight();
+        m_frames_written = 1;
+        m_frames_dropped = 0;
+        m_started_at     = std::chrono::steady_clock::now();
+
+        const int interval_ms = std::max(33, 1000 / std::max(1, fps));
+        m_timer.Start(interval_ms);
+        return true;
+    }
+
+    json status()
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        double                      elapsed = 0.0;
+        if (m_active)
+            elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_started_at).count();
+        return json{
+            {"recording", m_active},
+            {"path", m_path},
+            {"target", m_target},
+            {"fps", m_fps},
+            {"width", m_frame_w},
+            {"height", m_frame_h},
+            {"frames_written", m_frames_written},
+            {"frames_dropped", m_frames_dropped},
+            {"elapsed_s", elapsed},
+            {"bytes_written", m_writer.bytes_written()},
+        };
+    }
+
+    bool stop(std::string& err, json* out_report = nullptr)
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        if (!m_active) {
+            err = "No active recording";
+            return false;
+        }
+        m_timer.Stop();
+        const int64_t elapsed_ms =
+            std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_started_at).count());
+
+        if (wxWindow* win = resolve_record_window(m_target)) {
+            wxImage     final_img;
+            std::string cap_err;
+            std::string jpg;
+            if (capture_window_image(win, m_max_dim, final_img, cap_err) && final_img.IsOk() &&
+                encode_image_jpeg(final_img, jpg, m_jpeg_quality)) {
+                std::string add_err;
+                if (m_writer.add_frame(elapsed_ms, reinterpret_cast<const unsigned char*>(jpg.data()), jpg.size(), add_err))
+                    ++m_frames_written;
+                else
+                    ++m_frames_dropped;
+            }
+        }
+
+        const bool     closed = m_writer.close(elapsed_ms, err);
+        const uint64_t bytes  = m_writer.bytes_written();
+        if (out_report != nullptr) {
+            *out_report = json{
+                {"stopped", true},
+                {"path", m_path},
+                {"target", m_target},
+                {"width", m_frame_w},
+                {"height", m_frame_h},
+                {"frames_written", m_frames_written},
+                {"frames_dropped", m_frames_dropped},
+                {"duration_s", static_cast<double>(elapsed_ms) / 1000.0},
+                {"bytes", bytes},
+            };
+        }
+        m_active = false;
+        return closed;
+    }
+
+private:
+    void on_timer(wxTimerEvent&)
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        if (!m_active)
+            return;
+        const int64_t elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_started_at).count();
+        if (elapsed_ms >= static_cast<int64_t>(m_max_seconds) * 1000) {
+            m_timer.Stop();
+            std::string err;
+            m_writer.close(elapsed_ms, err);
+            m_active = false;
+            return;
+        }
+        wxWindow* win = resolve_record_window(m_target);
+        if (win == nullptr) {
+            ++m_frames_dropped;
+            return;
+        }
+        wxImage     img;
+        std::string cap_err;
+        std::string jpg;
+        std::string wr_err;
+        if (capture_window_image(win, m_max_dim, img, cap_err) && img.IsOk() &&
+            encode_image_jpeg(img, jpg, m_jpeg_quality) &&
+            m_writer.add_frame(elapsed_ms, reinterpret_cast<const unsigned char*>(jpg.data()), jpg.size(), wr_err)) {
+            ++m_frames_written;
+        } else {
+            ++m_frames_dropped;
+        }
+    }
+
+    std::mutex                            m_mu;
+    wxTimer                               m_timer;
+    MkvWriter                             m_writer;
+    bool                                  m_active = false;
+    std::string                           m_path;
+    std::string                           m_target = "main";
+    int                                   m_fps          = 10;
+    int                                   m_max_dim      = 1920;
+    int                                   m_jpeg_quality = 80;
+    int                                   m_max_seconds  = 3600;
+    int                                   m_frame_w      = 0;
+    int                                   m_frame_h      = 0;
+    uint64_t                              m_frames_written = 0;
+    uint64_t                              m_frames_dropped = 0;
+    std::chrono::steady_clock::time_point m_started_at;
+};
+
+MkvSessionRecorder& session_recorder()
+{
+    static MkvSessionRecorder inst;
+    return inst;
 }
 
 } // namespace
@@ -313,6 +537,87 @@ void register_recording_tools(Automation::CommandCatalog& catalog)
         });
     };
     catalog.add(std::move(api_cmd));
+
+    Automation::NativeCommand rec_start;
+    rec_start.key         = "recording_start";
+    rec_start.title       = "Start MJPEG Matroska screen recording";
+    rec_start.group       = "Recording";
+    rec_start.description = "Record the main window or 3D canvas as real-timestamped MJPEG frames in a Matroska (.mkv) video until recording_stop.";
+    rec_start.listed      = true;
+    rec_start.guard       = Automation::CommandGuard::Mutate;
+    rec_start.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties",
+         {
+             {"save_path", {{"type", "string"}, {"minLength", 1}, {"description", "Output .mkv file path (default temporary timestamped .mkv)."}}},
+             {"target", {{"type", "string"}, {"enum", json::array({"main", "canvas"})}, {"description", "Capture surface: 'main' (default) or 'canvas'."}}},
+             {"fps", {{"type", "integer"}, {"minimum", 1}, {"maximum", 30}, {"description", "Target frames per second (default 10)."}}},
+             {"max_dim", {{"type", "integer"}, {"minimum", 320}, {"maximum", 3840}, {"description", "Max video edge in pixels (default 1280)."}}},
+             {"jpeg_quality", {{"type", "integer"}, {"minimum", 30}, {"maximum", 95}, {"description", "JPEG quality 30..95 (default 80)."}}},
+             {"max_seconds", {{"type", "integer"}, {"minimum", 1}, {"maximum", 3600}, {"description", "Auto-stop timeout in seconds (default 600)."}}},
+             {"overwrite", {{"type", "boolean"}, {"description", "Overwrite existing save_path. Default false."}}},
+         }},
+    };
+    rec_start.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        std::string       path      = args.value("save_path", std::string{});
+        const std::string target    = args.value("target", std::string{"main"});
+        const int         fps       = std::clamp(args.value("fps", 10), 1, 30);
+        const int         max_dim   = std::clamp(args.value("max_dim", 1280), 320, 3840);
+        const int         quality   = std::clamp(args.value("jpeg_quality", 80), 30, 95);
+        const int         max_secs  = std::clamp(args.value("max_seconds", 600), 1, 3600);
+        const bool        overwrite = args.value("overwrite", false);
+
+        if (path.empty()) {
+            const std::string tmp_dir = into_u8(wxStandardPaths::Get().GetTempDir());
+            const auto        ts      = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            path = (rec_path_from_u8(tmp_dir) / ("orca_recording_" + std::to_string(ts) + ".mkv")).string();
+        } else if (!boost::algorithm::iends_with(path, ".mkv")) {
+            return Automation::ToolResult::error("save_path must end with .mkv", {{"code", "invalid_arguments"}});
+        }
+
+        json out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            std::string err;
+            if (!session_recorder().start(path, target, fps, max_dim, quality, max_secs, overwrite, err))
+                throw Automation::ToolFailure(err, {{"code", "recording_start_failed"}});
+            out = session_recorder().status();
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(rec_start));
+
+    Automation::NativeCommand rec_stop;
+    rec_stop.key         = "recording_stop";
+    rec_stop.title       = "Stop active Matroska screen recording";
+    rec_stop.group       = "Recording";
+    rec_stop.description = "Finalize the active .mkv recording, patch Matroska duration/cluster sizes, and return frame/byte statistics.";
+    rec_stop.listed      = true;
+    rec_stop.guard       = Automation::CommandGuard::Mutate;
+    rec_stop.run         = [](const json&, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        json out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            std::string err;
+            if (!session_recorder().stop(err, &out))
+                throw Automation::ToolFailure(err, {{"code", "recording_stop_failed"}});
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(rec_stop));
+
+    Automation::NativeCommand rec_status;
+    rec_status.key         = "recording_status";
+    rec_status.title       = "Inspect current screen recording status";
+    rec_status.group       = "Recording";
+    rec_status.description = "Return whether a Matroska recording is currently active along with frame count, elapsed time, and bytes written.";
+    rec_status.listed      = true;
+    rec_status.read_only   = true;
+    rec_status.idempotent  = true;
+    rec_status.guard       = Automation::CommandGuard::Inspect;
+    rec_status.run         = [](const json&, Automation::ToolContext&) -> Automation::ToolResult {
+        return Automation::ToolResult::ok(session_recorder().status());
+    };
+    catalog.add(std::move(rec_status));
 }
 
 }}} // namespace Slic3r::GUI::Mcp

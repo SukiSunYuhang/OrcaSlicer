@@ -1,14 +1,22 @@
 #include "PresetOps.hpp"
 
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/OptionsGroup.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/PresetComboBoxes.hpp"
 #include "slic3r/GUI/Tab.hpp"
+
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/nowide/convert.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -729,6 +737,262 @@ Outcome<PresetApplyResult> apply_object_settings(std::size_t object_index, const
     out.dirty       = plater->is_project_dirty();
     for (const auto& [k, _] : staged)
         out.applied_keys.push_back(k);
+    return out;
+}
+
+Outcome<PresetImportResult> import_presets_from_files(const std::vector<std::string>& paths, bool overwrite)
+{
+    if (paths.empty())
+        return precondition("invalid_arguments", "At least one preset file path is required");
+
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App& app    = *app_out.value();
+    PresetBundle& bundle = *app.preset_bundle;
+
+    std::vector<std::string> files = paths;
+    for (const std::string& p : files) {
+        if (p.empty())
+            return precondition("invalid_arguments", "Preset path cannot be empty");
+        boost::system::error_code ec;
+#ifdef _WIN32
+        const boost::filesystem::path fp(boost::nowide::widen(p));
+#else
+        const boost::filesystem::path fp(p);
+#endif
+        if (!boost::filesystem::exists(fp, ec))
+            return precondition("file_not_found", "Preset file not found: %1%", {p});
+    }
+
+    PresetsConfigSubstitutions subs = bundle.import_presets(
+        files,
+        [overwrite](std::string const&) -> int { return overwrite ? 3 : 2; },
+        ForwardCompatibilitySubstitutionRule::EnableSilent);
+
+    if (app.app_config != nullptr && !files.empty())
+        app.app_config->update_config_dir(GUI::into_u8(wxFileName(GUI::from_u8(files.back())).GetPath()));
+    app.load_current_presets();
+
+    PresetImportResult out;
+    out.imported_files = std::move(files);
+    out.substitutions  = subs.size();
+    return out;
+}
+
+Outcome<PresetExportResult> export_presets_to_folder(const std::string& folder_path, bool overwrite, bool include_modified, bool export_system)
+{
+    if (folder_path.empty())
+        return precondition("invalid_arguments", "folder_path cannot be empty");
+
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App& app    = *app_out.value();
+    PresetBundle& bundle = *app.preset_bundle;
+
+    boost::system::error_code ec;
+#ifdef _WIN32
+    const boost::filesystem::path dir(boost::nowide::widen(folder_path));
+#else
+    const boost::filesystem::path dir(folder_path);
+#endif
+    if (!boost::filesystem::exists(dir, ec) || !boost::filesystem::is_directory(dir, ec))
+        return precondition("invalid_path", "Destination folder does not exist: %1%", {folder_path});
+
+    std::vector<std::string> exported = bundle.export_current_configs(
+        folder_path,
+        [overwrite](std::string const&) -> int { return overwrite ? 3 : 2; },
+        include_modified,
+        export_system);
+
+    PresetExportResult out;
+    out.exported_files = std::move(exported);
+    return out;
+}
+
+Outcome<SettingsPagesResult> list_settings_pages(Preset::Type type)
+{
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App& app = *app_out.value();
+
+    auto tab_out = require_preset_tab(app, type);
+    if (!tab_out)
+        return tab_out.refusal();
+    GUI::Tab* tab = tab_out.value();
+
+    SettingsPagesResult out;
+    out.type = type;
+    for (const GUI::PageShp& page : tab->pages()) {
+        if (!page)
+            continue;
+        SettingsPageSummary page_sum;
+        page_sum.title = GUI::into_u8(page->title());
+        for (const GUI::ConfigOptionsGroupShp& og : page->m_optgroups) {
+            if (!og)
+                continue;
+            SettingsGroupSummary grp;
+            grp.title = GUI::into_u8(og->title);
+            for (const GUI::Line& line : og->get_lines()) {
+                for (const GUI::Option& opt : line.get_options()) {
+                    if (!opt.opt_id.empty())
+                        grp.keys.push_back(opt.opt_id);
+                }
+            }
+            grp.option_count = grp.keys.size();
+            page_sum.groups.push_back(std::move(grp));
+        }
+        out.pages.push_back(std::move(page_sum));
+    }
+    return out;
+}
+
+namespace {
+
+std::string lower_ascii_preset(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+} // namespace
+
+Outcome<SettingsModeResult> set_settings_mode(const std::string& mode)
+{
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App& app = *app_out.value();
+    if (app.app_config == nullptr)
+        return failed("no_app_config", "Application configuration is not available");
+
+    const std::string low = lower_ascii_preset(mode);
+    int               enum_mode = comSimple;
+    if (low == "simple")
+        enum_mode = comSimple;
+    else if (low == "advanced")
+        enum_mode = comAdvanced;
+    else if (low == "develop" || low == "developer" || low == "expert")
+        enum_mode = comDevelop;
+    else
+        return precondition("invalid_arguments", "mode must be one of: simple, advanced, develop (developer)");
+
+    SettingsModeResult out;
+    out.previous_mode = app.get_mode_str();
+    app.save_mode(enum_mode);
+    out.mode = app.get_mode_str();
+    return out;
+}
+
+Outcome<std::vector<VendorInfo>> list_vendor_profiles(const std::string& query, bool installed_only)
+{
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App&     app    = *app_out.value();
+    const PresetBundle& bundle = *app.preset_bundle;
+    const AppConfig*    cfg    = app.app_config;
+    const std::string   q_low  = lower_ascii_preset(query);
+
+    std::vector<VendorInfo> out;
+    for (const auto& [vid, vp] : bundle.vendors) {
+        VendorInfo vinfo;
+        vinfo.id   = vp.id.empty() ? vid : vp.id;
+        vinfo.name = vp.name;
+        const bool vendor_matches = q_low.empty() || contains_ci(vinfo.id, q_low) || contains_ci(vinfo.name, q_low);
+        for (const auto& model : vp.models) {
+            if (!vendor_matches && !contains_ci(model.id, q_low) && !contains_ci(model.name, q_low))
+                continue;
+            VendorModelInfo minfo;
+            minfo.id         = model.id;
+            minfo.name       = model.name;
+            minfo.technology = (model.technology == ptFFF) ? "FFF" : "SLA";
+            for (const auto& var : model.variants) {
+                minfo.variants.push_back(var.name);
+                if (cfg != nullptr && cfg->get_variant(vinfo.id, model.id, var.name))
+                    minfo.installed_variants.push_back(var.name);
+            }
+            if (installed_only && minfo.installed_variants.empty())
+                continue;
+            vinfo.models.push_back(std::move(minfo));
+        }
+        if (!vinfo.models.empty() || (!installed_only && vendor_matches))
+            out.push_back(std::move(vinfo));
+    }
+    return out;
+}
+
+Outcome<VendorModelInfo> install_vendor_bundle(const std::string& vendor_id_or_name, const std::string& model_id_or_name,
+                                               const std::vector<std::string>& variants)
+{
+    if (vendor_id_or_name.empty() || model_id_or_name.empty())
+        return precondition("invalid_arguments", "Both 'vendor' and 'model' are required");
+
+    auto app_out = require_preset_app();
+    if (!app_out)
+        return app_out.refusal();
+    GUI::GUI_App& app    = *app_out.value();
+    PresetBundle& bundle = *app.preset_bundle;
+    if (app.app_config == nullptr)
+        return failed("no_app_config", "Application configuration is not available");
+
+    const VendorProfile*                found_vendor = nullptr;
+    const VendorProfile::PrinterModel*  found_model  = nullptr;
+    const std::string                   v_low        = lower_ascii_preset(vendor_id_or_name);
+    const std::string                   m_low        = lower_ascii_preset(model_id_or_name);
+
+    for (const auto& [vid, vp] : bundle.vendors) {
+        const std::string vp_id = vp.id.empty() ? vid : vp.id;
+        if (lower_ascii_preset(vp_id) == v_low || lower_ascii_preset(vp.name) == v_low) {
+            found_vendor = &vp;
+            for (const auto& model : vp.models) {
+                if (lower_ascii_preset(model.id) == m_low || lower_ascii_preset(model.name) == m_low) {
+                    found_model = &model;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (found_vendor == nullptr)
+        return precondition("vendor_not_found", "Vendor not found: %1%", {vendor_id_or_name});
+    if (found_model == nullptr)
+        return precondition("model_not_found", "Printer model \"%1%\" not found for vendor \"%2%\"", {model_id_or_name, found_vendor->name});
+
+    const std::string vendor_key = found_vendor->id;
+    std::vector<std::string> to_enable;
+    if (variants.empty()) {
+        for (const auto& v : found_model->variants)
+            to_enable.push_back(v.name);
+        if (to_enable.empty())
+            to_enable.push_back("0.4");
+    } else {
+        for (const std::string& req : variants) {
+            if (found_model->variant(req) == nullptr)
+                return precondition("variant_not_found", "Variant \"%1%\" not offered by model \"%2%\"", {req, found_model->name});
+            to_enable.push_back(req);
+        }
+    }
+
+    for (const std::string& var : to_enable)
+        app.app_config->set_variant(vendor_key, found_model->id, var, true);
+
+    bundle.load_installed_printers(*app.app_config);
+    app.load_current_presets();
+    if (GUI::Plater* plater = app.plater())
+        plater->sidebar().update_presets(Preset::TYPE_PRINTER);
+
+    VendorModelInfo out;
+    out.id         = found_model->id;
+    out.name       = found_model->name;
+    out.technology = (found_model->technology == ptFFF) ? "FFF" : "SLA";
+    for (const auto& v : found_model->variants) {
+        out.variants.push_back(v.name);
+        if (app.app_config->get_variant(vendor_key, found_model->id, v.name))
+            out.installed_variants.push_back(v.name);
+    }
     return out;
 }
 

@@ -816,6 +816,7 @@ public:
 
     //BBS
     GCodeViewer& get_gcode_viewer() { return m_gcode_viewer; }
+    void send_layer_ticks_changes();
     void init_gcode_viewer(ConfigOptionMode mode, Slic3r::PresetBundle* preset_bundle) { m_gcode_viewer.init(mode, preset_bundle); }
     void reset_gcode_toolpaths() { m_gcode_viewer.reset(); }
     const GCodeViewer::SequentialView& get_gcode_sequential_view() const { return m_gcode_viewer.get_sequential_view(); }

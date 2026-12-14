@@ -2,8 +2,12 @@
 
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -14,10 +18,16 @@
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Selection.hpp"
 
+#include <Eigen/Geometry>
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/nowide/convert.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <exception>
+#include <limits>
 #include <set>
 #include <vector>
 
@@ -775,6 +785,639 @@ Outcome<ObjectInfo> reload_object_from_disk(std::size_t index)
         return Refusal{RefusalKind::Precondition, "cannot_reload", "Object cannot be reloaded from disk", {}, {}};
 
     plater.reload_from_disk();
+    refresh_plater_after_model_edit(plater);
+    return summarize_object(plater, index, *obj, false);
+}
+
+namespace {
+
+BoundingBoxf3 instance_world_bbox(const ModelObject& obj, std::size_t inst_idx)
+{
+    if (inst_idx < obj.instances.size() && obj.instances[inst_idx] != nullptr)
+        return obj.instance_bounding_box(static_cast<int>(inst_idx));
+    return obj.bounding_box_approx();
+}
+
+void drop_instance_to_bed(ModelObject& obj, std::size_t inst_idx)
+{
+    if (inst_idx >= obj.instances.size() || obj.instances[inst_idx] == nullptr)
+        return;
+    obj.invalidate_bounding_box();
+    const BoundingBoxf3 bb = obj.instance_bounding_box(static_cast<int>(inst_idx));
+    if (bb.defined && std::abs(bb.min.z()) > 1e-4) {
+        Vec3d off = obj.instances[inst_idx]->get_offset();
+        off.z() -= bb.min.z();
+        obj.instances[inst_idx]->set_offset(off);
+        obj.invalidate_bounding_box();
+    }
+}
+
+bool parse_volume_type_name(const std::string& type_name, ModelVolumeType& out)
+{
+    const std::string low = lower_ascii_obj(type_name);
+    if (low == "part" || low == "model" || low == "model_part") {
+        out = ModelVolumeType::MODEL_PART;
+        return true;
+    }
+    if (low == "negative" || low == "negative_part" || low == "negative_volume") {
+        out = ModelVolumeType::NEGATIVE_VOLUME;
+        return true;
+    }
+    if (low == "modifier" || low == "parameter_modifier") {
+        out = ModelVolumeType::PARAMETER_MODIFIER;
+        return true;
+    }
+    if (low == "support_enforcer") {
+        out = ModelVolumeType::SUPPORT_ENFORCER;
+        return true;
+    }
+    if (low == "support_blocker") {
+        out = ModelVolumeType::SUPPORT_BLOCKER;
+        return true;
+    }
+    return false;
+}
+
+const char* volume_type_label(ModelVolumeType t)
+{
+    switch (t) {
+    case ModelVolumeType::MODEL_PART: return "part";
+    case ModelVolumeType::NEGATIVE_VOLUME: return "negative";
+    case ModelVolumeType::PARAMETER_MODIFIER: return "modifier";
+    case ModelVolumeType::SUPPORT_ENFORCER: return "support_enforcer";
+    case ModelVolumeType::SUPPORT_BLOCKER: return "support_blocker";
+    default: return "other";
+    }
+}
+
+} // namespace
+
+Outcome<ObjectInfo> lay_object_on_face(std::size_t index, const std::array<double, 3>& normal, bool world_frame,
+                                       std::optional<std::size_t> instance_index)
+{
+    Vec3d dir(normal[0], normal[1], normal[2]);
+    if (dir.norm() < 1e-9)
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "normal vector cannot be zero", {}, {}};
+    dir.normalize();
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+    if (obj->instances.empty())
+        return Refusal{RefusalKind::Precondition, "no_instances", "Object has no instances", {}, {}};
+
+    const std::size_t inst_idx = instance_index.value_or(0);
+    if (inst_idx >= obj->instances.size() || obj->instances[inst_idx] == nullptr)
+        return Refusal{RefusalKind::Precondition, "out_of_range", "instance_index out of range", {}, {}};
+
+    ModelInstance*   inst      = obj->instances[inst_idx];
+    const Matrix3d   cur_rot   = inst->get_transformation().get_rotation_matrix().matrix().block<3, 3>(0, 0);
+    const Vec3d      world_dir = world_frame ? dir : (cur_rot * dir).normalized();
+    const Vec3d      down(0.0, 0.0, -1.0);
+    Matrix3d         delta_rot;
+    if (world_dir.dot(down) < -0.999999) {
+        delta_rot = Eigen::AngleAxisd(kPi, Vec3d::UnitX()).toRotationMatrix();
+    } else {
+        delta_rot = Eigen::Quaterniond::FromTwoVectors(world_dir, down).toRotationMatrix();
+    }
+    const Matrix3d final_rot = delta_rot * cur_rot;
+    const Vec3d    euler_rad = Geometry::extract_euler_angles(Eigen::Matrix<double, 3, 3, Eigen::DontAlign>(final_rot));
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Lay object on face");
+    inst->set_rotation(euler_rad);
+    drop_instance_to_bed(*obj, inst_idx);
+    plater.changed_objects({index});
+    plater.get_partplate_list().update_plates();
+    refresh_plater_after_model_edit(plater);
+    return summarize_object(plater, index, *obj, false);
+}
+
+Outcome<ObjectMeasureResult> measure_object(std::size_t index, std::optional<std::size_t> other_index,
+                                            const std::optional<std::array<double, 3>>& point_a,
+                                            const std::optional<std::array<double, 3>>& point_b)
+{
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    const ModelObject* obj = obj_out.value();
+
+    const BoundingBoxf3 bb   = instance_world_bbox(*obj, 0);
+    const Vec3d         sz   = bb.defined ? bb.size() : Vec3d::Zero();
+    const Vec3d         ctr  = bb.defined ? bb.center() : Vec3d::Zero();
+    TriangleMesh        mesh = obj->raw_mesh();
+    double              vol_mm3 = mesh.volume();
+    if (vol_mm3 < 0.0)
+        vol_mm3 = -vol_mm3;
+    if (!obj->instances.empty() && obj->instances.front() != nullptr) {
+        const Vec3d sc = obj->instances.front()->get_scaling_factor();
+        vol_mm3 *= std::abs(sc.x() * sc.y() * sc.z());
+    }
+
+    ObjectMeasureResult out;
+    out.index          = index;
+    out.name           = obj->name;
+    out.bbox_min       = bb.defined ? std::array<double, 3>{bb.min.x(), bb.min.y(), bb.min.z()} : std::array<double, 3>{0.0, 0.0, 0.0};
+    out.bbox_max       = bb.defined ? std::array<double, 3>{bb.max.x(), bb.max.y(), bb.max.z()} : std::array<double, 3>{0.0, 0.0, 0.0};
+    out.bbox_size      = {sz.x(), sz.y(), sz.z()};
+    out.center         = {ctr.x(), ctr.y(), ctr.z()};
+    out.volume_cm3     = vol_mm3 / 1000.0;
+    out.triangle_count = mesh.facets_count();
+
+    if (point_a.has_value() && point_b.has_value()) {
+        const Vec3d pa((*point_a)[0], (*point_a)[1], (*point_a)[2]);
+        const Vec3d pb((*point_b)[0], (*point_b)[1], (*point_b)[2]);
+        const Vec3d d = pb - pa;
+        out.has_distance = true;
+        out.delta        = {d.x(), d.y(), d.z()};
+        out.distance_mm  = d.norm();
+        out.bbox_gap_mm  = out.distance_mm;
+    } else if (other_index.has_value()) {
+        auto other_out = require_object(plater, *other_index);
+        if (!other_out)
+            return other_out.refusal();
+        const BoundingBoxf3 obb = instance_world_bbox(*other_out.value(), 0);
+        const Vec3d         octr = obb.defined ? obb.center() : Vec3d::Zero();
+        const Vec3d         d    = octr - ctr;
+        out.has_distance         = true;
+        out.delta                = {d.x(), d.y(), d.z()};
+        out.distance_mm          = d.norm();
+        if (bb.defined && obb.defined) {
+            const double gx = std::max({0.0, obb.min.x() - bb.max.x(), bb.min.x() - obb.max.x()});
+            const double gy = std::max({0.0, obb.min.y() - bb.max.y(), bb.min.y() - obb.max.y()});
+            const double gz = std::max({0.0, obb.min.z() - bb.max.z(), bb.min.z() - obb.max.z()});
+            out.bbox_gap_mm = std::sqrt(gx * gx + gy * gy + gz * gz);
+        }
+    }
+    return out;
+}
+
+Outcome<BrimEarsResult> set_object_brim_ears(std::size_t index, const std::vector<BrimEarSpec>& points, bool clear,
+                                             bool enable_painted_brim)
+{
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+
+    for (const auto& pt : points) {
+        if (pt.radius.has_value() && (*pt.radius < 0.1 || *pt.radius > 100.0))
+            return Refusal{RefusalKind::Precondition, "out_of_range", "Brim ear radius must be between 0.1 and 100 mm", {}, {}};
+    }
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Set brim ears");
+    const Transform3d inv = (!obj->instances.empty() && obj->instances.front() != nullptr)
+                              ? obj->instances.front()->get_matrix().inverse()
+                              : Transform3d::Identity();
+
+    if (clear) {
+        obj->brim_points.clear();
+    } else {
+        obj->brim_points.clear();
+        for (const auto& pt : points) {
+            const Vec3d local = inv * Vec3d(pt.position[0], pt.position[1], 0.0);
+            const float r     = static_cast<float>(pt.radius.value_or(5.0));
+            obj->brim_points.emplace_back(local.cast<float>(), r);
+        }
+    }
+
+    if (enable_painted_brim)
+        obj->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btPainted));
+
+    plater.changed_objects({index});
+    refresh_plater_after_model_edit(plater);
+
+    BrimEarsResult out;
+    out.index = index;
+    for (const BrimPoint& bp : obj->brim_points)
+        out.ears.push_back({bp.pos.x(), bp.pos.y(), bp.pos.z(), bp.head_front_radius});
+
+    if (const auto* opt = obj->config.option("brim_type")) {
+        out.brim_type = opt->serialize();
+    } else if (PresetBundle* bundle = GUI::wxGetApp().preset_bundle) {
+        if (const auto* gopt = bundle->prints.get_edited_preset().config.option("brim_type")) {
+            out.brim_type = gopt->serialize();
+        }
+    }
+    out.takes_effect = (out.brim_type == "painted");
+    return out;
+}
+
+Outcome<VariableLayerHeightResult> set_object_variable_layer_height(std::size_t index, const std::string& action, float quality,
+                                                                    unsigned int radius, bool keep_min)
+{
+    const std::string low = lower_ascii_obj(action);
+    if (low != "adaptive" && low != "smooth" && low != "reset")
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "action must be 'adaptive', 'smooth', or 'reset'", {}, {}};
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater&  plater = *plater_out.value();
+    PresetBundle* bundle = GUI::wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return Refusal{RefusalKind::Precondition, "no_preset_bundle", "Preset bundle is not available", {}, {}};
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Variable layer height");
+    VariableLayerHeightResult out;
+    out.index  = index;
+    out.action = low;
+
+    if (low == "reset") {
+        obj->layer_height_profile.clear();
+    } else {
+        const BoundingBoxf3     bb = obj->bounding_box_approx();
+        const float             h  = std::max(0.1f, static_cast<float>(bb.defined ? bb.size().z() : 10.0));
+        const SlicingParameters sp = PrintObject::slicing_parameters(bundle->full_config(), *obj, h, Vec3d::Ones());
+        std::vector<coordf_t>   profile;
+        if (low == "adaptive") {
+            profile = Slic3r::layer_height_profile_adaptive(sp, *obj, std::clamp(quality, 0.0f, 1.0f));
+        } else {
+            PrintObject::update_layer_height_profile(*obj, sp, profile);
+            profile = Slic3r::smooth_height_profile(profile, sp, HeightProfileSmoothingParams(std::clamp(radius, 1u, 10u), keep_min));
+        }
+        obj->layer_height_profile.set(profile);
+    }
+
+    plater.changed_objects({index});
+    refresh_plater_after_model_edit(plater);
+
+    const std::vector<coordf_t> saved = obj->layer_height_profile.get();
+    out.point_count                   = saved.size() / 2;
+    if (saved.size() >= 2) {
+        double min_h = std::numeric_limits<double>::max();
+        double max_h = 0.0;
+        for (std::size_t i = 1; i < saved.size(); i += 2) {
+            min_h = std::min(min_h, saved[i]);
+            max_h = std::max(max_h, saved[i]);
+        }
+        out.min_height = min_h;
+        out.max_height = max_h;
+    }
+    return out;
+}
+
+Outcome<PartMutationResult> add_object_part(std::size_t index, const std::string& type_name, const std::string& shape,
+                                            const std::optional<std::array<double, 3>>& size_mm, const std::string& file_path,
+                                            const std::optional<std::array<double, 3>>& position, const std::string& name)
+{
+    ModelVolumeType vtype = ModelVolumeType::INVALID;
+    if (!parse_volume_type_name(type_name, vtype)) {
+        return Refusal{RefusalKind::Precondition, "invalid_arguments",
+                       "type must be one of: part, negative, modifier, support_blocker, support_enforcer", {}, {}};
+    }
+    if (shape.empty() == file_path.empty())
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "Specify exactly one of 'shape' or 'path'", {}, {}};
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+
+    TriangleMesh mesh;
+    std::string  default_name;
+    if (!shape.empty()) {
+        auto parsed_shape = parse_primitive_shape(shape);
+        if (!parsed_shape)
+            return parsed_shape.refusal();
+        const std::array<double, 3> sz = size_mm.value_or(std::array<double, 3>{20.0, 20.0, 20.0});
+        for (double d : sz) {
+            if (!(d > 0.0))
+                return Refusal{RefusalKind::Precondition, "invalid_arguments", "All dimensions in size must be > 0", {}, {}};
+        }
+        switch (parsed_shape.value()) {
+        case PrimitiveShape::Cube:
+            mesh         = make_cube(sz[0], sz[1], sz[2]);
+            default_name = "Cube";
+            break;
+        case PrimitiveShape::Slab:
+            mesh         = make_cube(sz[0], sz[1], sz[2]);
+            default_name = "Slab";
+            break;
+        case PrimitiveShape::Cylinder:
+            mesh         = make_cylinder(sz[0] * 0.5, sz[2]);
+            default_name = "Cylinder";
+            break;
+        case PrimitiveShape::Sphere:
+            mesh         = make_sphere(sz[0] * 0.5);
+            default_name = "Sphere";
+            break;
+        }
+    } else {
+        boost::system::error_code ec;
+#ifdef _WIN32
+        const boost::filesystem::path fp(boost::nowide::widen(file_path));
+#else
+        const boost::filesystem::path fp(file_path);
+#endif
+        if (!boost::filesystem::exists(fp, ec))
+            return Refusal{RefusalKind::Precondition, "file_not_found", "File not found: %1%", {file_path}, {}};
+        try {
+            Model loaded = Model::read_from_file(file_path, nullptr, nullptr, LoadStrategy::LoadModel);
+            for (const ModelObject* mo : loaded.objects) {
+                if (mo == nullptr)
+                    continue;
+                TriangleMesh m = mo->raw_mesh();
+                if (!m.empty())
+                    mesh.merge(m);
+            }
+            default_name = fp.stem().string();
+        } catch (const std::exception& ex) {
+            return Refusal{RefusalKind::Failed, "load_failed", "Failed to load mesh file: %1%", {ex.what()}, {}};
+        }
+        if (mesh.empty())
+            return Refusal{RefusalKind::Failed, "empty_mesh", "Loaded file contains no geometry", {}, {}};
+    }
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Add object part");
+    ModelVolume*              vol = obj->add_volume(std::move(mesh), vtype, /*modify_to_center_geometry=*/true);
+    if (vol == nullptr)
+        return Refusal{RefusalKind::Failed, "add_failed", "Failed to add part to object", {}, {}};
+    vol->name = name.empty() ? default_name : name;
+    if (position.has_value()) {
+        Vec3d local((*position)[0], (*position)[1], (*position)[2]);
+        if (!obj->instances.empty() && obj->instances.front() != nullptr)
+            local = obj->instances.front()->get_matrix().inverse() * local;
+        vol->set_offset(local);
+    }
+    obj->sort_volumes(true);
+    obj->invalidate_bounding_box();
+    plater.changed_objects({index});
+    refresh_plater_after_model_edit(plater);
+
+    std::size_t part_idx = 0;
+    for (std::size_t i = 0; i < obj->volumes.size(); ++i) {
+        if (obj->volumes[i] == vol) {
+            part_idx = i;
+            break;
+        }
+    }
+
+    PartMutationResult out;
+    out.object_index   = index;
+    out.part_index     = part_idx;
+    out.volume_id      = vol->id().valid() ? std::to_string(vol->id().id) : std::string{};
+    out.name           = vol->name;
+    out.type           = volume_type_label(vol->type());
+    out.part_count     = obj->volumes.size();
+    out.triangle_count = vol->mesh().facets_count();
+    return out;
+}
+
+Outcome<PartMutationResult> replace_object_part(std::size_t index, std::size_t part_index, const std::string& file_path)
+{
+    if (file_path.empty())
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "path cannot be empty", {}, {}};
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+    if (part_index >= obj->volumes.size() || obj->volumes[part_index] == nullptr)
+        return Refusal{RefusalKind::Precondition, "out_of_range", "part index out of range", {}, {}};
+
+    boost::system::error_code ec;
+#ifdef _WIN32
+    const boost::filesystem::path fp(boost::nowide::widen(file_path));
+#else
+    const boost::filesystem::path fp(file_path);
+#endif
+    if (!boost::filesystem::exists(fp, ec))
+        return Refusal{RefusalKind::Precondition, "file_not_found", "File not found: %1%", {file_path}, {}};
+
+    TriangleMesh mesh;
+    try {
+        Model loaded = Model::read_from_file(file_path, nullptr, nullptr, LoadStrategy::LoadModel);
+        for (const ModelObject* mo : loaded.objects) {
+            if (mo == nullptr)
+                continue;
+            TriangleMesh m = mo->raw_mesh();
+            if (!m.empty())
+                mesh.merge(m);
+        }
+    } catch (const std::exception& ex) {
+        return Refusal{RefusalKind::Failed, "load_failed", "Failed to load replacement mesh: %1%", {ex.what()}, {}};
+    }
+    if (mesh.empty())
+        return Refusal{RefusalKind::Failed, "empty_mesh", "Replacement mesh is empty", {}, {}};
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Replace part mesh");
+    ModelVolume*              vol = obj->volumes[part_index];
+    vol->set_mesh(std::move(mesh));
+    vol->source.input_file = file_path;
+    obj->invalidate_bounding_box();
+    plater.changed_mesh(static_cast<int>(index));
+    refresh_plater_after_model_edit(plater);
+
+    PartMutationResult out;
+    out.object_index   = index;
+    out.part_index     = part_index;
+    out.volume_id      = vol->id().valid() ? std::to_string(vol->id().id) : std::string{};
+    out.name           = vol->name;
+    out.type           = volume_type_label(vol->type());
+    out.part_count     = obj->volumes.size();
+    out.triangle_count = vol->mesh().facets_count();
+    return out;
+}
+
+Outcome<ObjectInfo> assemble_objects(const std::vector<std::size_t>& indices, const std::string& name)
+{
+    std::set<std::size_t> uniq(indices.begin(), indices.end());
+    if (uniq.size() < 2)
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "Provide at least 2 distinct object indices to assemble", {}, {}};
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater&     plater = *plater_out.value();
+    Model&           model  = plater.model();
+    GUI::ObjectList* list   = GUI::wxGetApp().obj_list();
+
+    for (std::size_t idx : uniq) {
+        if (idx >= model.objects.size() || model.objects[idx] == nullptr)
+            return Refusal{RefusalKind::Precondition, "out_of_range", "object index %1% out of range", {std::to_string(idx)}, {}};
+        if (model.objects[idx]->is_cut())
+            return Refusal{RefusalKind::Precondition, "cut_object", "Cannot assemble cut objects", {}, {}};
+    }
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Assemble objects");
+    ModelObject*              new_obj = model.add_object();
+    new_obj->name                     = name.empty() ? std::string("Assembly") : name;
+    new_obj->add_instance();
+
+    for (std::size_t idx : uniq) {
+        const ModelObject* src    = model.objects[idx];
+        const Transform3d  inst_m = (!src->instances.empty() && src->instances.front() != nullptr)
+                                        ? src->instances.front()->get_matrix()
+                                        : Transform3d::Identity();
+        for (const ModelVolume* v : src->volumes) {
+            if (v == nullptr)
+                continue;
+            ModelVolume* nv = new_obj->add_volume(*v);
+            nv->set_transformation(inst_m * nv->get_matrix());
+            if (!nv->merged_group_id().valid())
+                nv->set_merged_group_id(src->id());
+            if (src->volumes.size() > 1)
+                nv->config.assign_config(v->config);
+            if (!nv->config.option("extruder")) {
+                if (const ConfigOption* opt = src->config.option("extruder"))
+                    nv->config.set_key_value("extruder", opt->clone());
+            }
+        }
+        for (const auto& range : src->layer_config_ranges)
+            new_obj->layer_config_ranges.emplace(range);
+    }
+
+    new_obj->sort_volumes(true);
+    new_obj->ensure_on_bed();
+    new_obj->center_around_origin();
+    new_obj->translate_instances(-new_obj->origin_translation);
+    new_obj->origin_translation = Vec3d::Zero();
+    new_obj->invalidate_bounding_box();
+
+    for (auto it = uniq.rbegin(); it != uniq.rend(); ++it)
+        plater.delete_object_from_model(*it, /*refresh_immediately=*/false);
+
+    const std::size_t new_idx = model.objects.size() - 1;
+    if (list != nullptr)
+        list->add_object_to_list(new_idx, /*call_selection_changed=*/true, /*notify_partplate=*/true, /*do_info_update=*/true);
+    plater.changed_objects({new_idx});
+    plater.get_partplate_list().update_plates();
+    refresh_plater_after_model_edit(plater);
+    return summarize_object(plater, new_idx, *new_obj, true);
+}
+
+Outcome<std::size_t> drop_objects(const std::vector<std::size_t>& indices, bool all_objects)
+{
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+    Model&       model  = plater.model();
+    if (model.objects.empty())
+        return std::size_t{0};
+
+    std::vector<std::size_t> targets;
+    if (all_objects) {
+        for (std::size_t i = 0; i < model.objects.size(); ++i)
+            targets.push_back(i);
+    } else if (!indices.empty()) {
+        targets = indices;
+    } else {
+        for (const auto& [obj_idx, _] : plater.get_selection().get_content()) {
+            if (obj_idx >= 0)
+                targets.push_back(static_cast<std::size_t>(obj_idx));
+        }
+    }
+    if (targets.empty())
+        return Refusal{RefusalKind::Precondition, "nothing_selected", "Specify object indices, all=true, or select objects first", {}, {}};
+
+    for (std::size_t idx : targets) {
+        if (idx >= model.objects.size() || model.objects[idx] == nullptr)
+            return Refusal{RefusalKind::Precondition, "out_of_range", "object index %1% out of range", {std::to_string(idx)}, {}};
+    }
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Drop to bed");
+    std::size_t               moved = 0;
+    for (std::size_t idx : targets) {
+        ModelObject* obj = model.objects[idx];
+        for (std::size_t inst_idx = 0; inst_idx < obj->instances.size(); ++inst_idx) {
+            if (obj->instances[inst_idx] == nullptr)
+                continue;
+            obj->invalidate_bounding_box();
+            const BoundingBoxf3 bb = obj->instance_bounding_box(static_cast<int>(inst_idx));
+            if (bb.defined && std::abs(bb.min.z()) > 1e-4) {
+                Vec3d off = obj->instances[inst_idx]->get_offset();
+                off.z() -= bb.min.z();
+                obj->instances[inst_idx]->set_offset(off);
+                ++moved;
+            }
+        }
+        obj->invalidate_bounding_box();
+    }
+    if (moved > 0) {
+        plater.changed_objects(targets);
+        plater.get_partplate_list().update_plates();
+        refresh_plater_after_model_edit(plater);
+    }
+    return moved;
+}
+
+Outcome<ObjectInfo> scale_object_to_fit(std::size_t index, double margin_mm, std::optional<std::size_t> instance_index)
+{
+    if (margin_mm < 0.0)
+        return Refusal{RefusalKind::Precondition, "invalid_arguments", "margin_mm must be >= 0", {}, {}};
+
+    auto plater_out = require_plater();
+    if (!plater_out)
+        return plater_out.refusal();
+    GUI::Plater& plater = *plater_out.value();
+
+    auto obj_out = require_object(plater, index);
+    if (!obj_out)
+        return obj_out.refusal();
+    ModelObject* obj = obj_out.value();
+    if (obj->instances.empty())
+        return Refusal{RefusalKind::Precondition, "no_instances", "Object has no instances", {}, {}};
+
+    const std::size_t inst_idx = instance_index.value_or(0);
+    if (inst_idx >= obj->instances.size() || obj->instances[inst_idx] == nullptr)
+        return Refusal{RefusalKind::Precondition, "out_of_range", "instance_index out of range", {}, {}};
+
+    const BoundingBoxf3 bed_bb = plater.build_volume().bounding_volume();
+    const Vec3d         bed_sz = bed_bb.defined ? (bed_bb.size() - Vec3d(2.0 * margin_mm, 2.0 * margin_mm, margin_mm))
+                                                : Vec3d(200.0, 200.0, 200.0);
+    const BoundingBoxf3 obj_bb = obj->instance_bounding_box(static_cast<int>(inst_idx));
+    if (!obj_bb.defined)
+        return Refusal{RefusalKind::Failed, "invalid_geometry", "Object bounding box is undefined", {}, {}};
+
+    const Vec3d cur_sz = obj_bb.size();
+    if (!(cur_sz.x() > 0.0 && cur_sz.y() > 0.0 && cur_sz.z() > 0.0))
+        return Refusal{RefusalKind::Failed, "invalid_geometry", "Object has zero bounding extent", {}, {}};
+
+    const double sx    = std::max(1.0, bed_sz.x()) / cur_sz.x();
+    const double sy    = std::max(1.0, bed_sz.y()) / cur_sz.y();
+    const double sz_f  = std::max(1.0, bed_sz.z()) / cur_sz.z();
+    const double ratio = std::min({sx, sy, sz_f});
+
+    GUI::Plater::TakeSnapshot snapshot(&plater, "Scale to fit print volume");
+    ModelInstance*            inst = obj->instances[inst_idx];
+    inst->set_scaling_factor(inst->get_scaling_factor() * ratio);
+    obj->invalidate_bounding_box();
+    drop_instance_to_bed(*obj, inst_idx);
+
+    plater.changed_objects({index});
+    plater.get_partplate_list().update_plates();
     refresh_plater_after_model_edit(plater);
     return summarize_object(plater, index, *obj, false);
 }

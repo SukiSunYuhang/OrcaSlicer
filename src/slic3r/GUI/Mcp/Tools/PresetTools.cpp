@@ -459,6 +459,278 @@ void register_preset_tools(Automation::CommandCatalog& catalog)
         return Automation::ToolResult::ok(std::move(out));
     };
     catalog.add(std::move(reset_cmd));
+
+    Automation::NativeCommand import_cmd;
+    import_cmd.key         = "preset_import";
+    import_cmd.title       = "Import preset files";
+    import_cmd.group       = "Preset";
+    import_cmd.description = "Headlessly import presets from .json, .zip, .orca_printer, or .orca_filament file paths.";
+    import_cmd.listed      = true;
+    import_cmd.guard       = Automation::CommandGuard::Mutate;
+    import_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties",
+         {
+             {"path", {{"type", "string"}, {"minLength", 1}, {"description", "Single preset file path."}}},
+             {"paths", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Array of preset file paths."}}},
+             {"on_conflict",
+              {{"type", "string"}, {"enum", json::array({"skip", "overwrite"})}, {"description", "Conflict handling policy. Default 'skip'."}}},
+         }},
+    };
+    import_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        std::vector<std::string> files;
+        if (args.contains("path") && args["path"].is_string() && !args["path"].get<std::string>().empty())
+            files.push_back(args["path"].get<std::string>());
+        if (args.contains("paths") && args["paths"].is_array()) {
+            for (const auto& p : args["paths"]) {
+                if (p.is_string() && !p.get<std::string>().empty())
+                    files.push_back(p.get<std::string>());
+            }
+        }
+        if (files.empty())
+            return Automation::ToolResult::error("Provide 'path' or non-empty 'paths'", {{"code", "invalid_arguments"}});
+        const bool overwrite = args.value("on_conflict", std::string{"skip"}) == "overwrite";
+
+        json out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            auto res = Ops::import_presets_from_files(files, overwrite);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            out = json{
+                {"imported", true},
+                {"files", res.value().imported_files},
+                {"substitutions", res.value().substitutions},
+            };
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(import_cmd));
+
+    Automation::NativeCommand export_cmd;
+    export_cmd.key         = "preset_export";
+    export_cmd.title       = "Export presets to folder";
+    export_cmd.group       = "Preset";
+    export_cmd.description = "Headlessly export user/modified presets into a destination folder without opening interactive dialogs.";
+    export_cmd.listed      = true;
+    export_cmd.guard       = Automation::CommandGuard::Mutate;
+    export_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", json::array({"path"})},
+        {"properties",
+         {
+             {"path", {{"type", "string"}, {"minLength", 1}, {"description", "Existing destination directory path."}}},
+             {"overwrite", {{"type", "boolean"}, {"description", "Overwrite existing exported preset files. Default false."}}},
+             {"include_modified", {{"type", "boolean"}, {"description", "Include modified preset overrides. Default true."}}},
+             {"export_system", {{"type", "boolean"}, {"description", "Include system base settings. Default false."}}},
+         }},
+    };
+    export_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        const std::string folder           = args.at("path").get<std::string>();
+        const bool        overwrite        = args.value("overwrite", false);
+        const bool        include_modified = args.value("include_modified", true);
+        const bool        export_system    = args.value("export_system", false);
+
+        json out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            auto res = Ops::export_presets_to_folder(folder, overwrite, include_modified, export_system);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            out = json{
+                {"exported", true},
+                {"count", res.value().exported_files.size()},
+                {"files", res.value().exported_files},
+            };
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(export_cmd));
+
+    Automation::NativeCommand pages_cmd;
+    pages_cmd.key         = "settings_list_pages";
+    pages_cmd.title       = "List settings pages and option groups";
+    pages_cmd.group       = "Preset";
+    pages_cmd.description = "List all UI pages and option groups (plus their setting keys) for the process, filament, or printer preset tab.";
+    pages_cmd.listed      = true;
+    pages_cmd.read_only   = true;
+    pages_cmd.idempotent  = true;
+    pages_cmd.guard       = Automation::CommandGuard::Inspect;
+    pages_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", json::array({"category"})},
+        {"properties",
+         {
+             {"category",
+              {{"type", "string"},
+               {"enum", json::array({"process", "filament", "printer"})},
+               {"description", "Preset tab category: process, filament, or printer."}}},
+         }},
+    };
+    pages_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        const Preset::Type type = parse_category_or_throw(args.at("category").get<std::string>());
+        json               out;
+        ctx.run_ui(Automation::CommandGuard::Inspect, [&] {
+            auto res = Ops::list_settings_pages(type);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            json pages = json::array();
+            for (const auto& p : res.value().pages) {
+                json groups = json::array();
+                for (const auto& g : p.groups) {
+                    groups.push_back(json{
+                        {"title", g.title},
+                        {"option_count", g.option_count},
+                        {"keys", g.keys},
+                    });
+                }
+                pages.push_back(json{
+                    {"title", p.title},
+                    {"groups", std::move(groups)},
+                });
+            }
+            out = json{
+                {"category", Ops::preset_category_name(res.value().type)},
+                {"page_count", pages.size()},
+                {"pages", std::move(pages)},
+            };
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(pages_cmd));
+
+    Automation::NativeCommand mode_cmd;
+    mode_cmd.key         = "settings_set_mode";
+    mode_cmd.title       = "Set settings visibility mode";
+    mode_cmd.group       = "Preset";
+    mode_cmd.description = "Switch Snapmaker Orca settings visibility mode between simple, advanced, and develop (developer).";
+    mode_cmd.listed      = true;
+    mode_cmd.idempotent  = true;
+    mode_cmd.guard       = Automation::CommandGuard::Mutate;
+    mode_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", json::array({"mode"})},
+        {"properties",
+         {
+             {"mode",
+              {{"type", "string"},
+               {"enum", json::array({"simple", "advanced", "develop", "developer"})},
+               {"description", "Target visibility mode."}}},
+         }},
+    };
+    mode_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        const std::string mode = args.at("mode").get<std::string>();
+        json              out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            auto res = Ops::set_settings_mode(mode);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            out = json{
+                {"previous_mode", res.value().previous_mode},
+                {"mode", res.value().mode},
+            };
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(mode_cmd));
+
+    Automation::NativeCommand vendors_cmd;
+    vendors_cmd.key         = "preset_list_vendors";
+    vendors_cmd.title       = "List available printer vendors and models";
+    vendors_cmd.group       = "Preset";
+    vendors_cmd.description = "Enumerate loaded vendor profiles, printer models, and available/installed nozzle variants from PresetBundle::vendors.";
+    vendors_cmd.listed      = true;
+    vendors_cmd.read_only   = true;
+    vendors_cmd.idempotent  = true;
+    vendors_cmd.guard       = Automation::CommandGuard::Inspect;
+    vendors_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties",
+         {
+             {"query", {{"type", "string"}, {"description", "Optional case-insensitive substring matched against vendor or model name/id."}}},
+             {"installed_only", {{"type", "boolean"}, {"description", "Only return models with at least one enabled variant. Default false."}}},
+         }},
+    };
+    vendors_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        const std::string query          = args.value("query", std::string{});
+        const bool        installed_only = args.value("installed_only", false);
+        json              out;
+        ctx.run_ui(Automation::CommandGuard::Inspect, [&] {
+            auto res = Ops::list_vendor_profiles(query, installed_only);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            json vendors = json::array();
+            for (const auto& v : res.value()) {
+                json models = json::array();
+                for (const auto& m : v.models) {
+                    models.push_back(json{
+                        {"id", m.id},
+                        {"name", m.name},
+                        {"technology", m.technology},
+                        {"variants", m.variants},
+                        {"installed_variants", m.installed_variants},
+                    });
+                }
+                vendors.push_back(json{
+                    {"id", v.id},
+                    {"name", v.name},
+                    {"models", std::move(models)},
+                });
+            }
+            out = json{{"vendor_count", vendors.size()}, {"vendors", std::move(vendors)}};
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(vendors_cmd));
+
+    Automation::NativeCommand install_cmd;
+    install_cmd.key         = "preset_install_bundle";
+    install_cmd.title       = "Enable/install a vendor printer model bundle";
+    install_cmd.group       = "Preset";
+    install_cmd.description = "Enable a printer vendor model and its nozzle variants in AppConfig and refresh PresetBundle installed printers.";
+    install_cmd.listed      = true;
+    install_cmd.guard       = Automation::CommandGuard::Mutate;
+    install_cmd.input_schema = json{
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"required", json::array({"vendor", "model"})},
+        {"properties",
+         {
+             {"vendor", {{"type", "string"}, {"minLength", 1}, {"description", "Vendor id or display name (from preset_list_vendors)."}}},
+             {"model", {{"type", "string"}, {"minLength", 1}, {"description", "Printer model id or display name."}}},
+             {"variants", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Optional nozzle variant list (default all offered variants)."}}},
+         }},
+    };
+    install_cmd.run = [](const json& args, Automation::ToolContext& ctx) -> Automation::ToolResult {
+        const std::string vendor = args.at("vendor").get<std::string>();
+        const std::string model  = args.at("model").get<std::string>();
+        std::vector<std::string> variants;
+        if (args.contains("variants") && args["variants"].is_array()) {
+            for (const auto& v : args["variants"]) {
+                if (v.is_string() && !v.get<std::string>().empty())
+                    variants.push_back(v.get<std::string>());
+            }
+        }
+        json out;
+        ctx.run_ui(Automation::CommandGuard::Mutate, [&] {
+            auto res = Ops::install_vendor_bundle(vendor, model, variants);
+            if (!res)
+                throw refusal_to_failure(res.refusal());
+            out = json{
+                {"installed", true},
+                {"id", res.value().id},
+                {"name", res.value().name},
+                {"technology", res.value().technology},
+                {"variants", res.value().variants},
+                {"installed_variants", res.value().installed_variants},
+            };
+        });
+        return Automation::ToolResult::ok(std::move(out));
+    };
+    catalog.add(std::move(install_cmd));
 }
 
 }}} // namespace Slic3r::GUI::Mcp

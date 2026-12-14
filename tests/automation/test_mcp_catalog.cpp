@@ -2,12 +2,16 @@
 
 #include "libslic3r_automation/CommandCatalog.hpp"
 #include "libslic3r_automation/McpArguments.hpp"
+#include "slic3r/GUI/Mcp/MkvWriter.hpp"
 #include "slic3r/GUI/Mcp/NativeCommands.hpp"
 
+#include <boost/filesystem/operations.hpp>
+#include <boost/filesystem/path.hpp>
 #include <cstdlib>
 #include <fstream>
 #include <set>
 #include <string>
+#include <vector>
 
 TEST_CASE("NativeCommands catalog registers full aligned toolset and seals cleanly", "[mcp][catalog]")
 {
@@ -18,23 +22,29 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "tool_list",
         "tool_describe",
         "tool_call",
-        // App (8)
+        // App (10)
         "app_state",
         "app_wait",
         "job_cancel",
         "undo",
         "redo",
         "app_log",
+        "app_set_log_level",
+        "app_benchmark_3d_scene",
         "preferences_get",
         "preferences_set",
         // Dialogs (2)
         "dialog_answer",
         "dialog_auto_answer",
-        // GUI (4)
+        // GUI (8)
         "widget_list",
         "widget_click",
         "widget_set_value",
         "keyboard_press",
+        "mouse_gesture",
+        "menu_invoke",
+        "webview_list",
+        "webview_run_javascript",
         // Project (8)
         "project_new",
         "project_open",
@@ -44,7 +54,7 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "project_export",
         "project_get_settings",
         "project_set_settings",
-        // Plate (11)
+        // Plate (14)
         "plate_list",
         "plate_arrange",
         "plate_slice",
@@ -55,8 +65,11 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "plate_get_settings",
         "plate_set_settings",
         "plate_slice_stats",
+        "plate_get_custom_gcode",
+        "plate_set_custom_gcode",
+        "calibration_generate_test",
         "plater_native_action",
-        // Objects (24)
+        // Objects (33)
         "object_list",
         "object_select",
         "object_add_primitive",
@@ -81,14 +94,29 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "object_cut",
         "object_add_feature_modifier",
         "object_set_modifier_settings",
-        // Preset (8)
+        "object_lay_on_face",
+        "object_measure",
+        "object_set_brim_ears",
+        "object_set_variable_layer_height",
+        "part_add",
+        "part_replace",
+        "object_assemble",
+        "object_drop",
+        "object_scale_to_fit",
+        // Preset (14)
         "preset_list",
         "preset_select",
         "preset_save",
         "preset_delete",
+        "preset_import",
+        "preset_export",
+        "preset_list_vendors",
+        "preset_install_bundle",
         "settings_get",
         "settings_set",
         "settings_list",
+        "settings_list_pages",
+        "settings_set_mode",
         "settings_reset",
         // Filament (7)
         "filament_list",
@@ -110,9 +138,12 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         "window_list",
         "window_set",
         "gizmo_open",
-        // Recording (6)
+        // Recording (9)
         "window_screenshot",
         "window_save_screenshot",
+        "recording_start",
+        "recording_stop",
+        "recording_status",
         "journal_get",
         "replay_export",
         "replay_run",
@@ -140,7 +171,7 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
     };
 
     const auto& listed = catalog.commands();
-    REQUIRE(expected.size() == 109);
+    REQUIRE(expected.size() == 136);
     REQUIRE(listed.size() >= expected.size());
 
     std::set<std::string> seen;
@@ -239,4 +270,34 @@ TEST_CASE("NativeCommands catalog registers full aligned toolset and seals clean
         REQUIRE(ofs.good());
         ofs << tools_arr.dump(2);
     }
+}
+
+TEST_CASE("MkvWriter produces valid EBML/Matroska MJPEG container", "[mcp][recording]")
+{
+    const boost::filesystem::path tmp_path =
+        boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("orca_mkv_test_%%%%.mkv");
+    std::string err;
+    {
+        Slic3r::GUI::Mcp::MkvWriter writer;
+        REQUIRE(writer.open(tmp_path.string(), 640, 480, 10.0, err));
+        REQUIRE(err.empty());
+        const unsigned char fake_jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0xFF, 0xD9};
+        REQUIRE(writer.add_frame(0, fake_jpeg, sizeof(fake_jpeg), err));
+        REQUIRE(writer.add_frame(100, fake_jpeg, sizeof(fake_jpeg), err));
+        REQUIRE(writer.close(200, err));
+        REQUIRE(writer.bytes_written() > 64);
+    }
+
+    std::ifstream in(tmp_path.string(), std::ios::binary);
+    REQUIRE(in.is_open());
+    unsigned char magic[4]{};
+    in.read(reinterpret_cast<char*>(magic), 4);
+    REQUIRE(in.gcount() == 4);
+    REQUIRE(magic[0] == 0x1A);
+    REQUIRE(magic[1] == 0x45);
+    REQUIRE(magic[2] == 0xDF);
+    REQUIRE(magic[3] == 0xA3);
+    in.close();
+    boost::system::error_code ec;
+    boost::filesystem::remove(tmp_path, ec);
 }

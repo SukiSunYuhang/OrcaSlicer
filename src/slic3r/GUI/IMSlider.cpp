@@ -364,6 +364,40 @@ void IMSlider::post_ticks_changed_event(Type type)
     m_is_need_post_tick_changed_event = true;
 }
 
+void IMSlider::add_custom_gcode(std::string custom_gcode, int tick)
+{
+    if (m_values.empty() || tick < 0 || tick >= int(m_values.size()))
+        return;
+    const auto it = m_ticks.ticks.find(TickCode{ tick });
+    if (it != m_ticks.ticks.end())
+        m_ticks.ticks.erase(it);
+    m_ticks.ticks.emplace(TickCode{ tick, Custom, std::max<int>(1, m_only_extruder), "", std::move(custom_gcode) });
+    post_ticks_changed_event(Custom);
+}
+
+bool IMSlider::add_code_as_tick(Type type, int selected_extruder, int tick)
+{
+    if (m_values.empty() || tick < 0 || tick >= int(m_values.size()))
+        return false;
+    if (!check_ticks_changed_event(type))
+        return false;
+    if (type == ColorChange && gcode(ColorChange).empty())
+        GUI::wxGetApp().plater()->get_notification_manager()->push_notification(GUI::NotificationType::EmptyColorChangeCode);
+    const int  extruder = selected_extruder > 0 ? selected_extruder : std::max<int>(1, m_only_extruder);
+    const auto it       = m_ticks.ticks.find(TickCode{tick});
+    if (it == m_ticks.ticks.end()) {
+        if (!m_ticks.add_tick(tick, type, extruder, m_values[tick]))
+            return false;
+    } else if (type == ToolChange || type == ColorChange) {
+        if (!m_ticks.switch_code_for_tick(it, type, extruder))
+            return false;
+    } else {
+        return false;
+    }
+    post_ticks_changed_event(type);
+    return true;
+}
+
 void IMSlider::add_custom_gcode(std::string custom_gcode)
 {
     if (m_selection == ssUndef) return;

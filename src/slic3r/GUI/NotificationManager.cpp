@@ -2841,6 +2841,104 @@ size_t NotificationManager::get_notification_count() const
 	return ret;
 }
 
+std::vector<NotificationSummary> NotificationManager::summaries() const
+{
+	auto type_name = [](NotificationType t) -> std::string {
+		switch (t) {
+		case NotificationType::CustomNotification: return "CustomNotification";
+		case NotificationType::ExportFinished: return "ExportFinished";
+		case NotificationType::Mouse3dDisconnected: return "Mouse3dDisconnected";
+		case NotificationType::NewAppAvailable: return "NewAppAvailable";
+		case NotificationType::NewAlphaAvailable: return "NewAlphaAvailable";
+		case NotificationType::NewBetaAvailable: return "NewBetaAvailable";
+		case NotificationType::PresetUpdateAvailable: return "PresetUpdateAvailable";
+		case NotificationType::PresetUpdateFinished: return "PresetUpdateFinished";
+		case NotificationType::ValidateError: return "ValidateError";
+		case NotificationType::ValidateWarning: return "ValidateWarning";
+		case NotificationType::SlicingError: return "SlicingError";
+		case NotificationType::SlicingSeriousWarning: return "SlicingSeriousWarning";
+		case NotificationType::SlicingWarning: return "SlicingWarning";
+		case NotificationType::PlaterError: return "PlaterError";
+		case NotificationType::PlaterWarning: return "PlaterWarning";
+		case NotificationType::ProgressBar: return "ProgressBar";
+		case NotificationType::PrintHostUpload: return "PrintHostUpload";
+		case NotificationType::SlicingProgress: return "SlicingProgress";
+		case NotificationType::EmptyColorChangeCode: return "EmptyColorChangeCode";
+		case NotificationType::CustomSupportsAndSeamRemovedAfterRepair: return "CustomSupportsAndSeamRemovedAfterRepair";
+		case NotificationType::EmptyAutoColorChange: return "EmptyAutoColorChange";
+		case NotificationType::SignDetected: return "SignDetected";
+		case NotificationType::QuitSLAManualMode: return "QuitSLAManualMode";
+		case NotificationType::DesktopIntegrationSuccess: return "DesktopIntegrationSuccess";
+		case NotificationType::DesktopIntegrationFail: return "DesktopIntegrationFail";
+		case NotificationType::UndoDesktopIntegrationSuccess: return "UndoDesktopIntegrationSuccess";
+		case NotificationType::UndoDesktopIntegrationFail: return "UndoDesktopIntegrationFail";
+		case NotificationType::MmSegmentationExceededExtrudersLimit: return "MmSegmentationExceededExtrudersLimit";
+		case NotificationType::DidYouKnowHint: return "DidYouKnowHint";
+		case NotificationType::UpdatedItemsInfo: return "UpdatedItemsInfo";
+		case NotificationType::ProgressIndicator: return "ProgressIndicator";
+		case NotificationType::SimplifySuggestion: return "SimplifySuggestion";
+		case NotificationType::UnknownFont: return "UnknownFont";
+		case NotificationType::NetfabbFinished: return "NetfabbFinished";
+		case NotificationType::ExportOngoing: return "ExportOngoing";
+		case NotificationType::URLDownload: return "URLDownload";
+		case NotificationType::ArrangeOngoing: return "ArrangeOngoing";
+		case NotificationType::BBLPlateInfo: return "BBLPlateInfo";
+		case NotificationType::BBL3MFInfo: return "BBL3MFInfo";
+		case NotificationType::BBLObjectInfo: return "BBLObjectInfo";
+		case NotificationType::BBLSliceEmptyLayer: return "BBLSliceEmptyLayer";
+		case NotificationType::BBLNeedSupportON: return "BBLNeedSupportON";
+		case NotificationType::BBLGcodeOverlap: return "BBLGcodeOverlap";
+		case NotificationType::BBLSeqPrintInfo: return "BBLSeqPrintInfo";
+		case NotificationType::BBLPluginInstallHint: return "BBLPluginInstallHint";
+		case NotificationType::BBLPluginUpdateAvailable: return "BBLPluginUpdateAvailable";
+		case NotificationType::BBLPreviewOnlyMode: return "BBLPreviewOnlyMode";
+		case NotificationType::BBLPrinterConfigUpdateAvailable: return "BBLPrinterConfigUpdateAvailable";
+		case NotificationType::BBLUserPresetExceedLimit: return "BBLUserPresetExceedLimit";
+		case NotificationType::FilamentIncompatibleMixed: return "FilamentIncompatibleMixed";
+		case NotificationType::NozzleHrcWarning: return "NozzleHrcWarning";
+		default: return "Notification_" + std::to_string(static_cast<int>(t));
+		}
+	};
+	auto level_str = [](NotificationLevel lvl) -> std::string {
+		switch (lvl) {
+		case NotificationLevel::ProgressBarNotificationLevel: return "progress";
+		case NotificationLevel::HintNotificationLevel: return "hint";
+		case NotificationLevel::RegularNotificationLevel: return "regular";
+		case NotificationLevel::PrintInfoNotificationLevel: return "print_info";
+		case NotificationLevel::PrintInfoShortNotificationLevel: return "print_info_short";
+		case NotificationLevel::ImportantNotificationLevel: return "important";
+		case NotificationLevel::WarningNotificationLevel: return "warning";
+		case NotificationLevel::SeriousWarningNotificationLevel: return "serious_warning";
+		case NotificationLevel::ErrorNotificationLevel: return "error";
+		default: return "regular";
+		}
+	};
+
+	std::vector<NotificationSummary> out;
+	for (const std::unique_ptr<PopNotification>& notification : m_pop_notifications) {
+		if (!notification || notification->get_state() == PopNotification::EState::Hidden || notification->is_finished())
+			continue;
+		const NotificationData& data = notification->get_data();
+		NotificationSummary     s;
+		s.type       = type_name(data.type);
+		s.level      = static_cast<int>(data.level);
+		s.level_name = level_str(data.level);
+		s.text       = notification->get_text1();
+		if (s.text.empty())
+			s.text = data.text1;
+		if (!data.text2.empty() && s.text.find(data.text2) == std::string::npos) {
+			if (!s.text.empty())
+				s.text += "\n";
+			s.text += data.text2;
+		}
+		s.ori_text   = data.ori_text;
+		s.source_key = data.source_key;
+		s.gray       = notification->is_gray();
+		out.push_back(std::move(s));
+	}
+	return out;
+}
+
 void NotificationManager::bbl_show_plateinfo_notification(const std::string &text)
 {
     NotificationData data{NotificationType::BBLPlateInfo, NotificationLevel::PrintInfoNotificationLevel, BBL_NOTICE_MAX_INTERVAL, text};

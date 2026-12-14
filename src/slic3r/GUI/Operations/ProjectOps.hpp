@@ -22,6 +22,7 @@ struct ProjectImportResult
     std::size_t                     imported_count = 0;
     std::size_t                     object_count   = 0;
     std::vector<ImportedObjectInfo> objects;
+    std::vector<std::string>        extracted_files;
 };
 
 Outcome<ProjectImportResult> validate_and_import_models(const std::vector<std::string>& paths);
@@ -61,17 +62,29 @@ Outcome<GCodeExportResult> prepare_plate_gcode_source(const std::string& dst_pat
 // Performs the filesystem copy (safe off the UI thread).
 Outcome<GCodeExportResult> copy_plate_gcode(const std::string& src_gcode, const std::string& dst_path, int plate_index, bool overwrite);
 
+struct ExportedFileEntry
+{
+    int           object_index = -1;
+    std::string   name;
+    std::string   path;
+    std::uint64_t bytes = 0;
+};
+
 struct ProjectExportResult
 {
-    std::string   format;
-    std::string   path;
-    int           plate_index = -1;
-    std::uint64_t bytes       = 0;
+    std::string                    format;
+    std::string                    path;
+    int                            plate_index = -1;
+    bool                           all_plates  = false;
+    std::uint64_t                  bytes       = 0;
+    std::vector<ExportedFileEntry> files;
 };
 
 Outcome<Done>                validate_project_export_args(const std::string& format, const std::string& path, bool overwrite);
 Outcome<ProjectExportResult> export_stl_file(const std::string& dst_path, std::optional<int> plate_index, bool selection_only,
-                                             bool overwrite);
+                                             bool overwrite, const std::vector<std::size_t>& objects = {}, bool per_object = false);
+Outcome<ProjectExportResult> export_sliced_3mf_file(const std::string& dst_path, std::optional<int> plate_index, bool all_plates, bool overwrite);
+Outcome<ProjectExportResult> export_toolpaths_obj_file(const std::string& dst_path, std::optional<int> plate_index, bool overwrite);
 
 struct ProjectSettingsResult
 {

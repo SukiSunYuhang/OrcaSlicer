@@ -3,8 +3,8 @@
 > **适用范围**：将上游 `OrcaSlicer/OrcaSlicer`（`main` 分支，参考提交 `d499ba2d`）的原生 C++ MCP 服务端与统一自动化框架移植至 `Snapmaker_Orca`（当前仓库 `c:\gitlab\plugin`），结合本地插件体系抽取统一的 `GUI/Operations` 共享底座，同时支撑外部 MCP 客户端、Python 插件系统与内置 AI 助手底座。MCP 两周年扩展协议（`tasks` / `Elicitation` / `Skills over MCP`）目前**暂缓实施**，统一收敛至文末 [第 8 节](#8-后续-mcp-新特性演进预留暂缓) 预留说明。
 
 > [!NOTE]
-> **当前实施状态（M0–M3 + M-AI 全量融合已完成）**
-> - **已落地基座与对齐扩展（M0–M3 + M-AI）**：`libslic3r_automation`（M0，含 `McpJournal` / `McpReplay` / `ImageContent` / `McpCore::set_mutate_observer`）、GUI MCP 运行时与 **109 个原生工具（14 大分组：85 个通用工具 + 24 个零重叠 AI/高阶模型/混色/预览工具，同步语义增强 5 个既有工具）**、插件系统双向集成 `orca.register_operation()` / `orca.host.tools` 与向内置 AI 对话自动注入，以及共享操作层 **`src/slic3r/GUI/Operations/`（11 个模块：含 `AiPreviewOps` / `AiPreviewSession` 实时预览事务）** 均已完成，详细接口参考见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)。
+> **当前实施状态（M0–M3 + 上游全非 CAD 能力同步 + M-AI 全量融合已完成）**
+> - **已落地基座与对齐扩展（M0–M3 + Wave 1–3 上游同步 + M-AI）**：`libslic3r_automation`（M0，含 `McpJournal` / `McpReplay` / `ImageContent` / `McpCore::set_mutate_observer`）、GUI MCP 运行时与 **136 个原生工具（14 大分组：112 个上游对标工具 + 24 个零重叠 AI/高阶模型/混色/预览工具，同步语义增强 6 个既有上游工具与 12 个 AI 增强工具）**、Windows WGC/`PrintWindow` 截屏与实时 Matroska MKV 录屏（`ScreenCapture_win.cpp`、`MkvWriter`）、插件系统双向集成 `orca.register_operation()` / `orca.host.tools` 与向内置 AI 对话自动注入，以及共享操作层 **`src/slic3r/GUI/Operations/`（含 `AiPreviewOps` / `AiPreviewSession` 实时预览事务与 `ProjectOps`/`PresetOps`/`ObjectOps` 上游补齐）** 均已完成，详细接口参考见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)。
 > - **后续 MCP 新特性暂缓**：鉴于当前主流外部 AI 客户端对 MCP 两周年三项新扩展的支持尚不均衡（详见 [第 8 节](#8-后续-mcp-新特性演进预留暂缓)），且内置 AI 助手可直接同进程调用 `McpCore` 与 `GUI/Operations/`，新版协议扩展已从主线里程碑抽离并暂缓，待客户端生态成熟后作为 `McpProtocol` 纯增量启用。
 
 ---
@@ -47,10 +47,10 @@
 | **CLI 与入口** | `src/Snapmaker_Orca.cpp/.hpp` | `OrcaSlicer.cpp` 含 `--mcp` / `--mcp-port` / `--mcp-stdio` / `--run` | **适配移植**：在 `Snapmaker_Orca` 入口接入相同启动参数 |
 | **自动化无 wx 核心** | **已落地**：`src/libslic3r_automation/`（含 `McpJournal`、`McpReplay`、`ImageContent`）+ `tests/automation/` | `src/libslic3r_automation/` 静态库 + `tests/automation/` | **已对齐**：独立 wx-free 编译，覆盖协议/目录/鉴权/守护/日志回放单测 |
 | **共享操作层** | **已落地**：`src/slic3r/GUI/Operations/`（10 模块：`Outcome`、`UiThread` + `ProjectOps`、`PlateOps`、`PresetOps`、`PluginOps`、`FilamentOps`、`PreferenceOps`、`ObjectOps`、`PrinterOps`） | `GUI/Operations/*`（11 业务模块 + `Outcome` / `RunStatus`） | **共底座已对齐主力域**：MCP 工具与 Python 插件宿主已共用 `GUI/Operations/`；未纳入 `GizmoOps` 与独立 `ExportOps`/`InstallOps`（导出与安装已并入 `ProjectOps`/`PluginOps`/`PresetOps`） |
-| **MCP 运行时与工具集** | **已落地**：`src/slic3r/GUI/Mcp/` + **109 个原生工具（14 大分组，涵盖全量主干基础工具、AI 诊断、M01–M21 造型/混色、受控改参与预览事务）**，详见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html) | `McpEndpoint`、`AutomationRuntime`、`Tools/*`（139 个非 CAD 工具） | **核心底座与 AI 全能力已可用**：按“语义增强原工具 + 零重叠补差”实现编排能力全量来自 MCP 工具（见 [第 6 节](#6-能力差距评估支持内置-ai-助手--对标上游-orcaslicer)） |
+| **MCP 运行时与工具集** | **已落地**：`src/slic3r/GUI/Mcp/`（含 `ScreenCapture_win`、`MkvWriter`、`UiInspector`）+ **136 个原生工具（14 大分组：112 个上游非 CAD 工具 + 24 个 AI/高阶模型/混色/预览工具）**，详见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html) | `McpEndpoint`、`AutomationRuntime`、`Tools/*`（139 个非 CAD 工具） | **上游非 CAD 核心路径与 AI 全能力已全量齐平**：按“语义增强原工具 + 零重叠补差”完成同步（见 [第 6 节](#6-能力差距评估支持内置-ai-助手--对标上游-orcaslicer)） |
 | **命令面板 / SpeedDial** | 无 `ActionRegistry.hpp` / `SpeedDial.hpp` | `CommandCatalog` 与 `ActionRegistry` 互绑 | **去耦简化**：保留 `CommandCatalog` 统一注册与 `CommandSource` 机制，移除 `SpeedDial` 专属字段与 UI 耦合 |
 | **插件系统集成** | **已落地**：`PluginOperations`、`PluginHostTools`、`McpPluginCaller`、`PluginTools`（6/6）、`tools` 审计权限 | 同源双向集成 | **已全量齐平**：双向调用、权限持久化、卸载即回收、`plugin_install_local` 与共享 `GUI/Operations/` 均已打通 |
-| **GUI 观测、截图与回放** | **已落地**：`UiInspector`（`widget_*`/`keyboard_press`）、`ScreenCapture`（`window_*screenshot`）、`ModalTracker`（`dialog_*`）、`McpJournal`/`McpReplay` | `UiInspector`、`ModalTracker`、`ScreenCapture`、Web `page_agent.js` | **核心观测已齐平**：桌面控件遍历/点击/截图/录屏回放已可用，仅未移植嵌入 WebView 的 `web_*` 工具与 [第 8 节](#8-后续-mcp-新特性演进预留暂缓) 暂缓协议 |
+| **GUI 观测、截图与回放** | **已落地**：`UiInspector`（8 个 GUI 工具，支持 `wx`/`menu`/`toolbar`/`gizmo`/`object_list`/`plate`/`webview` 多域遍历、`mouse_gesture`、`menu_invoke`、`webview_list`/`webview_run_javascript`）、`ScreenCapture_win`（Win32 WGC/`PrintWindow`）、`MkvWriter`（`recording_start`/`stop`/`status`）、`ModalTracker`（`dialog_*`）、`McpJournal`/`McpReplay` | `UiInspector`、`ModalTracker`、`ScreenCapture`、Web `page_agent.js` | **核心观测、手势、WebView JS 与录屏回放已全量齐平**；仅 [第 8 节](#8-后续-mcp-新特性演进预留暂缓) 协议扩展按需暂缓 |
 | **MCP 两周年特性** | 暂缓 | 仅含 `2026-07-28` Stateless Core；无标准 `tasks` / `Elicitation` / `skills` | **抽离并暂缓**：已从主线里程碑移至 [第 8 节](#8-后续-mcp-新特性演进预留暂缓) 作为后续演进预留 |
 
 ### 2.2 关键差异化决策
@@ -187,8 +187,8 @@ flowchart TB
 | **M0** | wx 无关核心与双传输基线 | **已完成** | `libslic3r_automation`、`McpHttpServer`、`McpProtocol`、`McpStdioBridge`、`automation_tests` | 无 | 无 wx 编译通过；HTTP 鉴权/安全校验与 `--mcp-stdio` 离线 `tools/list` 测试全绿 |
 | **M1** | GUI 接入、共享底座与弹窗对齐 | **已完成**（含 `Operations` 收口与 `dialog_*` 对齐） | `AutomationRuntime`、`McpEndpoint`、`Preferences` AI 页、`AgentActivityPanel`、`GUI/Operations/` 共享底座、`ModalTracker`、`dialog_answer`/`dialog_auto_answer`、首批 23 个原生工具 | M0 | 外部客户端通过 HTTP 与 Stdio 冷启动完成“导入→改参→切片→导出”闭环；插件与 MCP 共享同一套 `GUI/Operations/` 实现 |
 | **M2** | 插件系统双向融合 | **已完成** | `PluginOperations`、`PluginHostTools`、`McpPluginCaller`、`PluginAuditManager` `tools` 权限、`PluginTools` | M1 | 插件动态工具可被发现执行且卸载即回收；`orca.host.tools` 受审计弹窗拦截与日志追踪 |
-| **M3** | 上游全业务域能力对齐与接口参考手册 | **已完成** | 扩展至 85 个通用工具（13 大分组：`ObjectOps`/`FilamentOps`/`PrinterOps`/`PreferenceOps`/`ViewTools`/`UiInspector`/`ScreenCapture`/`McpJournal`/`McpReplay`）、`ImageContent` 支持与单测扩充 | M2 | `automation_tests` / `mcp_catalog_tests` / `automation_gui` 全量校验通过 |
-| **M-AI** | 内置 AI 打印助手与 MCP 全量融合（含 Option B） | **已完成** | 增强既有 `ObjectTools`/`FilamentTools`（含 `object_id` 与 `preview` 支持）+ 新增 24 个零重叠工具（`libslic3r_automation` 保持 100% 中立，全量 **109 个原生工具 / 14 大分组**）；内置 AI 助手在消费端通过 `AiAssistantToolPolicy` 白名单暴露与上游全对齐的 **28 个核心原生 MCP 工具**（含 `gizmo_open`/`plater_native_action`/`preview_status` 及 OpenSCAD 条件动态扩展，`model_generate_openscad` 支持 `preview=true` 并入 Apply/Dismiss；硬屏蔽 8 个元/历史/事务提交工具与外部插件），并经 `McpCore::call(..., {"ai_assistant", "builtin"})` 记录到 `Agent Activity` | M3 | `ai_assistant:` 单测 **120/121 通过**（`#518` OpenSCAD 运行因未传 `-DSNAPMAKER_BUNDLE_OPENSCAD=ON` 跳过）、MCP/插件回归 **22/22**、`mcp_catalog_tests.exe` 校验 **109/109 零差异** |
+| **M3** | 上游全业务域能力对齐与接口参考手册 | **已完成**（含 Wave 1–3 上游同步） | 完成 `112` 个上游非 CAD 通用工具（`App`、`GUI`、`Project`、`Plate` 含自定义层 G-code 与 9 大类校准、`Objects` 贴地/测距/Brim/可变层高/子零件/拼装/缩放、`Preset` 导入导出/页面枚举/模式切换/厂商安装、`Recording` Win32 WGC + MJPEG MKV 录屏与回放）与 `ImageContent` 支持 | M2 | `automation_tests` / `mcp_catalog_tests` / `automation_gui` 全量校验通过 |
+| **M-AI** | 内置 AI 打印助手与 MCP 全量融合（含 Option B） | **已完成** | 增强既有 `ObjectTools`/`FilamentTools`（含 `object_id` 与 `preview` 支持）+ 新增 24 个零重叠工具（`libslic3r_automation` 保持 100% 中立，全量 **136 个原生工具 / 14 大分组**）；内置 AI 助手在消费端通过 `AiAssistantToolPolicy` 白名单策略维持不变（暴露与上游全对齐的 **28 个核心原生 MCP 工具** + OpenSCAD 条件 2 个，硬屏蔽 8 个元/历史/事务提交工具，默认隔离 98 个工具与外部插件），并经 `McpCore::call(..., {"ai_assistant", "builtin"})` 记录到 `Agent Activity` | M3 | Release 构建全部通过；`mcp_catalog_tests.exe` 校验 **136/136（1617 断言 / 6 用例通过）**；CTest `plugin_audit`/`plugin_mcp`/`automation:`/`automation_gui:`/`ai_assistant:` **144/144 真实测试用例通过**（`#48` 系 Catch2 测试发现误采集 `StaticPrintConfigs` 初始化追踪输出所致） |
 
 ### 5.2 MCP 客户端协议兼容矩阵（当前基线）
 
@@ -211,7 +211,7 @@ flowchart TB
 
 | 能力维度（对标 `feature/ai-print-assistant`, `f635eab`） | 当前底座状态 | 具体落地说明 |
 | --- | --- | --- |
-| **1. 工具目录、消费端策略隔离与 `Agent Activity`** | **已全量打通（Zero-Core-Leak）** | `libslic3r_automation` 核心层保持中立开放全量 109 工具（外部 MCP / Python 插件可通过 `orca.host.tools` 自定策略）；内置 AI 助手仅在消费端 `AIPrintAssistantDialog.cpp` 通过 `AiAssistantToolPolicy` 白名单放行 **28 个**核心原生 MCP 工具（含 `gizmo_open`、`plater_native_action`、`preview_status` 及按需 OpenSCAD，硬屏蔽 `tool_list` / `tool_describe` / `tool_call` / `undo` / `redo` / `preview_apply` / `preview_dismiss` / `preview_revert` / 插件），统一经非阻塞 Worker 线程调用 `McpCore::call(..., {"ai_assistant", "builtin"})` 实时写入 `Agent Activity` 与 `McpJournal` |
+| **1. 工具目录、消费端策略隔离与 `Agent Activity`** | **已全量打通（Zero-Core-Leak）** | `libslic3r_automation` 核心层保持中立开放全量 **136** 工具（外部 MCP / Python 插件可通过 `orca.host.tools` 自定策略）；内置 AI 助手仅在消费端 `AIPrintAssistantDialog.cpp` 通过 `AiAssistantToolPolicy` 白名单放行 **28 个**核心原生 MCP 工具（含 `gizmo_open`、`plater_native_action`、`preview_status` 及按需 OpenSCAD，硬屏蔽 8 个高危/元工具，默认隔离 98 个工具与外部插件，确保上游能力同步**零影响** AI 助手业务行为），统一经非阻塞 Worker 线程调用 `McpCore::call(..., {"ai_assistant", "builtin"})` 实时写入 `Agent Activity` 与 `McpJournal` |
 | **2. 基础切片与保护式改参闭环** | **已全量打通** | `project_*`、`preset_*`、`settings_*`、`plate_*`、`filament_*` 与 `ai_context_snapshot`、`settings_propose` 完整覆盖（含 18 项 `keep_default` 非阻塞确认码 `keep_default_confirmation_required` 转 UI 确认卡片恢复、Printer 只读保护及 `settings_propose` 跨作用域确认） |
 | **3. 模型上下文、几何特征检测与编辑（M01–M21 + OpenSCAD）** | **已全量打通（只补差不重复）** | `ObjectTools`（`object_list`、`object_transform`、`object_delete` 含 `volume_id`、`object_clone`、`object_rename`、`object_mirror`、`object_split`、`object_add_primitive`、`object_set_filament`、`object_auto_orient`、`object_fix`）全面支持 `object_id` 与 `preview`；`Objects`/`Filament`/`View`/`Plate`/`AI` 补齐 12 个高阶造型/涂绘/布尔/切割/文字/修改器/混色/交接工具、`model_features_detect` 与 `model_generate_openscad`（支持接入活动 `LivePreview` 并附带渲染图） |
 | **4. 高级参数检索与切片深度分析** | **已全量打通** | `settings_list` 全文检索、`plate_slice_stats`，以及 `slice_context_get`（Z 高度带刀路抽样）与 `gcode_read`（绑定 `slice_id` 有界读取）均已纳入 MCP |
@@ -219,20 +219,20 @@ flowchart TB
 | **6. 累计实时预览事务（`Apply / Dismiss / Revert` & 实时失效）** | **已全量打通** | 共享 `AiPreviewSession` 统一托管 `LivePreview`，`preview_status`/`preview_apply`/`preview_dismiss`/`preview_revert` 已开放至 MCP；外部 MCP/插件 `Mutate` 成功后经 `McpCore::set_mutate_observer` 立即推送面板更新为 `"Changed manually"` |
 | **7. 多模态视觉上下文**（3D 视图 / 窗口截图） | **已满足且双向反哺** | `ScreenCapture`（`window_screenshot` / `window_save_screenshot`）与 `view_set` / `view_get` 已落地；`AIPrintAssistantPanel` 已集成 `"3D View"` 一键截图附件按钮 |
 
-### 6.2 对标上游 `OrcaSlicer`（`main` `d499ba2d`）MCP 能力差距
+### 6.2 对标上游 `OrcaSlicer`（`main` `d499ba2d` / `4d70f355`）MCP 能力差距
 
-架构内核（`libslic3r_automation`）、双纪元协议、安全机制、弹窗对齐（`ModalTracker` + `dialog_answer` / `dialog_auto_answer`）、截图/录屏回放与插件双向融合已与上游高度对齐；剔除上游强绑定 CAD 模块的 `Design*Tools.cpp` 后，当前共对标落地 **85 / 139 个主干非 CAD 工具（约 61.2%）**，外加按“语义增强原工具 + 零重叠补差”融合自 `feature/ai-print-assistant` 的 **24 个原生工具**，合计 **109 个原生工具（14 大分组）**，`GUI/Operations/` 已落地 **11 个模块**（9 个业务模块含 `AiPreviewOps`，外加 `Outcome`、`UiThread`），完整接口文档见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)。
+架构内核（`libslic3r_automation`）、双纪元协议、安全机制、弹窗对齐（`ModalTracker` + `dialog_answer` / `dialog_auto_answer`）、Win32 WGC/`PrintWindow` 截图、MKV 真实时间戳录屏回放与插件双向融合已与上游高度对齐；完成 Wave 1–3 非 CAD 上游能力同步后，本地已累计注册 **136 个原生工具（14 大分组：112 个上游对标通用工具 + 24 个源于 `feature/ai-print-assistant` 的 AI/造型/混色/预览工具）**，完整接口文档见 [mcp-api-reference.html](file:///c:/gitlab/plugin/docs/mcp-api-reference.html)。
 
 | 能力域 / 模块 | 本地现状 (`c:\gitlab\plugin`) | 上游 `OrcaSlicer`（非 CAD） | 差距与后续优先级说明 |
 | --- | --- | --- | --- |
 | **内核与传输协议**（`libslic3r_automation` / `Endpoint` / `StdioBridge`） | **已齐平**（含 `ImageContent`、`McpJournal`、`McpReplay`） | 同源内核与协议 | 本地已额外完成 `13639` 端口避让与 Windows `SO_EXCLUSIVEADDRUSE` |
 | **插件双向融合 & `PluginTools`** | **6 / 6（100% 齐平）** | 6 个工具 + 双向通道 | 含 `plugin_install_local`、权限审计、动态工具注册与卸载回收，已全部齐平 |
-| **弹窗与界面控制**（`DialogTools` + `GuiTools`） | **6 / 9（66.7%）** | 9 个工具 | 已对齐 `dialog_*`（2）及 `UiInspector`（`widget_list`/`widget_click`/`widget_set_value`/`keyboard_press` 4 个）；仅未移植嵌入 WebView 的 `web_*` 工具 |
-| **基础目录 / 应用 / 工程 / 托盘 / 预设** | **37 个**（`Catalog` 3/5、`App` 8/12、`Project` 8/7、`Plate` 10/13、`Preset` 8/14） | 共 51 个工具 | 工程级/托盘增删切选/撤销重做/偏好读写/参数搜索重置已可用；余下差距为细粒度导入导出格式切换及部分批量预设编辑工具 |
-| **对象级编辑**（`ObjectTools` + `ObjectOps`） | **16 / 37（43.2%）** | 37 个工具 | 已补齐核心变换、克隆、镜像、定向、拆分、实例/耗材/高度区间与修复；余下 **21 个**主要为 `GizmoOps`（切分刀平面、可变层高样条、多色涂绘笔刷、布尔/文字雕刻等交互式造型） |
-| **耗材 / 设备 / 视图 / 录屏回放** | **20 个**（`Filament` 5/10、`Printer` 5/10、`View` 4/5、`Recording` 6/11） | 共 36 个工具 | 已对齐多色槽位/色值/冲刷、设备发现/状态/连接测试、相机与面板切换、截图及日志回放；余下差距为设备直接下发打印/硬件校准及录屏宏录制增强 |
+| **弹窗、手势与 WebView 控制**（`DialogTools` + `GuiTools`） | **10 个**（`Dialogs` 2 + `GUI` 8） | 9–11 个工具 | 已齐平 `dialog_*`（2）与 `widget_list`（`wx`/`all`/`menu`/`toolbar`/`gizmo`/`object_list`/`plate`/`webview` 8 域遍历）、`widget_click`、`widget_set_value`、`keyboard_press`、`mouse_gesture`、`menu_invoke`、`webview_list`、`webview_run_javascript` |
+| **目录 / 应用 / 工程 / 托盘 / 预设** | **49 个**（`Catalog` 3、`App` 10、`Project` 8、`Plate` 14、`Preset` 14） | 核心目录与配置全集 | 已齐平通知摘要 `app_state.notifications`、Boost.Log `app_log` / `app_set_log_level`、`app_benchmark_3d_scene`、`.zip` 导入、`sliced_3mf`/`gcode_3mf`（`all_plates`）/`toolpaths_obj`/`per_object` 导出、`plate_get/set_custom_gcode`、9 大类 `calibration_generate_test`、`preset_import/export`、`settings_list_pages`、`settings_set_mode`、`preset_list_vendors`、`preset_install_bundle` |
+| **对象级编辑**（`ObjectTools` + `ObjectOps`） | **33 个**（24 既有/AI + 9 上游核心对齐） | 37 个工具 | 已补齐 `object_lay_on_face`、`object_measure`、`object_set_brim_ears`、`object_set_variable_layer_height`、`part_add`、`part_replace`、`object_assemble`、`object_drop`、`object_scale_to_fit`（保留 AI 原生 `object_text`/`object_paint_surface`/`object_boolean`/`object_cut`/`object_simplify`） |
+| **耗材 / 设备 / 视图 / 录屏回放** | **26 个**（`Filament` 7、`Printer` 5、`View` 5、`Recording` 9） | 同等能力域 | 已补齐 Win32 WGC/`PrintWindow` 截屏与实时 Matroska MKV 录屏（`MkvWriter`：`recording_start` / `recording_stop` / `recording_status`）；仅未移植绑定第三方私有云/AMS 固件的直接下发打印与硬件标定接口 |
 
-> **剩余上游 `main` 非 CAD 工具评估**：其余部分主要是网页自动化（`web_*`）与硬件校准/下发打印控制，属于 **P2/P3 按需增强项**；当前 **109 个原生工具**已完整覆盖自动化切片、对象编排、高阶造型/涂绘/布尔/切割、多色混合、保护式改参、共享预览事务、几何检测/刀路/知识库、UI 审视/截图与插件协同的全部高频路径。
+> **剩余上游差异说明**：除 [第 8 节](#8-后续-mcp-新特性演进预留暂缓) 暂缓的协议扩展（`tasks` / `Elicitation` / `skills`）、强绑定 CAD 模块的 `Design*Tools.cpp` 以及绑定第三方打印固件协议的远程下发打印接口外，当前 **136 个原生工具**已实现上游非 CAD 自动化能力的近全量齐平，同时通过 `AiAssistantToolPolicy` 对内置 AI 助手严格隔离，**不改变**原有 AI 助手业务行为。
 
 ---
 
@@ -259,7 +259,7 @@ flowchart TB
 ## 8. 后续 MCP 新特性演进预留（暂缓）
 
 > [!NOTE]
-> **抽离与暂缓原则**：以下能力均属于 `McpProtocol` / `SkillRegistry` 协议增强层，不依赖或返工当前已完成的 `GUI/Operations/`、109 个原生工具与插件双向融合底座。待主流外部 AI 客户端生态普遍支持，或外部 Agent 集成提出明确需求时，再按需增量启用。
+> **抽离与暂缓原则**：以下能力均属于 `McpProtocol` / `SkillRegistry` 协议增强层，不依赖或返工当前已完成的 `GUI/Operations/`、136 个原生工具与插件双向融合底座。待主流外部 AI 客户端生态普遍支持，或外部 Agent 集成提出明确需求时，再按需增量启用。
 
 - **暂缓原因**：
   1. **外部客户端生态尚未统一**：当前除 Claude Code 外，Cursor、VS Code、Codex CLI 等主流客户端对 MCP 两周年扩展的支持度参差不齐，核心 `tools/list` + `tools/call` 仍是通用最小公约数；

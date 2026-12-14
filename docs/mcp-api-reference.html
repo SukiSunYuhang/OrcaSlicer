@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Snapmaker Orca MCP 接口能力与使用手册（109 Tools）</title>
+  <title>Snapmaker Orca MCP 接口能力与使用手册（136 Tools）</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -403,7 +403,7 @@
       <div class="brand">
         <div>
           <div class="brand-title">MCP API Reference</div>
-          <div class="brand-sub">Snapmaker Orca · 109 Interfaces</div>
+          <div class="brand-sub">Snapmaker Orca · 136 Interfaces</div>
         </div>
         <button class="theme-btn" id="themeToggle" type="button">深 / 浅</button>
       </div>
@@ -418,20 +418,20 @@
       </div>
 
       <div>
-        <div class="nav-label">接口分组（14 组 / 109 个）</div>
+        <div class="nav-label">接口分组（14 组 / 136 个）</div>
         <nav class="nav-links" id="sidebarGroups">
           <a href="#tools" data-jump-group="Catalog"><span>Catalog</span><span class="nav-pill">3</span></a>
-          <a href="#tools" data-jump-group="App"><span>App</span><span class="nav-pill">8</span></a>
+          <a href="#tools" data-jump-group="App"><span>App</span><span class="nav-pill">10</span></a>
           <a href="#tools" data-jump-group="Dialogs"><span>Dialogs</span><span class="nav-pill">2</span></a>
-          <a href="#tools" data-jump-group="GUI"><span>GUI</span><span class="nav-pill">4</span></a>
+          <a href="#tools" data-jump-group="GUI"><span>GUI</span><span class="nav-pill">8</span></a>
           <a href="#tools" data-jump-group="Project"><span>Project</span><span class="nav-pill">8</span></a>
-          <a href="#tools" data-jump-group="Plate"><span>Plate</span><span class="nav-pill">11</span></a>
-          <a href="#tools" data-jump-group="Objects"><span>Objects</span><span class="nav-pill">24</span></a>
-          <a href="#tools" data-jump-group="Preset"><span>Preset</span><span class="nav-pill">8</span></a>
+          <a href="#tools" data-jump-group="Plate"><span>Plate</span><span class="nav-pill">14</span></a>
+          <a href="#tools" data-jump-group="Objects"><span>Objects</span><span class="nav-pill">33</span></a>
+          <a href="#tools" data-jump-group="Preset"><span>Preset</span><span class="nav-pill">14</span></a>
           <a href="#tools" data-jump-group="Filament"><span>Filament</span><span class="nav-pill">7</span></a>
           <a href="#tools" data-jump-group="Printer"><span>Printer</span><span class="nav-pill">5</span></a>
           <a href="#tools" data-jump-group="View"><span>View</span><span class="nav-pill">5</span></a>
-          <a href="#tools" data-jump-group="Recording"><span>Recording</span><span class="nav-pill">6</span></a>
+          <a href="#tools" data-jump-group="Recording"><span>Recording</span><span class="nav-pill">9</span></a>
           <a href="#tools" data-jump-group="Plugins"><span>Plugins</span><span class="nav-pill">6</span></a>
           <a href="#tools" data-jump-group="AI"><span>AI</span><span class="nav-pill">12</span></a>
         </nav>
@@ -447,21 +447,21 @@
     <main class="main">
       <div class="hero">
         <div class="hero-badges">
-          <span class="badge badge-green">实时二进制导出校验一致 (109 / 109)</span>
-          <span class="badge badge-blue">上游 MCP 85 (12 增强) · AI 助手新增 24 · 内置助手白名单 28+2</span>
+          <span class="badge badge-green">实时二进制导出校验一致 (136 / 136)</span>
+          <span class="badge badge-blue">上游 MCP 112 (12 增强) · AI 助手新增 24 · 内置助手白名单 28+2</span>
           <span class="badge badge-purple">MCP 2026-07-28 Stateless + Legacy 2025</span>
         </div>
         <h1>Snapmaker Orca MCP 接口能力与使用参考</h1>
         <p>
-          本文档完整列出 Snapmaker Orca 暴露的所有 <strong>109 个原生 MCP 接口</strong>（按 14 个功能域分组），清晰标注<strong>来源归属</strong>（上游 OrcaSlicer MCP 基座 / 上游工具语义增强 / AI 助手新增扩展）与<strong>内置 AI 助手隔离策略</strong>（消费端 <code>AiAssistantToolPolicy</code> 白名单、OpenSCAD 条件工具与显式屏蔽），并涵盖 Guard 等级、参数 Schema 与调用示例。
+          本文档完整列出 Snapmaker Orca 暴露的所有 <strong>136 个原生 MCP 接口</strong>（按 14 个功能域分组），清晰标注<strong>来源归属</strong>（上游 OrcaSlicer MCP 基座 / 上游工具语义增强 / AI 助手新增扩展）与<strong>内置 AI 助手隔离策略</strong>（消费端 <code>AiAssistantToolPolicy</code> 白名单、OpenSCAD 条件工具与显式屏蔽），并涵盖 Guard 等级、参数 Schema 与调用示例。
         </p>
         <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-val">109</div><div class="kpi-lbl">原生 MCP 工具接口（14 组）</div></div>
-          <div class="kpi"><div class="kpi-val">85</div><div class="kpi-lbl">上游 MCP 基座（含 12 增强）</div></div>
+          <div class="kpi"><div class="kpi-val">136</div><div class="kpi-lbl">原生 MCP 工具接口（14 组）</div></div>
+          <div class="kpi"><div class="kpi-val">112</div><div class="kpi-lbl">上游 MCP 基座（含 12 增强）</div></div>
           <div class="kpi"><div class="kpi-val">24</div><div class="kpi-lbl">AI 助手新增扩展</div></div>
           <div class="kpi"><div class="kpi-val">28 + 2</div><div class="kpi-lbl">内置 AI 助手启用（白名单 + OpenSCAD）</div></div>
-          <div class="kpi"><div class="kpi-val">79</div><div class="kpi-lbl">内置 AI 助手隔离（8 屏蔽 + 71 外部专用）</div></div>
-          <div class="kpi"><div class="kpi-val">32 / 10 / 67</div><div class="kpi-lbl">Inspect / Recover / Mutate</div></div>
+          <div class="kpi"><div class="kpi-val">106</div><div class="kpi-lbl">内置 AI 助手隔离（8 屏蔽 + 98 外部专用）</div></div>
+          <div class="kpi"><div class="kpi-val">38 / 14 / 84</div><div class="kpi-lbl">Inspect / Recover / Mutate</div></div>
         </div>
       </div>
 
@@ -590,7 +590,7 @@ orca.register_operation(
       <!-- TOOLS EXPLORER -->
       <section id="tools">
         <div class="sec-head">
-          <h2>4. 全量 MCP 接口目录（共 109 个）</h2>
+          <h2>4. 全量 MCP 接口目录（共 136 个）</h2>
           <span class="sec-desc">参数 Schema 与实时 <code>snapmaker-orca.exe --mcp-stdio</code> <code>tools/list</code> 完全对齐</span>
         </div>
 
@@ -599,38 +599,38 @@ orca.register_operation(
             <input id="toolSearch" class="search-input" type="search" placeholder="搜索工具名、功能描述、参数名或返回值字段（如 object_transform、screenshot、flushing）..." />
             <div class="chip-group" id="guardChips">
               <button class="chip active" data-guard="all" type="button">全部 Guard</button>
-              <button class="chip" data-guard="Inspect" type="button">Inspect (32)</button>
-              <button class="chip" data-guard="Recover" type="button">Recover (10)</button>
-              <button class="chip" data-guard="Mutate" type="button">Mutate (67)</button>
-              <button class="chip" data-guard="Destructive" type="button">Destructive</button>
+              <button class="chip" data-guard="Inspect" type="button">Inspect (38)</button>
+              <button class="chip" data-guard="Recover" type="button">Recover (14)</button>
+              <button class="chip" data-guard="Mutate" type="button">Mutate (84)</button>
+              <button class="chip" data-guard="Destructive" type="button">Destructive (10)</button>
             </div>
           </div>
           <div class="filter-row">
             <div class="chip-group" id="originChips">
-              <button class="chip active" data-origin="all" type="button">全部来源 (109)</button>
-              <button class="chip" data-origin="upstream" type="button">上游 MCP (85)</button>
+              <button class="chip active" data-origin="all" type="button">全部来源 (136)</button>
+              <button class="chip" data-origin="upstream" type="button">上游 MCP (112)</button>
               <button class="chip" data-origin="upstream-enhanced" type="button">上游 MCP · AI 增强 (12)</button>
               <button class="chip" data-origin="ai-added" type="button">AI 助手新增 (24)</button>
               <button class="chip" data-origin="ai-enabled" type="button">内置 AI 助手启用 (30)</button>
               <button class="chip" data-origin="ai-denied" type="button">AI 助手显式屏蔽 (8)</button>
-              <button class="chip" data-origin="external-only" type="button">仅外部 MCP / 插件 (71)</button>
+              <button class="chip" data-origin="external-only" type="button">仅外部 MCP / 插件 (98)</button>
             </div>
           </div>
           <div class="filter-row">
             <div class="chip-group" id="groupChips">
-              <button class="chip active" data-group="all" type="button">全部分组 (109)</button>
+              <button class="chip active" data-group="all" type="button">全部分组 (136)</button>
             <button class="chip" data-group="Catalog" type="button">Catalog (3)</button>
-            <button class="chip" data-group="App" type="button">App (8)</button>
+            <button class="chip" data-group="App" type="button">App (10)</button>
             <button class="chip" data-group="Dialogs" type="button">Dialogs (2)</button>
-            <button class="chip" data-group="GUI" type="button">GUI (4)</button>
+            <button class="chip" data-group="GUI" type="button">GUI (8)</button>
             <button class="chip" data-group="Project" type="button">Project (8)</button>
-            <button class="chip" data-group="Plate" type="button">Plate (11)</button>
-            <button class="chip" data-group="Objects" type="button">Objects (24)</button>
-            <button class="chip" data-group="Preset" type="button">Preset (8)</button>
+            <button class="chip" data-group="Plate" type="button">Plate (14)</button>
+            <button class="chip" data-group="Objects" type="button">Objects (33)</button>
+            <button class="chip" data-group="Preset" type="button">Preset (14)</button>
             <button class="chip" data-group="Filament" type="button">Filament (7)</button>
             <button class="chip" data-group="Printer" type="button">Printer (5)</button>
             <button class="chip" data-group="View" type="button">View (5)</button>
-            <button class="chip" data-group="Recording" type="button">Recording (6)</button>
+            <button class="chip" data-group="Recording" type="button">Recording (9)</button>
             <button class="chip" data-group="Plugins" type="button">Plugins (6)</button>
             <button class="chip" data-group="AI" type="button">AI (12)</button>
             </div>
@@ -638,10 +638,10 @@ orca.register_operation(
         </div>
 
         <div style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 6px;">
-          <code>libslic3r_automation</code> 核心层对外部 MCP 与插件始终开放全量 109 个工具；内置 AI 助手仅在消费端通过 <code>AiAssistantToolPolicy</code> 白名单启用 28 个核心工具（检测到本机 OpenSCAD 时动态追加 2 个），并显式屏蔽 8 个高危/元工具。
+          <code>libslic3r_automation</code> 核心层对外部 MCP 与插件始终开放全量 136 个工具；内置 AI 助手仅在消费端通过 <code>AiAssistantToolPolicy</code> 白名单启用 28 个核心工具（检测到本机 OpenSCAD 时动态追加 2 个），并显式屏蔽 8 个高危/元工具。
         </div>
         <div id="toolCountBar" style="font-size: 13px; color: var(--text-muted); margin-bottom: 10px;">
-          当前显示 <strong id="visibleCount">109</strong> / 109 个接口
+          当前显示 <strong id="visibleCount">136</strong> / 136 个接口
         </div>
 
         <div class="tool-list" id="toolList"></div>
@@ -749,9 +749,9 @@ orca.register_operation(
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "查询软件版本、数据目录、MCP 端点信息、运行中后台任务数、当前模态弹窗快照、自动应答规则及托盘/对象数量。",
+    "summary": "查询 Snapmaker Orca 当前运行状态：版本、数据目录、当前工程名、盘数量、对象数量、切片忙碌状态、通知摘要及 MCP 端点信息。",
     "description": "Inspect current Snapmaker Orca version, data_dir, project name, plate counts, object count, slicing busy state, and MCP endpoint info.",
-    "returns": "{ version, data_dir, mcp, running_jobs, dialogs, auto_answer_rules, project_name, object_count, plate_count, current_plate, is_slicing, worker_idle }",
+    "returns": "{ version, data_dir, project_name, plate_count, current_plate, object_count, busy, notifications: [...], mcp }",
     "params": [],
     "example": {}
   },
@@ -862,25 +862,68 @@ orca.register_operation(
   },
   {
     "name": "app_log",
-    "title": "Read recent automation activity log",
+    "title": "Read application log or activity log",
     "group": "App",
     "guard": "Inspect",
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "读取自动化活动日志（ActivityLog）最近记录，Token 等敏感字段自动脱敏为 ***。",
-    "description": "Return recent MCP & plugin tool calls recorded in the automation ActivityLog (secret values masked).",
-    "returns": "{ count, entries: [{ id, timestamp, source, client, tool, status, duration_ms, summary }] }",
+    "summary": "读取当前 C++ 运行日志尾部（source=\"app\"，支持按 level 过滤与 lines 行数限制）或最近自动化 ActivityLog 审计记录（source=\"activity\"）。",
+    "description": "Read the tail of Snapmaker Orca's current C++ log file (source=\"app\", default), optionally filtered by severity level, or return recent automation ActivityLog records (source=\"activity\").",
+    "returns": "{ source, path?, level?, lines, entries / records }",
     "params": [
       {
-        "name": "limit",
-        "type": "integer (>= 1, <= 200)",
+        "name": "level",
+        "type": "string (enum: trace|debug|info|warning|error|fatal)",
         "required": false,
-        "desc": "Maximum recent entries to return. Default 50."
+        "desc": "Minimum severity level for source=\"app\". Default \"trace\"."
+      },
+      {
+        "name": "limit",
+        "type": "integer (>= 1, <= 2000)",
+        "required": false,
+        "desc": "Alias for lines (used with activity log compatibility)."
+      },
+      {
+        "name": "lines",
+        "type": "integer (>= 1, <= 2000)",
+        "required": false,
+        "desc": "Maximum lines from app log (whole entries) or records from activity log. Default 50."
+      },
+      {
+        "name": "source",
+        "type": "string (enum: app|activity)",
+        "required": false,
+        "desc": "Log source: \"app\" (C++ log file, default) or \"activity\" (automation ActivityLog)."
       }
     ],
     "example": {
-      "limit": 20
+      "source": "app",
+      "level": "warning",
+      "lines": 50
+    }
+  },
+  {
+    "name": "app_set_log_level",
+    "title": "Set application log level",
+    "group": "App",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "动态调整当前运行中 Snapmaker Orca 进程的 Boost.Log 最低日志级别（trace/debug/info/warning/error/fatal）。",
+    "description": "Dynamically adjust Boost.Log minimum severity level for the running Snapmaker Orca process.",
+    "returns": "{ level, previous_level }",
+    "params": [
+      {
+        "name": "level",
+        "type": "string (enum: fatal|error|warning|info|debug|trace)",
+        "required": true,
+        "desc": "Target Boost.Log severity threshold."
+      }
+    ],
+    "example": {
+      "level": "debug"
     }
   },
   {
@@ -946,6 +989,36 @@ orca.register_operation(
       "values": {
         "language": "zh_CN"
       }
+    }
+  },
+  {
+    "name": "app_benchmark_3d_scene",
+    "title": "Benchmark 3D viewport rendering throughput",
+    "group": "App",
+    "guard": "Inspect",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "在活动 3D OpenGL 视口中连续渲染指定帧数（可选轻微旋转相机并在结束后还原视角），测量并返回 FPS 与帧耗时统计。",
+    "description": "Render N frames on the active 3D OpenGL canvas (optionally orbiting the camera and restoring it afterwards) and report FPS and frame latency statistics.",
+    "returns": "{ frames, elapsed_ms, avg_fps, avg_frame_ms, min_frame_ms, max_frame_ms }",
+    "params": [
+      {
+        "name": "frames",
+        "type": "integer (>= 5, <= 300)",
+        "required": false,
+        "desc": "Number of rendered frames. Default 30."
+      },
+      {
+        "name": "orbit",
+        "type": "boolean",
+        "required": false,
+        "desc": "Slightly orbit camera across frames to exercise full redraw. Default true."
+      }
+    ],
+    "example": {
+      "frames": 30,
+      "orbit": true
     }
   },
   {
@@ -1016,15 +1089,15 @@ orca.register_operation(
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "遍历主窗口或顶层模态弹窗控件树，返回稳定 locator 路径、控件类名、文本标签、当前值、启用/显示状态与屏幕矩形。",
-    "description": "Traverse active main window or topmost modal dialog widget hierarchy and return locators, labels, values, and screen rects.",
-    "returns": "{ window, count, nodes: [{ locator, class, id, name, label, value, enabled, shown, rect }] }",
+    "summary": "遍历主窗口或最顶层模态对话框的 UI 树，支持 target 域过滤（wx/all/menu/toolbar/gizmo/object_list/plate/webview），返回定位器、标签与矩形区域。",
+    "description": "Traverse active main window or topmost modal dialog hierarchy (wx widgets, menus, toolbars, gizmos, object_list, plates, webviews) and return locators, labels, values, and rects.",
+    "returns": "{ window, target, node_count, nodes: [{ domain, locator, label, value, shown, rect }] }",
     "params": [
       {
         "name": "include_hidden",
         "type": "boolean",
         "required": false,
-        "desc": "Include hidden widgets. Default false."
+        "desc": "Include hidden widgets/webviews. Default false."
       },
       {
         "name": "max_nodes",
@@ -1036,19 +1109,25 @@ orca.register_operation(
         "name": "query",
         "type": "string",
         "required": false,
-        "desc": "Optional case-insensitive substring matched against locator, label, name, or value."
+        "desc": "Optional case-insensitive substring matched against locator, label, name, path, or value."
+      },
+      {
+        "name": "target",
+        "type": "string (enum: wx|all|menu|toolbar|gizmo|object_list|plate|webview)",
+        "required": false,
+        "desc": "Target domain to inspect. Default 'wx'."
       },
       {
         "name": "window",
-        "type": "enum: \"main\" | \"dialog\"",
+        "type": "string (enum: main|dialog)",
         "required": false,
         "desc": "Target root: 'main' or 'dialog'. Default 'main'."
       }
     ],
     "example": {
       "window": "main",
-      "max_nodes": 50,
-      "query": "Slice"
+      "target": "all",
+      "max_nodes": 100
     }
   },
   {
@@ -1168,6 +1247,196 @@ orca.register_operation(
     }
   },
   {
+    "name": "mouse_gesture",
+    "title": "Dispatch mouse gesture on 3D canvas or widget",
+    "group": "GUI",
+    "guard": "Recover",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "在 3D 构建盘画布、预览画布或指定 GUI 控件上派发鼠标手势（click、double_click、move、down、up、drag、wheel）。",
+    "description": "Simulate click, double_click, move, down, up, drag (with optional waypoints), or wheel gesture on the 3D canvas or a named GUI widget.",
+    "returns": "{ dispatched, target, action, from, to? }",
+    "params": [
+      {
+        "name": "action",
+        "type": "string (enum: click|double_click|move|down|up|drag|wheel)",
+        "required": false,
+        "desc": "Gesture type. Default 'click'."
+      },
+      {
+        "name": "button",
+        "type": "string (enum: left|right|middle)",
+        "required": false,
+        "desc": "Mouse button. Default 'left'."
+      },
+      {
+        "name": "delta",
+        "type": "integer",
+        "required": false,
+        "desc": "Wheel notches/delta for action='wheel' (default 1)."
+      },
+      {
+        "name": "label",
+        "type": "string",
+        "required": false,
+        "desc": "Widget label when target='widget'."
+      },
+      {
+        "name": "locator",
+        "type": "string",
+        "required": false,
+        "desc": "Widget locator when target='widget'."
+      },
+      {
+        "name": "modifiers",
+        "type": "array",
+        "required": false,
+        "desc": "modifiers parameter."
+      },
+      {
+        "name": "steps",
+        "type": "integer (>= 1, <= 200)",
+        "required": false,
+        "desc": "Interpolation steps for drag. Default 10."
+      },
+      {
+        "name": "target",
+        "type": "string (enum: canvas|preview|widget)",
+        "required": false,
+        "desc": "Target surface: active 3D canvas, Preview canvas, or named widget. Default 'canvas'."
+      },
+      {
+        "name": "to_x",
+        "type": "integer",
+        "required": false,
+        "desc": "Destination X coordinate for drag."
+      },
+      {
+        "name": "to_y",
+        "type": "integer",
+        "required": false,
+        "desc": "Destination Y coordinate for drag."
+      },
+      {
+        "name": "x",
+        "type": "integer",
+        "required": false,
+        "desc": "Start X coordinate in client pixels (default center)."
+      },
+      {
+        "name": "y",
+        "type": "integer",
+        "required": false,
+        "desc": "Start Y coordinate in client pixels (default center)."
+      }
+    ],
+    "example": {
+      "target": "canvas",
+      "action": "drag",
+      "x": 300,
+      "y": 300,
+      "to_x": 420,
+      "to_y": 260,
+      "button": "right",
+      "steps": 12
+    }
+  },
+  {
+    "name": "menu_invoke",
+    "title": "Invoke a menu bar item",
+    "group": "GUI",
+    "guard": "Recover",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按菜单路径（如 \"File > New Project\"）或 wxMenuItem 数值 ID 触发主菜单栏中的已启用命令。",
+    "description": "Trigger an enabled main menu bar command by menu path/label (e.g. 'File > New Project') or numeric menu ID.",
+    "returns": "{ invoked, id, label, path }",
+    "params": [
+      {
+        "name": "id",
+        "type": "integer",
+        "required": false,
+        "desc": "Numeric wxMenuItem ID."
+      },
+      {
+        "name": "path",
+        "type": "string (minLen=1)",
+        "required": false,
+        "desc": "Menu item path ('Menu > Item' or 'Menu/Item') or item label."
+      }
+    ],
+    "example": {
+      "path": "File > Save Project"
+    }
+  },
+  {
+    "name": "webview_list",
+    "title": "List active WebView controls",
+    "group": "GUI",
+    "guard": "Recover",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "枚举主窗口与打开的对话框中所有活动的 wxWebView 实例，返回索引、标题、当前 URL、可见状态与矩形坐标。",
+    "description": "Enumerate live wxWebView instances across the main window and open dialogs with index, title, url, shown, and rect.",
+    "returns": "{ count, webviews: [{ index, name, title, url, shown, rect }] }",
+    "params": [
+      {
+        "name": "include_hidden",
+        "type": "boolean",
+        "required": false,
+        "desc": "Include hidden WebViews. Default true."
+      }
+    ],
+    "example": {
+      "include_hidden": true
+    }
+  },
+  {
+    "name": "webview_run_javascript",
+    "title": "Run JavaScript inside a WebView",
+    "group": "GUI",
+    "guard": "Recover",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按 index、name 或 url_contains 选择内嵌 wxWebView（默认首个可见 WebView）并执行 JavaScript 代码字符串。",
+    "description": "Evaluate JavaScript inside an embedded wxWebView selected by index, name, or url_contains (default: first shown WebView).",
+    "returns": "{ index, url, executed, result? }",
+    "params": [
+      {
+        "name": "code",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "JavaScript code string to evaluate."
+      },
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "0-based WebView index from webview_list."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": "Exact wxWebView window name."
+      },
+      {
+        "name": "url_contains",
+        "type": "string",
+        "required": false,
+        "desc": "Substring matched against current WebView URL."
+      }
+    ],
+    "example": {
+      "index": 0,
+      "code": "document.title"
+    }
+  },
+  {
     "name": "project_new",
     "title": "Create a new empty project",
     "group": "Project",
@@ -1234,20 +1503,20 @@ orca.register_operation(
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "将 STL / OBJ / 3MF / STEP / AMF 等模型或工程文件导入到当前构建托盘。",
-    "description": "Load one or more model files (STL, OBJ, 3MF, STEP, AMF) onto the current plate using absolute UTF-8 paths. Reply: imported_count, object_count, objects.",
-    "returns": "{ imported_count, object_count, objects: [{ index, name }] }",
+    "summary": "通过绝对 UTF-8 路径将单个或多个模型/工程文件（STL、OBJ、3MF、STEP、AMF 或模型压缩包 .zip）导入当前构建盘。",
+    "description": "Load one or more model files (STL, OBJ, 3MF, STEP, AMF, or ZIP archive of models) onto the current plate using absolute UTF-8 paths. Reply: imported_count, object_count, objects (plus extracted_files when importing .zip archives).",
+    "returns": "{ imported_count, object_count, objects, extracted_files? }",
     "params": [
       {
         "name": "paths",
-        "type": "string[]",
+        "type": "array",
         "required": true,
         "desc": "Absolute file paths to import."
       }
     ],
     "example": {
       "paths": [
-        "C:\\\\models\\\\benchy.stl"
+        "C:/models/bracket.stl"
       ]
     }
   },
@@ -1312,39 +1581,57 @@ orca.register_operation(
   },
   {
     "name": "project_export",
-    "title": "Export project as 3MF, STL, or G-code",
+    "title": "Export project, sliced 3MF, STL, toolpaths OBJ, or G-code",
     "group": "Project",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": true,
-    "summary": "统一导出接口，支持将当前工程/选定对象/指定托盘导出为 3mf、stl 或 gcode。",
-    "description": "Unified export helper supporting format='3mf', 'stl', or 'gcode' to an absolute UTF-8 file path.",
-    "returns": "{ format, path, plate_index?, bytes }",
+    "summary": "统一无弹窗导出工程与切片产物：支持 3mf、sliced_3mf / gcode_3mf（含 all_plates 打包多盘）、stl（含 per_object / objects 拆分）、toolpaths_obj 与 gcode。",
+    "description": "Unified export helper supporting format='3mf', 'sliced_3mf', 'gcode_3mf', 'stl', 'toolpaths_obj', or 'gcode' (with all_plates / per_object / objects) to an absolute UTF-8 path.",
+    "returns": "{ format, path, bytes / files?, plate_count? }",
     "params": [
       {
+        "name": "all_plates",
+        "type": "boolean",
+        "required": false,
+        "desc": "For sliced_3mf / gcode_3mf export, package all sliced plates into a single .gcode.3mf (PLATE_ALL_IDX). Default false."
+      },
+      {
         "name": "format",
-        "type": "enum: \"3mf\" | \"stl\" | \"gcode\"",
+        "type": "string (enum: 3mf|sliced_3mf|gcode_3mf|stl|toolpaths_obj|gcode)",
         "required": true,
-        "desc": "Output format: 3mf, stl, or gcode."
+        "desc": "Output format: 3mf, sliced_3mf (or gcode_3mf), stl, toolpaths_obj, or gcode."
+      },
+      {
+        "name": "objects",
+        "type": "array",
+        "required": false,
+        "desc": "For stl export, specific 0-based object indices."
       },
       {
         "name": "overwrite",
         "type": "boolean",
         "required": false,
-        "desc": "Overwrite existing file when true. Default false."
+        "desc": "Overwrite existing file(s) when true. Default false."
       },
       {
         "name": "path",
         "type": "string (minLen=1)",
         "required": true,
-        "desc": "Absolute output file path matching the chosen format."
+        "desc": "Absolute output file path (or directory for per_object STL export)."
+      },
+      {
+        "name": "per_object",
+        "type": "boolean",
+        "required": false,
+        "desc": "For stl export, write one .stl file per object. Default false."
       },
       {
         "name": "plate_index",
         "type": "integer (>= 0)",
         "required": false,
-        "desc": "Optional 0-based plate index for stl or gcode export."
+        "desc": "Optional 0-based plate index for sliced_3mf, stl, toolpaths_obj, or gcode export."
       },
       {
         "name": "selection_only",
@@ -1354,10 +1641,10 @@ orca.register_operation(
       }
     ],
     "example": {
-      "format": "stl",
-      "selection_only": false,
-      "overwrite": true,
-      "path": "C:\\\\models\\\\plate.stl"
+      "format": "gcode_3mf",
+      "path": "C:/out/model.gcode.3mf",
+      "all_plates": true,
+      "overwrite": true
     }
   },
   {
@@ -1419,9 +1706,9 @@ orca.register_operation(
     "readOnly": true,
     "destructive": false,
     "idempotent": true,
-    "summary": "列出当前工程所有构建托盘、激活索引、对象数量、可切片性及 G-code 就绪状态。",
+    "summary": "列出当前工程所有构建盘及其激活状态、对象计数、切片状态及自定义层 G-code 计数（layer_gcode_count）。",
     "description": "List all build plates in the current project with their active status, object counts, and slicing state.",
-    "returns": "{ current_plate, plate_count, plates: [{ index, name, object_count, empty, can_slice, sliced, has_gcode }] }",
+    "returns": "{ active_plate, plates: [{ index, name, active, object_count, sliced, layer_gcode_count }] }",
     "params": [],
     "example": {}
   },
@@ -1678,33 +1965,209 @@ orca.register_operation(
     }
   },
   {
-    "name": "plater_native_action",
-    "title": "Run native selection arrangement/merge/fill-bed actions",
+    "name": "plate_get_custom_gcode",
+    "title": "Get plate custom layer G-code",
+    "group": "Plate",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "查询指定构建盘中已保存的逐层暂停、自定义 G-code、模板指令与换料点列表。",
+    "description": "Inspect per-layer pauses, custom G-code, templates, and filament changes stored on a build plate.",
+    "returns": "{ plate_index, count, entries: [{ layer, z, type, gcode?, filament? }] }",
+    "params": [
+      {
+        "name": "plate",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "Optional 0-based plate index. Default: active plate."
+      },
+      {
+        "name": "plate_index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "Alias for plate index."
+      }
+    ],
+    "example": {
+      "plate_index": 0
+    }
+  },
+  {
+    "name": "plate_set_custom_gcode",
+    "title": "Set plate custom layer G-code",
     "group": "Plate",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "分派工作区原生编排动作：merge_objects（合并多对象）、split_instances（拆分为独立对象）、fill_bed（铺满热床）或 fit_to_bed（缩放适配打印体积）。",
-    "description": "Dispatch native workspace actions not covered by dedicated tools: merge_objects, split_instances, fill_bed, or fit_to_bed.",
-    "returns": "{ status, action, note }",
+    "summary": "在已切片 FFF 构建盘的指定层号或 Z 高度添加、替换、删除或清空暂停、自定义 G-code、模板或换料指令。",
+    "description": "Add, replace, remove, or clear pauses, custom G-code, templates, or filament changes at specific layers/Z heights of a sliced FFF plate.",
+    "returns": "{ plate_index, count, entries }",
     "params": [
       {
-        "name": "action",
-        "type": "enum: \"merge_objects\" | \"split_instances\" | \"fill_bed\" | \"fit_to_bed\"",
-        "required": true,
-        "desc": ""
+        "name": "add",
+        "type": "array",
+        "required": false,
+        "desc": "Entries to add/replace by 1-based layer or Z height."
       },
       {
-        "name": "object_id",
-        "type": "string",
+        "name": "clear",
+        "type": "boolean",
         "required": false,
-        "desc": ""
+        "desc": "Clear all existing layer codes on the plate before adding new ones."
+      },
+      {
+        "name": "plate",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "Optional 0-based plate index. Default: active plate."
+      },
+      {
+        "name": "plate_index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "Alias for plate index."
+      },
+      {
+        "name": "remove",
+        "type": "array",
+        "required": false,
+        "desc": "Entries to remove by 1-based layer or Z height."
       }
     ],
     "example": {
-      "action": "fill_bed",
-      "object_id": "1"
+      "plate_index": 0,
+      "add": [
+        {
+          "layer": 10,
+          "type": "pause"
+        }
+      ]
+    }
+  },
+  {
+    "name": "calibration_generate_test",
+    "title": "Generate a calibration test project",
+    "group": "Plate",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": true,
+    "idempotent": false,
+    "summary": "无头生成 Calibration 菜单的全部 9 类校准测试工程（温度、最大体积流量、PA、流量倍率、回抽、VFA、拐角/JC、共振频率与阻尼）。",
+    "description": "Generate any of the 9 Calibration menu test projects headlessly (temperature, max_volumetric, pressure_advance, flow_ratio, retraction, vfa, cornering/junction_deviation, input_shaping_freq, input_shaping_damp) with validated dialog defaults.",
+    "returns": "{ test, method?, object_count, plate_index, applied_settings }",
+    "params": [
+      {
+        "name": "accelerations",
+        "type": "array",
+        "required": false,
+        "desc": "Optional acceleration list for PA pattern."
+      },
+      {
+        "name": "damping",
+        "type": "number",
+        "required": false,
+        "desc": "Damping ratio for input_shaping_freq (default 0.15)."
+      },
+      {
+        "name": "discard_changes",
+        "type": "boolean",
+        "required": false,
+        "desc": "Discard unsaved project changes before replacing the workspace. Default false."
+      },
+      {
+        "name": "end",
+        "type": "number",
+        "required": false,
+        "desc": "End swept value."
+      },
+      {
+        "name": "end_y",
+        "type": "number",
+        "required": false,
+        "desc": "End Y frequency (Hz) for input_shaping_freq."
+      },
+      {
+        "name": "filament_slot",
+        "type": "integer (>= 1)",
+        "required": false,
+        "desc": "1-based physical filament slot to target (not a mixed slot). Default 1."
+      },
+      {
+        "name": "freq_x",
+        "type": "number",
+        "required": false,
+        "desc": "X frequency (Hz) for input_shaping_damp (default 30)."
+      },
+      {
+        "name": "freq_y",
+        "type": "number",
+        "required": false,
+        "desc": "Y frequency (Hz) for input_shaping_damp (default freq_x)."
+      },
+      {
+        "name": "method",
+        "type": "string (enum: tower|line|pattern|pass1|pass2|yolo|yolo_perfectionist)",
+        "required": false,
+        "desc": "Method for pressure_advance (tower|line|pattern, default tower) or flow_ratio (yolo|yolo_perfectionist|pass1|pass2, default yolo)."
+      },
+      {
+        "name": "preset_changes",
+        "type": "string (enum: keep|discard)",
+        "required": false,
+        "desc": "How to handle unsaved preset edits: 'keep' or 'discard' (default 'keep')."
+      },
+      {
+        "name": "print_numbers",
+        "type": "boolean",
+        "required": false,
+        "desc": "Print numbers beside PA line test (default true)."
+      },
+      {
+        "name": "speeds",
+        "type": "array",
+        "required": false,
+        "desc": "Optional speed list for PA pattern."
+      },
+      {
+        "name": "start",
+        "type": "number",
+        "required": false,
+        "desc": "Start swept value (or damping for input_shaping_freq)."
+      },
+      {
+        "name": "start_y",
+        "type": "number",
+        "required": false,
+        "desc": "Start Y frequency (Hz) for input_shaping_freq."
+      },
+      {
+        "name": "step",
+        "type": "number",
+        "required": false,
+        "desc": "Step value for max_volumetric, pressure_advance, retraction, vfa, temperature."
+      },
+      {
+        "name": "test",
+        "type": "string (enum: temperature|max_volumetric|pressure_advance|flow_ratio|retraction|vfa|cornering|junction_deviation|input_shaping_freq|input_shaping_damp)",
+        "required": true,
+        "desc": "One of: temperature, max_volumetric, pressure_advance, flow_ratio, retraction, vfa, cornering, junction_deviation, input_shaping_freq, input_shaping_damp."
+      },
+      {
+        "name": "test_model",
+        "type": "string (enum: ringing_tower|fast_tower)",
+        "required": false,
+        "desc": "Model variant for input_shaping_* / cornering / junction_deviation."
+      }
+    ],
+    "example": {
+      "test": "pressure_advance",
+      "method": "tower",
+      "start": 0.0,
+      "end": 0.08,
+      "step": 0.005,
+      "filament_slot": 1
     }
   },
   {
@@ -2391,493 +2854,453 @@ orca.register_operation(
     }
   },
   {
-    "name": "object_set_part_type",
-    "title": "Convert object sub-part role",
+    "name": "object_lay_on_face",
+    "title": "Lay object flat on a specified face/normal",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "将指定对象子部件在实心零件（part）、负零件（negative）、修改器（modifier）、支撑屏蔽（support_blocker）与支撑加强（support_enforcer）间转换（可选 preview=true）。",
-    "description": "Convert an existing volume/part role to model part, negative volume, parameter modifier, support blocker, or support enforcer.",
-    "returns": "{ operation, object_id, preview_steps? }",
+    "summary": "旋转对象使指定的表面法向量（或快捷轴方向 +x/-x/+y/-y/+z/-z）平贴在构建盘 Z=0 平面上。",
+    "description": "Rotate an object so the specified face normal vector (or axis direction) rests flat on the build plate Z=0.",
+    "returns": "{ index, object_id, direction?, normal?, bounds }",
     "params": [
       {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
+        "name": "direction",
+        "type": "string (enum: +x|-x|+y|-y|+z|-z)",
         "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+        "desc": "Shorthand axis direction instead of normal."
       },
       {
-        "name": "type",
-        "type": "enum: \"part\" | \"negative\" | \"modifier\" | \"support_blocker\" | \"support_enforcer\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "volume_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      }
-    ],
-    "example": {
-      "volume_id": "2",
-      "object_id": "1",
-      "type": "modifier"
-    }
-  },
-  {
-    "name": "object_text",
-    "title": "Add or edit embossed/engraved 3D text on an object",
-    "group": "Objects",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "在模型指定平面添加可编辑原生凹凸/雕刻文字（不传 volume_id），或替换修改已有文字部件（传入 volume_id，可选 preview=true）。",
-    "description": "Add editable native raised/engraved text on a flat surface (omit volume_id), or replace an existing native text part (pass volume_id).",
-    "returns": "{ operation, object_id, volume_id, preview_steps? }",
-    "params": [
-      {
-        "name": "bold",
-        "type": "boolean",
+        "name": "frame",
+        "type": "string (enum: object|world)",
         "required": false,
-        "desc": ""
+        "desc": "Coordinate frame of normal/direction. Default 'object'."
       },
       {
-        "name": "depth_mm",
-        "type": "number (>= 0.1, <= 50)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "face",
-        "type": "enum: \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "height_mm",
-        "type": "number (>= 0.5, <= 200)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "instance_id",
-        "type": "string",
+        "name": "index",
+        "type": "integer (>= 0)",
         "required": false,
-        "desc": ""
+        "desc": "0-based object index."
       },
       {
-        "name": "mode",
-        "type": "enum: \"raised\" | \"engraved\"",
+        "name": "instance_index",
+        "type": "integer (>= 0)",
         "required": false,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "offset_mm",
-        "type": "number[] (minItems=2, maxItems=2)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "rotation_degrees",
-        "type": "number (>= -360, <= 360)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "text",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "volume_id",
-        "type": "string",
-        "required": false,
-        "desc": "Existing text volume_id to edit; omit to add a new text part."
-      }
-    ],
-    "example": {
-      "depth_mm": 1.0,
-      "object_id": "1",
-      "height_mm": 6.0,
-      "mode": "raised",
-      "face": "top",
-      "text": "SNAP"
-    }
-  },
-  {
-    "name": "object_paint_surface",
-    "title": "Paint mesh facets for color, support, seam, or fuzzy skin",
-    "group": "Objects",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "按面法向和/或世界包围盒批量涂绘颜色、支撑（enforce/block）、接缝或模糊皮肤三角面（可选 preview=true）。",
-    "description": "Paint whole mesh triangles selected by face direction and/or world bounding box on color, support, seam, or fuzzy_skin channels.",
-    "returns": "{ operation, object_id, painted_facets?, preview_steps? }",
-    "params": [
-      {
-        "name": "angle_degrees",
-        "type": "number (>= 0, <= 90)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "box_max_mm",
-        "type": "number[] (minItems=3, maxItems=3)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "box_min_mm",
-        "type": "number[] (minItems=3, maxItems=3)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "channel",
-        "type": "enum: \"color\" | \"support\" | \"seam\" | \"fuzzy_skin\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "face",
-        "type": "enum: \"all\" | \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "filament_id",
-        "type": "integer (>= 1, <= 64)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "instance_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "state",
-        "type": "enum: \"paint\" | \"enforce\" | \"block\" | \"erase\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "volume_id",
-        "type": "string",
-        "required": false,
-        "desc": "Part volume_id (optional when object has a sole volume)."
-      }
-    ],
-    "example": {
-      "object_id": "1",
-      "face": "bottom",
-      "channel": "support",
-      "state": "enforce",
-      "angle_degrees": 35
-    }
-  },
-  {
-    "name": "object_boolean",
-    "title": "Boolean union, difference, or intersection between object parts",
-    "group": "Objects",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "对同一对象的两个部件执行并集（union）、差集（difference）或交集（intersection）布尔运算，并消耗 other_volume_id（可选 preview=true）。",
-    "description": "Combine two parts of the same object via union, difference, or intersection (consumes other_volume_id).",
-    "returns": "{ operation, object_id, preview_steps? }",
-    "params": [
-      {
-        "name": "mode",
-        "type": "enum: \"union\" | \"difference\" | \"intersection\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "other_volume_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "volume_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      }
-    ],
-    "example": {
-      "volume_id": "2",
-      "object_id": "1",
-      "other_volume_id": "3",
-      "mode": "difference"
-    }
-  },
-  {
-    "name": "object_simplify",
-    "title": "Simplify object part mesh triangles",
-    "group": "Objects",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "使用二次误差网格简化算法按 1%..95% 缩减部件三角面片数（可选 preview=true）。",
-    "description": "Reduce a part mesh's triangle count by reduction_percent (1..95) using quadric edge collapse.",
-    "returns": "{ operation, object_id, preview_steps? }",
-    "params": [
-      {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "reduction_percent",
-        "type": "number (>= 1, <= 95)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "volume_id",
-        "type": "string",
-        "required": false,
-        "desc": "Part volume_id (optional when object has a sole volume)."
-      }
-    ],
-    "example": {
-      "object_id": "1",
-      "reduction_percent": 50
-    }
-  },
-  {
-    "name": "object_cut",
-    "title": "Cut an object with a world-space plane",
-    "group": "Objects",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "按世界坐标平面（position_mm + normal）切分对象，保留上侧（upper）、下侧（lower）或双侧（both，可选 preview=true）。",
-    "description": "Slice an object along a world-space plane defined by position_mm and normal, keeping both, upper, or lower pieces.",
-    "returns": "{ operation, object_id, preview_steps? }",
-    "params": [
-      {
-        "name": "instance_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "keep",
-        "type": "enum: \"both\" | \"upper\" | \"lower\"",
-        "required": true,
-        "desc": ""
+        "desc": "instance_index parameter."
       },
       {
         "name": "normal",
-        "type": "number[] (minItems=3, maxItems=3)",
-        "required": true,
-        "desc": ""
+        "type": "array (len=3)",
+        "required": false,
+        "desc": "Face normal [x, y, z] to point downward onto bed."
       },
       {
         "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "position_mm",
-        "type": "number[] (minItems=3, maxItems=3)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
+        "type": "string",
         "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+        "desc": "Stable object_id string (alternative to 0-based index)."
       }
     ],
     "example": {
-      "object_id": "1",
-      "position_mm": [
-        0,
-        0,
-        10
-      ],
-      "normal": [
-        0,
-        0,
-        1
-      ],
-      "keep": "both"
+      "index": 0,
+      "direction": "+z",
+      "frame": "object"
     }
   },
   {
-    "name": "object_add_feature_modifier",
-    "title": "Create a feature-targeted local parameter modifier",
+    "name": "object_measure",
+    "title": "Measure object geometry and distances",
+    "group": "Objects",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "测量对象精准世界包围盒、体积（cm3）、三角面片数，并支持计算两对象间隙或空间两点距离。",
+    "description": "Measure exact world bounding box, volume (cm3), triangle count, and optionally distance/gap to another object or between two 3D points.",
+    "returns": "{ index, object_id, size, min, max, volume_cm3, triangles, distance_mm? }",
+    "params": [
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "0-based object index (default 0)."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "other_index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "Optional second object index for distance calculation."
+      },
+      {
+        "name": "point_a",
+        "type": "array (len=3)",
+        "required": false,
+        "desc": "point_a parameter."
+      },
+      {
+        "name": "point_b",
+        "type": "array (len=3)",
+        "required": false,
+        "desc": "point_b parameter."
+      }
+    ],
+    "example": {
+      "index": 0
+    }
+  },
+  {
+    "name": "object_set_brim_ears",
+    "title": "Configure painted brim ears on an object",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "围绕 model_features_detect 返回的缓存 feature_id 创建贴合棱柱（mesh）或包围盒（box）局部修改器并应用局部工艺参数（可选 preview=true）。",
-    "description": "Build a box or conforming mesh modifier around a cached feature_id from model_features_detect and apply local per-region settings.",
-    "returns": "{ operation, object_id, volume_id, settings, preview_steps? }",
+    "summary": "在构建盘坐标下为对象放置或清除涂绘 Brim 耳朵（自动转换至对象局部坐标）并按需开启 painted brim_type。",
+    "description": "Place or clear painted brim ear points on an object (converting bed [x,y] coordinates into object local space) and optionally enable painted brim_type.",
+    "returns": "{ index, object_id, brim_type, ear_count }",
     "params": [
       {
-        "name": "feature_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
+        "name": "clear",
+        "type": "boolean",
+        "required": false,
+        "desc": "Remove all brim ears on the object."
       },
       {
-        "name": "margin_mm",
-        "type": "number (>= 0, <= 20)",
+        "name": "enable_painted_brim",
+        "type": "boolean",
         "required": false,
-        "desc": ""
+        "desc": "Set object brim_type='painted' automatically. Default true when points given."
+      },
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "index parameter."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "points",
+        "type": "array",
+        "required": false,
+        "desc": "points parameter."
+      }
+    ],
+    "example": {
+      "index": 0,
+      "enable_painted_brim": true,
+      "points": [
+        {
+          "position": [
+            110,
+            110
+          ],
+          "radius": 8
+        }
+      ]
+    }
+  },
+  {
+    "name": "object_set_variable_layer_height",
+    "title": "Set variable layer height profile",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "为对象计算自适应可变层高曲线（adaptive）、平滑现有层高分布（smooth）或重置层高配置（reset）。",
+    "description": "Compute adaptive variable layer height, smooth an existing profile, or reset an object's layer height profile.",
+    "returns": "{ index, object_id, action, layer_spline_count }",
+    "params": [
+      {
+        "name": "action",
+        "type": "string (enum: adaptive|smooth|reset)",
+        "required": true,
+        "desc": "One of: adaptive, smooth, reset."
+      },
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "index parameter."
+      },
+      {
+        "name": "keep_min",
+        "type": "boolean",
+        "required": false,
+        "desc": "For action='smooth': keep minimum layer heights. Default false."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      },
+      {
+        "name": "quality",
+        "type": "number (>= 0, <= 1)",
+        "required": false,
+        "desc": "For action='adaptive': 0 (quality) .. 1 (speed). Default 0.5."
+      },
+      {
+        "name": "radius",
+        "type": "integer (>= 1, <= 10)",
+        "required": false,
+        "desc": "For action='smooth': smoothing radius. Default 5."
+      }
+    ],
+    "example": {
+      "index": 0,
+      "action": "adaptive",
+      "quality": 0.4
+    }
+  },
+  {
+    "name": "part_add",
+    "title": "Add a sub-part or modifier volume to an object",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "向已有 ModelObject 添加子零件、负体积、修改器、支撑强制区或支撑屏蔽区（支持基础几何体或外部网格文件）。",
+    "description": "Add a part, negative volume, modifier, support_enforcer, or support_blocker (from a primitive shape or mesh file path) to an existing ModelObject.",
+    "returns": "{ index, object_id, part_index, type, volume_count }",
+    "params": [
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "index parameter."
       },
       {
         "name": "name",
         "type": "string",
         "required": false,
-        "desc": ""
+        "desc": "name parameter."
       },
       {
         "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
+        "type": "string",
         "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+        "desc": "Stable object_id string (alternative to 0-based index)."
       },
       {
-        "name": "settings",
-        "type": "object",
-        "required": true,
-        "desc": ""
+        "name": "path",
+        "type": "string (minLen=1)",
+        "required": false,
+        "desc": "Mesh file path (.stl, .3mf, .obj, .step) instead of primitive shape."
+      },
+      {
+        "name": "position",
+        "type": "array (len=3)",
+        "required": false,
+        "desc": "position parameter."
       },
       {
         "name": "shape",
-        "type": "enum: \"box\" | \"mesh\"",
+        "type": "string (enum: cube|cylinder|sphere|slab)",
+        "required": false,
+        "desc": "One of: cube, cylinder, sphere, slab."
+      },
+      {
+        "name": "size",
+        "type": "array (len=3)",
+        "required": false,
+        "desc": "size parameter."
+      },
+      {
+        "name": "type",
+        "type": "string (enum: part|negative|modifier|support_blocker|support_enforcer)",
         "required": true,
-        "desc": ""
+        "desc": "One of: part, negative, modifier, support_blocker, support_enforcer."
       }
     ],
     "example": {
-      "settings": {
-        "wall_loops": 4
-      },
-      "object_id": "1",
-      "feature_id": "overhang-1",
-      "shape": "mesh",
-      "margin_mm": 1.0
+      "index": 0,
+      "type": "modifier",
+      "shape": "cube",
+      "size": [
+        10,
+        10,
+        10
+      ],
+      "position": [
+        0,
+        0,
+        5
+      ]
     }
   },
   {
-    "name": "object_set_modifier_settings",
-    "title": "Edit settings on an existing modifier volume",
+    "name": "part_replace",
+    "title": "Replace a sub-part's mesh from file",
     "group": "Objects",
     "guard": "Mutate",
     "readOnly": false,
     "destructive": false,
     "idempotent": false,
-    "summary": "修改已有修改器部件（volume_id）上的局部覆盖参数，传 null 可删除对应键（可选 preview=true）。",
-    "description": "Update or clear (with null) per-region settings on a modifier volume_id.",
-    "returns": "{ operation, object_id, settings, preview_steps? }",
+    "summary": "从文件加载新网格以替换对象指定子零件/体积块的几何形状，同时保留零件角色、配置覆盖与位姿。",
+    "description": "Replace the geometry of an object's sub-part/volume with a new mesh loaded from file while preserving role, config, and placement.",
+    "returns": "{ index, object_id, part_index, triangles, bounds }",
     "params": [
       {
-        "name": "object_id",
-        "type": "string (minLen=1)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
+        "name": "index",
+        "type": "integer (>= 0)",
         "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+        "desc": "index parameter."
       },
       {
-        "name": "settings",
-        "type": "object",
-        "required": true,
-        "desc": ""
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
       },
       {
-        "name": "volume_id",
+        "name": "part",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "0-based volume/part index. Default 0."
+      },
+      {
+        "name": "path",
         "type": "string (minLen=1)",
         "required": true,
-        "desc": ""
+        "desc": "Absolute path to replacement mesh file."
       }
     ],
     "example": {
-      "volume_id": "4",
-      "object_id": "1",
-      "settings": {
-        "sparse_infill_density": "60%"
+      "index": 0,
+      "part": 0,
+      "path": "C:/models/updated_part.stl"
+    }
+  },
+  {
+    "name": "object_assemble",
+    "title": "Assemble multiple objects into one multi-part object",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": true,
+    "idempotent": false,
+    "summary": "将两个或以上对象合并为单个多零件 ModelObject，保留各自相对变换与逐零件切片设置。",
+    "description": "Merge two or more objects into a single multi-part ModelObject preserving relative transforms and per-part settings.",
+    "returns": "{ assembled_index, object_id, name, volume_count }",
+    "params": [
+      {
+        "name": "indices",
+        "type": "array (items 2..*)",
+        "required": true,
+        "desc": "indices parameter."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": "Optional merged object name (default 'Assembly')."
       }
+    ],
+    "example": {
+      "indices": [
+        0,
+        1
+      ],
+      "name": "BracketAssembly"
+    }
+  },
+  {
+    "name": "object_drop",
+    "title": "Drop object(s) to build plate Z=0",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "将指定对象、已选对象或全部对象沿 Z 轴下落，使最低顶点贴合构建盘 Z=0。",
+    "description": "Drop the specified object(s), selected object(s), or all objects vertically so their lowest vertex rests on Z=0.",
+    "returns": "{ dropped_count, indices }",
+    "params": [
+      {
+        "name": "all",
+        "type": "boolean",
+        "required": false,
+        "desc": "Drop all objects in the project. Default false."
+      },
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "index parameter."
+      },
+      {
+        "name": "indices",
+        "type": "array",
+        "required": false,
+        "desc": "indices parameter."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      }
+    ],
+    "example": {
+      "all": true
+    }
+  },
+  {
+    "name": "object_scale_to_fit",
+    "title": "Scale object uniformly to fit print volume",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "将对象等比例缩放到当前打印机成型体积之内（预留可选边界余量 margin_mm），并自动贴合盘面 Z=0。",
+    "description": "Uniformly scale an object so it fits cleanly inside the active printer build volume minus an optional margin, then drop to Z=0.",
+    "returns": "{ index, object_id, scale_factor, bounds }",
+    "params": [
+      {
+        "name": "index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "index parameter."
+      },
+      {
+        "name": "instance_index",
+        "type": "integer (>= 0)",
+        "required": false,
+        "desc": "instance_index parameter."
+      },
+      {
+        "name": "margin_mm",
+        "type": "number (>= 0)",
+        "required": false,
+        "desc": "Clearance margin in mm from bed/volume bounds. Default 2.0."
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": "Stable object_id string (alternative to 0-based index)."
+      }
+    ],
+    "example": {
+      "index": 0,
+      "margin_mm": 5.0
     }
   },
   {
@@ -3192,6 +3615,200 @@ orca.register_operation(
     }
   },
   {
+    "name": "preset_import",
+    "title": "Import preset files",
+    "group": "Preset",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "无弹窗后台导入预设文件，支持 .json、.zip、.orca_printer 与 .orca_filament 格式及冲突跳过/覆盖策略。",
+    "description": "Headlessly import presets from .json, .zip, .orca_printer, or .orca_filament file paths.",
+    "returns": "{ imported_count, skipped_count, failed_count, imported }",
+    "params": [
+      {
+        "name": "on_conflict",
+        "type": "string (enum: skip|overwrite)",
+        "required": false,
+        "desc": "Conflict handling policy. Default 'skip'."
+      },
+      {
+        "name": "path",
+        "type": "string (minLen=1)",
+        "required": false,
+        "desc": "Single preset file path."
+      },
+      {
+        "name": "paths",
+        "type": "array",
+        "required": false,
+        "desc": "Array of preset file paths."
+      }
+    ],
+    "example": {
+      "path": "C:/presets/custom_pla.orca_filament",
+      "on_conflict": "skip"
+    }
+  },
+  {
+    "name": "preset_export",
+    "title": "Export presets to folder",
+    "group": "Preset",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "无弹窗后台将用户预设或已修改预设导出到指定目标目录，支持选择是否包含系统预设基准与覆盖选项。",
+    "description": "Headlessly export user/modified presets into a destination folder without opening interactive dialogs.",
+    "returns": "{ path, exported_count, files }",
+    "params": [
+      {
+        "name": "export_system",
+        "type": "boolean",
+        "required": false,
+        "desc": "Include system base settings. Default false."
+      },
+      {
+        "name": "include_modified",
+        "type": "boolean",
+        "required": false,
+        "desc": "Include modified preset overrides. Default true."
+      },
+      {
+        "name": "overwrite",
+        "type": "boolean",
+        "required": false,
+        "desc": "Overwrite existing exported preset files. Default false."
+      },
+      {
+        "name": "path",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "Existing destination directory path."
+      }
+    ],
+    "example": {
+      "path": "C:/presets_backup",
+      "include_modified": true,
+      "overwrite": true
+    }
+  },
+  {
+    "name": "settings_list_pages",
+    "title": "List settings pages and option groups",
+    "group": "Preset",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "按预设分类（process / filament / printer）列出全部 UI 参数页签、选项分组及其包含的底层配置键名。",
+    "description": "List all UI pages and option groups (plus their setting keys) for the process, filament, or printer preset tab.",
+    "returns": "{ category, pages: [{ title, groups: [{ label, keys }] }] }",
+    "params": [
+      {
+        "name": "category",
+        "type": "string (enum: process|filament|printer)",
+        "required": true,
+        "desc": "Preset tab category: process, filament, or printer."
+      }
+    ],
+    "example": {
+      "category": "process"
+    }
+  },
+  {
+    "name": "settings_set_mode",
+    "title": "Set settings visibility mode",
+    "group": "Preset",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "切换 Snapmaker Orca 参数可见性级别模式（simple / advanced / develop）。",
+    "description": "Switch Snapmaker Orca settings visibility mode between simple, advanced, and develop (developer).",
+    "returns": "{ mode, previous_mode }",
+    "params": [
+      {
+        "name": "mode",
+        "type": "string (enum: simple|advanced|develop|developer)",
+        "required": true,
+        "desc": "Target visibility mode."
+      }
+    ],
+    "example": {
+      "mode": "develop"
+    }
+  },
+  {
+    "name": "preset_list_vendors",
+    "title": "List available printer vendors and models",
+    "group": "Preset",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "从 PresetBundle::vendors 枚举所有厂商、打印机型号及可用/已安装的喷嘴规格变体。",
+    "description": "Enumerate loaded vendor profiles, printer models, and available/installed nozzle variants from PresetBundle::vendors.",
+    "returns": "{ vendor_count, vendors: [{ id, name, models: [{ id, name, installed, variants }] }] }",
+    "params": [
+      {
+        "name": "installed_only",
+        "type": "boolean",
+        "required": false,
+        "desc": "Only return models with at least one enabled variant. Default false."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Optional case-insensitive substring matched against vendor or model name/id."
+      }
+    ],
+    "example": {
+      "installed_only": false,
+      "query": "Snapmaker"
+    }
+  },
+  {
+    "name": "preset_install_bundle",
+    "title": "Enable/install a vendor printer model bundle",
+    "group": "Preset",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "在 AppConfig 中启用指定厂商打印机型号及其喷嘴变体，并刷新 PresetBundle 已安装打印机列表。",
+    "description": "Enable a printer vendor model and its nozzle variants in AppConfig and refresh PresetBundle installed printers.",
+    "returns": "{ vendor, model, enabled_variants, installed_printers }",
+    "params": [
+      {
+        "name": "model",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "Printer model id or display name."
+      },
+      {
+        "name": "variants",
+        "type": "array",
+        "required": false,
+        "desc": "Optional nozzle variant list (default all offered variants)."
+      },
+      {
+        "name": "vendor",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": "Vendor id or display name (from preset_list_vendors)."
+      }
+    ],
+    "example": {
+      "vendor": "Snapmaker",
+      "model": "Snapmaker J1",
+      "variants": [
+        "0.4"
+      ]
+    }
+  },
+  {
     "name": "filament_list",
     "title": "List filament slots",
     "group": "Filament",
@@ -3315,145 +3932,6 @@ orca.register_operation(
     ],
     "example": {
       "flush_multiplier": 1.0
-    }
-  },
-  {
-    "name": "filament_create_mix",
-    "title": "Create a Snapmaker mixed filament recipe",
-    "group": "Filament",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "基于物理耗材成分与总和为 100 的百分比创建 Snapmaker 混合挤出配方，支持 layer_cycle/simple/渐变模式及可选自动指派到对象或部件（可选 preview=true）。",
-    "description": "Create a Snapmaker mixed filament recipe from physical components and percentages, supporting layer_cycle/simple/gradient and optional object assignment.",
-    "returns": "{ operation, mix_id?, object_id?, preview_steps? }",
-    "params": [
-      {
-        "name": "components",
-        "type": "integer[] (minItems=2, maxItems=16)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "distribution",
-        "type": "enum: \"layer_cycle\" | \"simple\"",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "gradient",
-        "type": "boolean",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "gradient_end_percent",
-        "type": "number (>= 0, <= 100)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "gradient_start_percent",
-        "type": "number (>= 0, <= 100)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "pattern",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "percentages",
-        "type": "integer[] (minItems=2, maxItems=16)",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "volume_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      }
-    ],
-    "example": {
-      "percentages": [
-        60,
-        40
-      ],
-      "components": [
-        1,
-        2
-      ],
-      "distribution": "simple"
-    }
-  },
-  {
-    "name": "filament_match_color",
-    "title": "Solve and create a mixed filament matching a target RGB colour",
-    "group": "Filament",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "根据当前已加载物理耗材自动求解最接近目标 #RRGGBB 的混合挤出配方并创建，可选指派给指定对象或部件（可选 preview=true）。",
-    "description": "Solve a Snapmaker color-mixing recipe from loaded physical filaments to match target #RRGGBB and optionally assign it to object_id/volume_id.",
-    "returns": "{ operation, mix_id?, approximate_color?, preview_steps? }",
-    "params": [
-      {
-        "name": "color",
-        "type": "string (minLen=7)",
-        "required": true,
-        "desc": "Target #RRGGBB hex colour."
-      },
-      {
-        "name": "max_component_percent",
-        "type": "integer (>= 50, <= 100)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "min_component_percent",
-        "type": "integer (>= 0, <= 50)",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "preview",
-        "type": "boolean",
-        "required": false,
-        "desc": "If true, record into shared AI Live Preview instead of direct commit."
-      },
-      {
-        "name": "volume_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      }
-    ],
-    "example": {
-      "object_id": "1",
-      "color": "#F97316"
     }
   },
   {
@@ -3690,42 +4168,6 @@ orca.register_operation(
     }
   },
   {
-    "name": "gizmo_open",
-    "title": "Open an interactive 3D gizmo editor or native tool dialog",
-    "group": "View",
-    "guard": "Mutate",
-    "readOnly": false,
-    "destructive": false,
-    "idempotent": false,
-    "summary": "交接打开 19 种原生 3D 交互编辑器或弹窗之一（move/rotate/scale/lay_flat/cut/boolean/supports/seam/fuzzy_skin/color_paint/text/svg/measure/assembly/simplify/brim_ears/variable_layers/color_mixing/repair）。",
-    "description": "Hand off to a native 3D interactive editor (move, rotate, scale, lay_flat, cut, boolean, supports, seam, fuzzy_skin, color_paint, text, svg, measure, assembly, simplify, brim_ears, variable_layers, color_mixing, repair).",
-    "returns": "{ status, editor, requires_interaction }",
-    "params": [
-      {
-        "name": "editor",
-        "type": "enum: \"move\" | \"rotate\" | \"scale\" | \"lay_flat\" | \"cut\" | \"boolean\" | \"supports\" | \"seam\" | \"fuzzy_skin\" | \"color_paint\" | \"text\" | \"svg\" | \"measure\" | \"assembly\" | \"simplify\" | \"brim_ears\" | \"variable_layers\" | \"color_mixing\" | \"repair\"",
-        "required": true,
-        "desc": ""
-      },
-      {
-        "name": "instance_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      },
-      {
-        "name": "object_id",
-        "type": "string",
-        "required": false,
-        "desc": ""
-      }
-    ],
-    "example": {
-      "editor": "supports",
-      "object_id": "1"
-    }
-  },
-  {
     "name": "window_screenshot",
     "title": "Capture window screenshot",
     "group": "Recording",
@@ -3938,6 +4380,96 @@ orca.register_operation(
     "summary": "列出内嵌 Python 插件可用的宿主命名空间（orca、orca.host.presets/scene/ui/data/tools）与核心入口列表。",
     "description": "Inspect the exposed embedded Python `orca` and `orca.host.*` API modules and key entrypoints.",
     "returns": "{ modules: [{ module, functions: [...] }] }",
+    "params": [],
+    "example": {}
+  },
+  {
+    "name": "recording_start",
+    "title": "Start MJPEG Matroska screen recording",
+    "group": "Recording",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "以真实时间戳录制主窗口或 3D 视口画布为 MJPEG 编码的 Matroska (.mkv) 视频，直到调用 recording_stop。",
+    "description": "Record the main window or 3D canvas as real-timestamped MJPEG frames in a Matroska (.mkv) video until recording_stop.",
+    "returns": "{ active, save_path, target, fps, max_dim }",
+    "params": [
+      {
+        "name": "fps",
+        "type": "integer (>= 1, <= 30)",
+        "required": false,
+        "desc": "Target frames per second (default 10)."
+      },
+      {
+        "name": "jpeg_quality",
+        "type": "integer (>= 30, <= 95)",
+        "required": false,
+        "desc": "JPEG quality 30..95 (default 80)."
+      },
+      {
+        "name": "max_dim",
+        "type": "integer (>= 320, <= 3840)",
+        "required": false,
+        "desc": "Max video edge in pixels (default 1280)."
+      },
+      {
+        "name": "max_seconds",
+        "type": "integer (>= 1, <= 3600)",
+        "required": false,
+        "desc": "Auto-stop timeout in seconds (default 600)."
+      },
+      {
+        "name": "overwrite",
+        "type": "boolean",
+        "required": false,
+        "desc": "Overwrite existing save_path. Default false."
+      },
+      {
+        "name": "save_path",
+        "type": "string (minLen=1)",
+        "required": false,
+        "desc": "Output .mkv file path (default temporary timestamped .mkv)."
+      },
+      {
+        "name": "target",
+        "type": "string (enum: main|canvas)",
+        "required": false,
+        "desc": "Capture surface: 'main' (default) or 'canvas'."
+      }
+    ],
+    "example": {
+      "target": "canvas",
+      "fps": 12,
+      "max_dim": 1280,
+      "max_seconds": 60
+    }
+  },
+  {
+    "name": "recording_stop",
+    "title": "Stop active Matroska screen recording",
+    "group": "Recording",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "结束当前活动 .mkv 屏幕录制，回写 Matroska 时长与 Cluster 大小元数据，并返回帧数与字节统计。",
+    "description": "Finalize the active .mkv recording, patch Matroska duration/cluster sizes, and return frame/byte statistics.",
+    "returns": "{ stopped, save_path, frames, duration_ms, bytes_written }",
+    "params": [],
+    "example": {}
+  },
+  {
+    "name": "recording_status",
+    "title": "Inspect current screen recording status",
+    "group": "Recording",
+    "guard": "Inspect",
+    "readOnly": true,
+    "destructive": false,
+    "idempotent": true,
+    "summary": "查询当前屏幕录制状态（是否录制中、目标路径、已录制帧数、已耗时与已写入字节数）。",
+    "description": "Return whether a Matroska recording is currently active along with frame count, elapsed time, and bytes written.",
+    "returns": "{ active, save_path?, frames, elapsed_ms, bytes_written }",
     "params": [],
     "example": {}
   },
@@ -4461,6 +4993,701 @@ orca.register_operation(
     "returns": "{ ok, state, steps, can_apply, can_dismiss, can_revert }",
     "params": [],
     "example": {}
+  },
+  {
+    "name": "object_set_part_type",
+    "title": "Convert object sub-part role",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "将指定对象子部件在实心零件（part）、负零件（negative）、修改器（modifier）、支撑屏蔽（support_blocker）与支撑加强（support_enforcer）间转换（可选 preview=true）。",
+    "description": "Convert an existing volume/part role to model part, negative volume, parameter modifier, support blocker, or support enforcer.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "type",
+        "type": "enum: \"part\" | \"negative\" | \"modifier\" | \"support_blocker\" | \"support_enforcer\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "2",
+      "object_id": "1",
+      "type": "modifier"
+    }
+  },
+  {
+    "name": "object_text",
+    "title": "Add or edit embossed/engraved 3D text on an object",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "在模型指定平面添加可编辑原生凹凸/雕刻文字（不传 volume_id），或替换修改已有文字部件（传入 volume_id，可选 preview=true）。",
+    "description": "Add editable native raised/engraved text on a flat surface (omit volume_id), or replace an existing native text part (pass volume_id).",
+    "returns": "{ operation, object_id, volume_id, preview_steps? }",
+    "params": [
+      {
+        "name": "bold",
+        "type": "boolean",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "depth_mm",
+        "type": "number (>= 0.1, <= 50)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "face",
+        "type": "enum: \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "height_mm",
+        "type": "number (>= 0.5, <= 200)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "mode",
+        "type": "enum: \"raised\" | \"engraved\"",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "offset_mm",
+        "type": "number[] (minItems=2, maxItems=2)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "rotation_degrees",
+        "type": "number (>= -360, <= 360)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "text",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Existing text volume_id to edit; omit to add a new text part."
+      }
+    ],
+    "example": {
+      "depth_mm": 1.0,
+      "object_id": "1",
+      "height_mm": 6.0,
+      "mode": "raised",
+      "face": "top",
+      "text": "SNAP"
+    }
+  },
+  {
+    "name": "object_paint_surface",
+    "title": "Paint mesh facets for color, support, seam, or fuzzy skin",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按面法向和/或世界包围盒批量涂绘颜色、支撑（enforce/block）、接缝或模糊皮肤三角面（可选 preview=true）。",
+    "description": "Paint whole mesh triangles selected by face direction and/or world bounding box on color, support, seam, or fuzzy_skin channels.",
+    "returns": "{ operation, object_id, painted_facets?, preview_steps? }",
+    "params": [
+      {
+        "name": "angle_degrees",
+        "type": "number (>= 0, <= 90)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "box_max_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "box_min_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "channel",
+        "type": "enum: \"color\" | \"support\" | \"seam\" | \"fuzzy_skin\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "face",
+        "type": "enum: \"all\" | \"top\" | \"bottom\" | \"front\" | \"back\" | \"left\" | \"right\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "filament_id",
+        "type": "integer (>= 1, <= 64)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "state",
+        "type": "enum: \"paint\" | \"enforce\" | \"block\" | \"erase\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Part volume_id (optional when object has a sole volume)."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "face": "bottom",
+      "channel": "support",
+      "state": "enforce",
+      "angle_degrees": 35
+    }
+  },
+  {
+    "name": "object_boolean",
+    "title": "Boolean union, difference, or intersection between object parts",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "对同一对象的两个部件执行并集（union）、差集（difference）或交集（intersection）布尔运算，并消耗 other_volume_id（可选 preview=true）。",
+    "description": "Combine two parts of the same object via union, difference, or intersection (consumes other_volume_id).",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "mode",
+        "type": "enum: \"union\" | \"difference\" | \"intersection\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "other_volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "2",
+      "object_id": "1",
+      "other_volume_id": "3",
+      "mode": "difference"
+    }
+  },
+  {
+    "name": "object_simplify",
+    "title": "Simplify object part mesh triangles",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "使用二次误差网格简化算法按 1%..95% 缩减部件三角面片数（可选 preview=true）。",
+    "description": "Reduce a part mesh's triangle count by reduction_percent (1..95) using quadric edge collapse.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "reduction_percent",
+        "type": "number (>= 1, <= 95)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": "Part volume_id (optional when object has a sole volume)."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "reduction_percent": 50
+    }
+  },
+  {
+    "name": "object_cut",
+    "title": "Cut an object with a world-space plane",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "按世界坐标平面（position_mm + normal）切分对象，保留上侧（upper）、下侧（lower）或双侧（both，可选 preview=true）。",
+    "description": "Slice an object along a world-space plane defined by position_mm and normal, keeping both, upper, or lower pieces.",
+    "returns": "{ operation, object_id, preview_steps? }",
+    "params": [
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "keep",
+        "type": "enum: \"both\" | \"upper\" | \"lower\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "normal",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "position_mm",
+        "type": "number[] (minItems=3, maxItems=3)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "position_mm": [
+        0,
+        0,
+        10
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "keep": "both"
+    }
+  },
+  {
+    "name": "object_add_feature_modifier",
+    "title": "Create a feature-targeted local parameter modifier",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "围绕 model_features_detect 返回的缓存 feature_id 创建贴合棱柱（mesh）或包围盒（box）局部修改器并应用局部工艺参数（可选 preview=true）。",
+    "description": "Build a box or conforming mesh modifier around a cached feature_id from model_features_detect and apply local per-region settings.",
+    "returns": "{ operation, object_id, volume_id, settings, preview_steps? }",
+    "params": [
+      {
+        "name": "feature_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "margin_mm",
+        "type": "number (>= 0, <= 20)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "settings",
+        "type": "object",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "shape",
+        "type": "enum: \"box\" | \"mesh\"",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "settings": {
+        "wall_loops": 4
+      },
+      "object_id": "1",
+      "feature_id": "overhang-1",
+      "shape": "mesh",
+      "margin_mm": 1.0
+    }
+  },
+  {
+    "name": "object_set_modifier_settings",
+    "title": "Edit settings on an existing modifier volume",
+    "group": "Objects",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "修改已有修改器部件（volume_id）上的局部覆盖参数，传 null 可删除对应键（可选 preview=true）。",
+    "description": "Update or clear (with null) per-region settings on a modifier volume_id.",
+    "returns": "{ operation, object_id, settings, preview_steps? }",
+    "params": [
+      {
+        "name": "object_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "settings",
+        "type": "object",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "volume_id",
+        "type": "string (minLen=1)",
+        "required": true,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "volume_id": "4",
+      "object_id": "1",
+      "settings": {
+        "sparse_infill_density": "60%"
+      }
+    }
+  },
+  {
+    "name": "filament_create_mix",
+    "title": "Create a Snapmaker mixed filament recipe",
+    "group": "Filament",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "基于物理耗材成分与总和为 100 的百分比创建 Snapmaker 混合挤出配方，支持 layer_cycle/simple/渐变模式及可选自动指派到对象或部件（可选 preview=true）。",
+    "description": "Create a Snapmaker mixed filament recipe from physical components and percentages, supporting layer_cycle/simple/gradient and optional object assignment.",
+    "returns": "{ operation, mix_id?, object_id?, preview_steps? }",
+    "params": [
+      {
+        "name": "components",
+        "type": "integer[] (minItems=2, maxItems=16)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "distribution",
+        "type": "enum: \"layer_cycle\" | \"simple\"",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient",
+        "type": "boolean",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient_end_percent",
+        "type": "number (>= 0, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "gradient_start_percent",
+        "type": "number (>= 0, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "pattern",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "percentages",
+        "type": "integer[] (minItems=2, maxItems=16)",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "percentages": [
+        60,
+        40
+      ],
+      "components": [
+        1,
+        2
+      ],
+      "distribution": "simple"
+    }
+  },
+  {
+    "name": "filament_match_color",
+    "title": "Solve and create a mixed filament matching a target RGB colour",
+    "group": "Filament",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "根据当前已加载物理耗材自动求解最接近目标 #RRGGBB 的混合挤出配方并创建，可选指派给指定对象或部件（可选 preview=true）。",
+    "description": "Solve a Snapmaker color-mixing recipe from loaded physical filaments to match target #RRGGBB and optionally assign it to object_id/volume_id.",
+    "returns": "{ operation, mix_id?, approximate_color?, preview_steps? }",
+    "params": [
+      {
+        "name": "color",
+        "type": "string (minLen=7)",
+        "required": true,
+        "desc": "Target #RRGGBB hex colour."
+      },
+      {
+        "name": "max_component_percent",
+        "type": "integer (>= 50, <= 100)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "min_component_percent",
+        "type": "integer (>= 0, <= 50)",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "preview",
+        "type": "boolean",
+        "required": false,
+        "desc": "If true, record into shared AI Live Preview instead of direct commit."
+      },
+      {
+        "name": "volume_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "object_id": "1",
+      "color": "#F97316"
+    }
+  },
+  {
+    "name": "gizmo_open",
+    "title": "Open an interactive 3D gizmo editor or native tool dialog",
+    "group": "View",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "交接打开 19 种原生 3D 交互编辑器或弹窗之一（move/rotate/scale/lay_flat/cut/boolean/supports/seam/fuzzy_skin/color_paint/text/svg/measure/assembly/simplify/brim_ears/variable_layers/color_mixing/repair）。",
+    "description": "Hand off to a native 3D interactive editor (move, rotate, scale, lay_flat, cut, boolean, supports, seam, fuzzy_skin, color_paint, text, svg, measure, assembly, simplify, brim_ears, variable_layers, color_mixing, repair).",
+    "returns": "{ status, editor, requires_interaction }",
+    "params": [
+      {
+        "name": "editor",
+        "type": "enum: \"move\" | \"rotate\" | \"scale\" | \"lay_flat\" | \"cut\" | \"boolean\" | \"supports\" | \"seam\" | \"fuzzy_skin\" | \"color_paint\" | \"text\" | \"svg\" | \"measure\" | \"assembly\" | \"simplify\" | \"brim_ears\" | \"variable_layers\" | \"color_mixing\" | \"repair\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "instance_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "editor": "supports",
+      "object_id": "1"
+    }
+  },
+  {
+    "name": "plater_native_action",
+    "title": "Run native selection arrangement/merge/fill-bed actions",
+    "group": "Plate",
+    "guard": "Mutate",
+    "readOnly": false,
+    "destructive": false,
+    "idempotent": false,
+    "summary": "分派工作区原生编排动作：merge_objects（合并多对象）、split_instances（拆分为独立对象）、fill_bed（铺满热床）或 fit_to_bed（缩放适配打印体积）。",
+    "description": "Dispatch native workspace actions not covered by dedicated tools: merge_objects, split_instances, fill_bed, or fit_to_bed.",
+    "returns": "{ status, action, note }",
+    "params": [
+      {
+        "name": "action",
+        "type": "enum: \"merge_objects\" | \"split_instances\" | \"fill_bed\" | \"fit_to_bed\"",
+        "required": true,
+        "desc": ""
+      },
+      {
+        "name": "object_id",
+        "type": "string",
+        "required": false,
+        "desc": ""
+      }
+    ],
+    "example": {
+      "action": "fill_bed",
+      "object_id": "1"
+    }
   }
 ];
 

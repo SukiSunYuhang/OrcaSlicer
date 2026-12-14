@@ -354,6 +354,9 @@ std::string debug_out_path(const char *name, ...)
 	return svg_folder.string() + std::string(buffer);
 }
 
+static boost::filesystem::path g_log_dir;
+static std::string g_log_file_prefix;
+
 namespace logging = boost::log;
 namespace src = boost::log::sources;
 namespace expr = boost::log::expressions;
@@ -374,6 +377,8 @@ void set_log_path_and_level(const std::string& file, unsigned int level)
 	if (!boost::filesystem::exists(log_folder)) {
 		boost::filesystem::create_directories(log_folder);
 	}
+	g_log_dir = log_folder;
+	g_log_file_prefix = file;
 	auto full_path = (log_folder / file).make_preferred();
 
 	g_log_sink = boost::log::add_file_log(
@@ -394,6 +399,43 @@ void set_log_path_and_level(const std::string& file, unsigned int level)
 	set_logging_level(level);
 
 	return;
+}
+
+boost::filesystem::path get_log_file_name()
+{
+	boost::filesystem::path folder = !g_log_dir.empty()
+		? g_log_dir
+		: (g_data_dir.empty() ? boost::filesystem::path() : (boost::filesystem::path(g_data_dir) / "log"));
+	if (folder.empty())
+		return {};
+	boost::system::error_code ec;
+	if (!boost::filesystem::exists(folder, ec) || !boost::filesystem::is_directory(folder, ec))
+		return {};
+
+	boost::filesystem::path best_path;
+	std::time_t             best_time = 0;
+	const std::string       prefix    = g_log_file_prefix.empty() ? std::string() : (g_log_file_prefix + ".");
+	for (boost::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+		const boost::filesystem::path p = it->path();
+		if (!boost::filesystem::is_regular_file(p, ec))
+			continue;
+		const std::string fname = p.filename().string();
+		if (!prefix.empty() && fname.compare(0, prefix.size(), prefix) != 0)
+			continue;
+		const std::time_t t = boost::filesystem::last_write_time(p, ec);
+		if (!ec && (best_path.empty() || t >= best_time)) {
+			best_time = t;
+			best_path = p;
+		}
+	}
+	if (!best_path.empty())
+		return best_path.make_preferred();
+	if (!g_log_file_prefix.empty()) {
+		const auto fallback = (folder / (g_log_file_prefix + ".0")).make_preferred();
+		if (boost::filesystem::exists(fallback, ec))
+			return fallback;
+	}
+	return {};
 }
 
 void flush_logs()

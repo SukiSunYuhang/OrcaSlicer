@@ -178,6 +178,7 @@ bool makedir(const std::string path);
 std::string debug_out_path(const char *name, ...);
 // smaller level means less log. level=5 means saving all logs.
 void set_log_path_and_level(const std::string& file, unsigned int level);
+boost::filesystem::path get_log_file_name();
 
 /*
  * TODO : This interface may have truncation issues.

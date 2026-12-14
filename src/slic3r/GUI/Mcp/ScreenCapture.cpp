@@ -41,7 +41,7 @@ boost::filesystem::path cap_path_from_u8(const std::string& p)
 
 } // namespace
 
-bool capture_window_png(wxWindow* win, int max_dim, CapturedScreenshot& out, std::string& error_out)
+bool capture_window_image(wxWindow* win, int max_dim, wxImage& out_img, std::string& error_out)
 {
     if (win == nullptr) {
         error_out = "Target window is null";
@@ -56,44 +56,31 @@ bool capture_window_png(wxWindow* win, int max_dim, CapturedScreenshot& out, std
 
     if (!wxImage::FindHandler(wxBITMAP_TYPE_PNG))
         wxImage::AddHandler(new wxPNGHandler());
+    if (!wxImage::FindHandler(wxBITMAP_TYPE_JPEG))
+        wxImage::AddHandler(new wxJPEGHandler());
 
-    wxBitmap bmp(sz.x, sz.y, 24);
-    bool     captured = false;
-
+    wxImage img;
+    bool    captured = false;
 #ifdef _WIN32
-    if (HWND hwnd = reinterpret_cast<HWND>(win->GetHandle())) {
-        RECT rc{};
-        if (::GetWindowRect(hwnd, &rc)) {
-            const int w = std::max(1, static_cast<int>(rc.right - rc.left));
-            const int h = std::max(1, static_cast<int>(rc.bottom - rc.top));
-            bmp         = wxBitmap(w, h, 24);
-            wxMemoryDC mem_dc(bmp);
-            HDC        hdc = reinterpret_cast<HDC>(mem_dc.GetHDC());
-#ifndef PW_RENDERFULLCONTENT
-#define PW_RENDERFULLCONTENT 0x00000002
+    captured = capture_window_win32(win, img, error_out);
 #endif
-            captured = ::PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT) != FALSE;
-            if (!captured)
-                captured = ::PrintWindow(hwnd, hdc, 0) != FALSE;
-        }
-    }
-#endif
-
     if (!captured) {
-        wxClientDC src_dc(win);
-        wxMemoryDC mem_dc(bmp);
-        captured = mem_dc.Blit(0, 0, sz.x, sz.y, &src_dc, 0, 0);
-    }
-
-    if (!captured || !bmp.IsOk()) {
-        error_out = "Failed to capture window bitmap";
-        return false;
-    }
-
-    wxImage img = bmp.ConvertToImage();
-    if (!img.IsOk()) {
-        error_out = "Failed to convert captured bitmap to image";
-        return false;
+        wxBitmap bmp(sz.x, sz.y, 24);
+        {
+            wxClientDC src_dc(win);
+            wxMemoryDC mem_dc(bmp);
+            captured = mem_dc.Blit(0, 0, sz.x, sz.y, &src_dc, 0, 0);
+        }
+        if (!captured || !bmp.IsOk()) {
+            if (error_out.empty())
+                error_out = "Failed to capture window bitmap";
+            return false;
+        }
+        img = bmp.ConvertToImage();
+        if (!img.IsOk()) {
+            error_out = "Failed to convert captured bitmap to image";
+            return false;
+        }
     }
 
     if (max_dim > 0 && (img.GetWidth() > max_dim || img.GetHeight() > max_dim)) {
@@ -102,6 +89,16 @@ bool capture_window_png(wxWindow* win, int max_dim, CapturedScreenshot& out, std
         const int    nh    = std::max(1, static_cast<int>(img.GetHeight() * scale));
         img.Rescale(nw, nh, wxIMAGE_QUALITY_BILINEAR);
     }
+
+    out_img = std::move(img);
+    return true;
+}
+
+bool capture_window_png(wxWindow* win, int max_dim, CapturedScreenshot& out, std::string& error_out)
+{
+    wxImage img;
+    if (!capture_window_image(win, max_dim, img, error_out))
+        return false;
 
     wxMemoryOutputStream stream;
     if (!img.SaveFile(stream, wxBITMAP_TYPE_PNG)) {
@@ -120,6 +117,24 @@ bool capture_window_png(wxWindow* win, int max_dim, CapturedScreenshot& out, std
     out.bytes      = buf->GetBufferSize();
     out.raw_png.assign(static_cast<const char*>(buf->GetBufferStart()), out.bytes);
     out.png_base64 = wxBase64Encode(buf->GetBufferStart(), out.bytes).ToStdString();
+    return true;
+}
+
+bool encode_image_jpeg(const wxImage& img, std::string& out_jpeg, int quality)
+{
+    if (!img.IsOk())
+        return false;
+    if (!wxImage::FindHandler(wxBITMAP_TYPE_JPEG))
+        wxImage::AddHandler(new wxJPEGHandler());
+    wxImage copy = img;
+    copy.SetOption(wxIMAGE_OPTION_QUALITY, std::clamp(quality, 1, 100));
+    wxMemoryOutputStream stream;
+    if (!copy.SaveFile(stream, wxBITMAP_TYPE_JPEG))
+        return false;
+    const wxStreamBuffer* buf = stream.GetOutputStreamBuffer();
+    if (buf == nullptr || buf->GetBufferSize() == 0)
+        return false;
+    out_jpeg.assign(static_cast<const char*>(buf->GetBufferStart()), buf->GetBufferSize());
     return true;
 }
 

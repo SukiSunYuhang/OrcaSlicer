@@ -1,17 +1,28 @@
 #include "UiInspector.hpp"
 
+#include "libslic3r/Model.hpp"
+#include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI.hpp"
+#include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
+#include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
+#include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/Selection.hpp"
 
 #include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/choice.h>
 #include <wx/combobox.h>
+#include <wx/menu.h>
 #include <wx/radiobut.h>
 #include <wx/slider.h>
 #include <wx/spinctrl.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/tglbtn.h>
+#include <wx/toolbar.h>
+#include <wx/webview.h>
 #include <wx/window.h>
 
 #include <algorithm>
@@ -333,6 +344,320 @@ bool apply_widget_value(wxWindow* win, const nlohmann::json& value, std::string&
 
     error_out = "Unsupported widget class for value assignment: " + widget_class(win);
     return false;
+}
+
+namespace {
+
+bool matches_query(const std::string& q_low, std::initializer_list<std::string> fields)
+{
+    if (q_low.empty())
+        return true;
+    for (const auto& f : fields) {
+        if (lower_ascii_ui(f).find(q_low) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+std::string normalize_menu_label(wxString s)
+{
+    std::string u8 = into_u8(s);
+    const auto  tab = u8.find('\t');
+    if (tab != std::string::npos)
+        u8.resize(tab);
+    u8.erase(std::remove(u8.begin(), u8.end(), '&'), u8.end());
+    return u8;
+}
+
+void collect_menu_items(wxMenu* menu, const std::string& prefix, const std::string& q_low, std::size_t max_nodes, nlohmann::json& out)
+{
+    if (menu == nullptr || out.size() >= max_nodes)
+        return;
+    for (wxMenuItem* item : menu->GetMenuItems()) {
+        if (item == nullptr || out.size() >= max_nodes)
+            break;
+        if (item->IsSeparator())
+            continue;
+        const std::string label     = normalize_menu_label(item->GetItemLabelText());
+        const std::string full_path = prefix.empty() ? label : (prefix + " > " + label);
+        if (item->IsSubMenu()) {
+            collect_menu_items(item->GetSubMenu(), full_path, q_low, max_nodes, out);
+            continue;
+        }
+        if (matches_query(q_low, {full_path, label, std::to_string(item->GetId())})) {
+            out.push_back(nlohmann::json{
+                {"target", "menu"},
+                {"locator", "menu:" + full_path},
+                {"path", full_path},
+                {"label", label},
+                {"id", item->GetId()},
+                {"enabled", item->IsEnabled()},
+                {"checkable", item->IsCheckable()},
+                {"checked", item->IsCheckable() ? item->IsChecked() : false},
+            });
+        }
+    }
+}
+
+wxMenuItem* search_menu_recursive(wxMenu* menu, const std::string& prefix, const std::string& target_low, std::optional<int> id,
+                                  std::string& matched_path)
+{
+    if (menu == nullptr)
+        return nullptr;
+    for (wxMenuItem* item : menu->GetMenuItems()) {
+        if (item == nullptr || item->IsSeparator())
+            continue;
+        const std::string label     = normalize_menu_label(item->GetItemLabelText());
+        const std::string full_path = prefix.empty() ? label : (prefix + " > " + label);
+        if (item->IsSubMenu()) {
+            if (wxMenuItem* sub = search_menu_recursive(item->GetSubMenu(), full_path, target_low, id, matched_path))
+                return sub;
+            continue;
+        }
+        if (id.has_value() && item->GetId() == *id) {
+            matched_path = full_path;
+            return item;
+        }
+        if (!target_low.empty()) {
+            std::string slash_path = full_path;
+            std::string spaced;
+            for (std::size_t i = 0; i < slash_path.size(); ++i) {
+                if (i + 3 <= slash_path.size() && slash_path.compare(i, 3, " > ") == 0) {
+                    spaced.push_back('/');
+                    i += 2;
+                } else {
+                    spaced.push_back(slash_path[i]);
+                }
+            }
+            if (lower_ascii_ui(full_path) == target_low || lower_ascii_ui(spaced) == target_low ||
+                lower_ascii_ui(label) == target_low) {
+                matched_path = full_path;
+                return item;
+            }
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+std::vector<WebViewEntry> enumerate_webviews(wxWindow* root, bool include_hidden)
+{
+    std::vector<WebViewEntry> out;
+    std::vector<wxWindow*>    roots;
+    if (root != nullptr) {
+        roots.push_back(root);
+    } else {
+        for (wxWindowList::const_iterator it = wxTopLevelWindows.begin(); it != wxTopLevelWindows.end(); ++it) {
+            if (*it != nullptr)
+                roots.push_back(*it);
+        }
+    }
+
+    for (wxWindow* r : roots) {
+        walk_widgets(r, widget_class(r) + "[0]", /*include_hidden=*/true, [&](wxWindow* w, const std::string&, const std::string&) {
+            if (auto* web = dynamic_cast<wxWebView*>(w)) {
+                if (!include_hidden && !web->IsShownOnScreen())
+                    return;
+                const wxRect rc = web->GetScreenRect();
+                WebViewEntry e;
+                e.index  = out.size();
+                e.view   = web;
+                e.id     = web->GetId();
+                e.name   = into_u8(web->GetName());
+                e.title  = into_u8(web->GetCurrentTitle());
+                e.url    = into_u8(web->GetCurrentURL());
+                e.shown  = web->IsShownOnScreen();
+                e.x      = rc.x;
+                e.y      = rc.y;
+                e.width  = rc.width;
+                e.height = rc.height;
+                out.push_back(std::move(e));
+            }
+        });
+    }
+    return out;
+}
+
+wxMenuItem* find_menubar_item(wxMenuBar* bar, const std::string& path_or_label, std::optional<int> id, std::string& matched_path)
+{
+    if (bar == nullptr)
+        return nullptr;
+    const std::string target_low = lower_ascii_ui(path_or_label);
+    for (std::size_t i = 0; i < bar->GetMenuCount(); ++i) {
+        wxMenu*           menu      = bar->GetMenu(i);
+        const std::string top_label = normalize_menu_label(bar->GetMenuLabelText(i));
+        if (wxMenuItem* hit = search_menu_recursive(menu, top_label, target_low, id, matched_path))
+            return hit;
+    }
+    return nullptr;
+}
+
+nlohmann::json inspect_ui_targets(wxWindow* root, const std::string& target, const std::string& query, bool include_hidden,
+                                    std::size_t max_nodes)
+{
+    const std::string t_low = lower_ascii_ui(target.empty() ? std::string("wx") : target);
+    const std::string q_low = lower_ascii_ui(query);
+    if (t_low == "wx")
+        return inspect_widget_tree(root, query, include_hidden, max_nodes);
+
+    nlohmann::json nodes = nlohmann::json::array();
+    const bool     all   = (t_low == "all");
+
+    if (all) {
+        nlohmann::json wx_nodes = inspect_widget_tree(root, query, include_hidden, max_nodes);
+        for (auto& n : wx_nodes) {
+            if (nodes.size() >= max_nodes)
+                break;
+            n["target"] = "wx";
+            nodes.push_back(std::move(n));
+        }
+    }
+
+    if ((all || t_low == "menu") && nodes.size() < max_nodes) {
+        if (MainFrame* frame = wxGetApp().mainframe) {
+            if (wxMenuBar* bar = frame->GetMenuBar()) {
+                for (std::size_t i = 0; i < bar->GetMenuCount() && nodes.size() < max_nodes; ++i) {
+                    collect_menu_items(bar->GetMenu(i), normalize_menu_label(bar->GetMenuLabelText(i)), q_low, max_nodes, nodes);
+                }
+            }
+        }
+    }
+
+    if ((all || t_low == "toolbar") && nodes.size() < max_nodes) {
+        if (root != nullptr) {
+            walk_widgets(root, widget_class(root) + "[0]", include_hidden, [&](wxWindow* w, const std::string& loc, const std::string&) {
+                if (nodes.size() >= max_nodes)
+                    return;
+                if (auto* tb = dynamic_cast<wxToolBar*>(w)) {
+                    for (std::size_t i = 0; i < tb->GetToolsCount() && nodes.size() < max_nodes; ++i) {
+                        if (const wxToolBarToolBase* tool = tb->GetToolByPos(static_cast<int>(i))) {
+                            if (tool->IsSeparator())
+                                continue;
+                            const std::string lbl = into_u8(tool->GetLabel());
+                            if (matches_query(q_low, {loc, lbl, into_u8(tool->GetShortHelp())})) {
+                                nodes.push_back(nlohmann::json{
+                                    {"target", "toolbar"},
+                                    {"locator", loc + "/tool[" + std::to_string(i) + "]"},
+                                    {"id", tool->GetId()},
+                                    {"label", lbl},
+                                    {"enabled", tb->GetToolEnabled(tool->GetId())},
+                                });
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if (Plater* plater = wxGetApp().plater()) {
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D()) {
+                static const char* kCanvasToolbarItems[] = {"add",          "delete",         "delete_all",  "arrange",     "orient",
+                                                            "cut",          "clone",          "split_object", "split_volume", "layersediting",
+                                                            "add_plate",    "del_plate",      "fill_color"};
+                for (const char* name : kCanvasToolbarItems) {
+                    if (nodes.size() >= max_nodes)
+                        break;
+                    const int id = canvas->get_main_toolbar_item_id(name);
+                    if (id >= 0 && matches_query(q_low, {name, std::to_string(id)})) {
+                        nodes.push_back(nlohmann::json{
+                            {"target", "toolbar"},
+                            {"locator", std::string("canvas_toolbar:") + name},
+                            {"name", name},
+                            {"id", id},
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if ((all || t_low == "gizmo") && nodes.size() < max_nodes) {
+        if (Plater* plater = wxGetApp().plater()) {
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D()) {
+                const GLGizmosManager&      gm  = canvas->get_gizmos_manager();
+                const GLGizmosManager::EType cur = gm.get_current_type();
+                for (int t = 0; t < static_cast<int>(GLGizmosManager::Undefined) && nodes.size() < max_nodes; ++t) {
+                    const auto        et   = static_cast<GLGizmosManager::EType>(t);
+                    const std::string name = get_name_from_gizmo_etype(et);
+                    if (name.empty())
+                        continue;
+                    if (matches_query(q_low, {name})) {
+                        nodes.push_back(nlohmann::json{
+                            {"target", "gizmo"},
+                            {"locator", "gizmo:" + name},
+                            {"name", name},
+                            {"active", et == cur},
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if ((all || t_low == "object_list") && nodes.size() < max_nodes) {
+        if (Plater* plater = wxGetApp().plater()) {
+            const Model&     model = plater->model();
+            const Selection& sel   = plater->get_selection();
+            for (std::size_t i = 0; i < model.objects.size() && nodes.size() < max_nodes; ++i) {
+                const ModelObject* obj = model.objects[i];
+                if (obj == nullptr)
+                    continue;
+                if (matches_query(q_low, {obj->name, std::to_string(i)})) {
+                    nodes.push_back(nlohmann::json{
+                        {"target", "object_list"},
+                        {"locator", "object[" + std::to_string(i) + "]"},
+                        {"index", i},
+                        {"name", obj->name},
+                        {"volume_count", obj->volumes.size()},
+                        {"selected", sel.get_content().count(static_cast<int>(i)) > 0},
+                    });
+                }
+            }
+        }
+    }
+
+    if ((all || t_low == "plate") && nodes.size() < max_nodes) {
+        if (Plater* plater = wxGetApp().plater()) {
+            PartPlateList& ppl = plater->get_partplate_list();
+            for (int i = 0; i < ppl.get_plate_count() && nodes.size() < max_nodes; ++i) {
+                if (PartPlate* p = ppl.get_plate(i)) {
+                    if (matches_query(q_low, {p->get_plate_name(), std::to_string(i)})) {
+                        nodes.push_back(nlohmann::json{
+                            {"target", "plate"},
+                            {"locator", "plate[" + std::to_string(i) + "]"},
+                            {"index", i},
+                            {"name", p->get_plate_name()},
+                            {"current", i == ppl.get_curr_plate_index()},
+                            {"object_count", p->get_objects_on_this_plate().size()},
+                            {"sliced", p->is_slice_result_valid()},
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if ((all || t_low == "webview") && nodes.size() < max_nodes) {
+        for (const WebViewEntry& wv : enumerate_webviews(root, include_hidden)) {
+            if (nodes.size() >= max_nodes)
+                break;
+            if (matches_query(q_low, {wv.name, wv.title, wv.url, std::to_string(wv.index)})) {
+                nodes.push_back(nlohmann::json{
+                    {"target", "webview"},
+                    {"locator", "webview[" + std::to_string(wv.index) + "]"},
+                    {"index", wv.index},
+                    {"id", wv.id},
+                    {"name", wv.name},
+                    {"title", wv.title},
+                    {"url", wv.url},
+                    {"shown", wv.shown},
+                    {"rect", {{"x", wv.x}, {"y", wv.y}, {"width", wv.width}, {"height", wv.height}}},
+                });
+            }
+        }
+    }
+
+    return nodes;
 }
 
 }}} // namespace Slic3r::GUI::Mcp

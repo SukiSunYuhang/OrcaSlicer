@@ -120,4 +120,64 @@ Outcome<PresetApplyResult> reset_preset_settings(Preset::Type type, const std::v
 Outcome<PresetSettingsRead> read_object_settings(std::size_t object_index, const std::vector<std::string>& keys);
 Outcome<PresetApplyResult>  apply_object_settings(std::size_t object_index, const std::vector<std::pair<std::string, std::string>>& staged);
 
+struct PresetImportResult
+{
+    std::vector<std::string> imported_files;
+    std::size_t              substitutions = 0;
+};
+
+struct PresetExportResult
+{
+    std::vector<std::string> exported_files;
+};
+
+struct SettingsGroupSummary
+{
+    std::string              title;
+    std::size_t              option_count = 0;
+    std::vector<std::string> keys;
+};
+
+struct SettingsPageSummary
+{
+    std::string                       title;
+    std::vector<SettingsGroupSummary> groups;
+};
+
+struct SettingsPagesResult
+{
+    Preset::Type                     type = Preset::TYPE_INVALID;
+    std::vector<SettingsPageSummary> pages;
+};
+
+struct SettingsModeResult
+{
+    std::string previous_mode;
+    std::string mode;
+};
+
+struct VendorModelInfo
+{
+    std::string              id;
+    std::string              name;
+    std::string              technology;
+    std::vector<std::string> variants;
+    std::vector<std::string> installed_variants;
+};
+
+struct VendorInfo
+{
+    std::string                  id;
+    std::string                  name;
+    std::vector<VendorModelInfo> models;
+};
+
+Outcome<PresetImportResult>     import_presets_from_files(const std::vector<std::string>& paths, bool overwrite);
+Outcome<PresetExportResult>     export_presets_to_folder(const std::string& folder_path, bool overwrite, bool include_modified, bool export_system);
+Outcome<SettingsPagesResult>    list_settings_pages(Preset::Type type);
+Outcome<SettingsModeResult>     set_settings_mode(const std::string& mode);
+Outcome<std::vector<VendorInfo>> list_vendor_profiles(const std::string& query, bool installed_only);
+Outcome<VendorModelInfo>        install_vendor_bundle(const std::string& vendor_id_or_name, const std::string& model_id_or_name,
+                                                      const std::vector<std::string>& variants);
+
 }}} // namespace Slic3r::GUI::Ops
