@@ -97,8 +97,28 @@ class BjdPageTest(unittest.TestCase):
             vertices = obj.findall(".//{*}vertex")
             self.assertEqual(len(obj.findall(".//{*}triangle")), 4)
             self.assertEqual(min(float(v.get("z")) for v in vertices) + dz, 0)
+            self.assertGreaterEqual(min(float(v.get("x")) for v in vertices) + dx, 11)
+            self.assertGreaterEqual(min(float(v.get("y")) for v in vertices) + dy, 11)
             boxes.append((dx, dy))
-        self.assertTrue(abs(boxes[0][0] - boxes[1][0]) >= 8 or abs(boxes[0][1] - boxes[1][1]) >= 10)
+        self.assertTrue(abs(boxes[0][0] - boxes[1][0]) >= 15 or abs(boxes[0][1] - boxes[1][1]) >= 17)
+        self.assertEqual(reply["footprint"], (abs(boxes[0][0] - boxes[1][0]) + 4, abs(boxes[0][1] - boxes[1][1]) + 6))
+
+    def test_mixed_parts_stay_inside_reported_footprint_with_space_for_supports(self):
+        meshes = [SimpleNamespace(width=w, depth=d) for w, d in
+                  [(88, 70), (99, 71), (65, 61), (54, 46)] + [(43, 32), (21, 21), (18, 34), (30, 71)] * 4]
+        centers, (width, depth) = self.plugin._layout(meshes)
+        self.assertEqual(len(centers), len(meshes))
+        boxes = []
+        for i, m in enumerate(meshes):
+            x, y = centers[i]
+            left, right = x - m.width / 2, x + m.width / 2
+            bottom, top = y - m.depth / 2, y + m.depth / 2
+            self.assertGreaterEqual(min(left, bottom), 11)
+            self.assertLessEqual(right, width + 11)
+            self.assertLessEqual(top, depth + 11)
+            for a, b, c, d in boxes:
+                self.assertGreaterEqual(max(left - b, a - right, bottom - d, c - top), 11)
+            boxes.append((left, right, bottom, top))
 
     def test_invalid_meshes_never_reach_host_or_leave_partial_files(self):
         part = tetrahedron()

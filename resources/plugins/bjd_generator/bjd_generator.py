@@ -4,7 +4,7 @@
 # name = "BJD 生成器"
 # description = "分别设计球关节娃娃的头部与身体，预览分件，保存 STL 和 3MF 或加入当前项目。"
 # author = "BJD Generator contributors"
-# version = "1.0.0"
+# version = "1.1.0"
 # ///
 
 import base64
@@ -93,24 +93,34 @@ def _stl(mesh):
 
 
 def _layout(meshes):
-    # Place deeper objects first. Preserve the group's XY offsets when Orca
-    # centers the 3MF, without running a global arrange on the user's project.
-    gap = 4
-    boxes = []
-    centers = {}
-    width = depth = 0
-    for idx, mesh in sorted(enumerate(meshes), key=lambda entry: -entry[1].depth):
+    # A 9 mm gap still allowed adjacent grid supports to intersect around
+    # the wrists. Leave room for both supports and first-layer adhesion.
+    gap = 11
+    # Keep a few alternative bottom-left placements so longer parts can
+    # fit beside the torso. Never rearrange the user's other plate objects.
+    layouts = [([], {}, 0, 0)]
+    for idx, mesh in sorted(enumerate(meshes), key=lambda entry: -entry[1].width * entry[1].depth):
         w, d = mesh.width, mesh.depth
+        seen = set()
         choices = []
-        for x in [0] + [right + gap for _, right, _ in boxes]:
-            y = max((back + gap for left, right, back in boxes if x < right + gap and x + w + gap > left), default=0)
-            new_width, new_depth = max(width, x + w), max(depth, y + d)
-            choices.append((max(new_width, new_depth), new_width * new_depth, y, x))
-        _, _, y, x = min(choices)
-        centers[idx] = (x + w / 2, y + d / 2)
-        boxes.append((x, x + w, y + d))
-        width, depth = max(width, x + w), max(depth, y + d)
-    return centers
+        for boxes, centers, width, depth in layouts:
+            for x in [0] + [right + gap for _, right, _ in boxes]:
+                y = max((back + gap for left, right, back in boxes if x < right + gap and x + w + gap > left), default=0)
+                new_width, new_depth = max(width, x + w), max(depth, y + d)
+                key = (x, y, new_width, new_depth)
+                if key in seen:
+                    continue
+                seen.add(key)
+                score = (max(new_width, new_depth), new_width * new_depth, y, x)
+                # Some 3MF readers keep absolute XY. Inset the layout from
+                # the origin to clear the bed boundary and leave a brim.
+                center = (gap + x + w / 2, gap + y + d / 2)
+                candidate = (boxes + [(x, x + w, y + d)], {**centers, idx: center}, new_width, new_depth)
+                choices.append((score, candidate))
+        choices.sort(key=lambda item: item[0])
+        layouts = [layout for _, layout in choices[:16]]
+    _, centers, width, depth = layouts[0]
+    return centers, (width, depth)
 
 
 _CONTENT_TYPES = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -123,7 +133,7 @@ _RELATIONSHIPS = """<Relationships xmlns="http://schemas.openxmlformats.org/pack
 
 
 def _write_3mf(path, meshes):
-    centers = _layout(meshes)
+    centers, footprint = _layout(meshes)
     with ZipFile(path, "x", ZIP_DEFLATED, compresslevel=2) as archive:
         archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
         archive.writestr("_rels/.rels", _RELATIONSHIPS)
@@ -140,6 +150,7 @@ def _write_3mf(path, meshes):
                 x, y = centers[i]
                 xml.write(f'<item objectid="{i + 1}" transform="1 0 0 0 1 0 0 0 1 {x:.6f} {y:.6f} 0"/>'.encode())
             xml.write(b"</build></model>")
+    return footprint
 
 
 def _save(parts):
@@ -152,13 +163,13 @@ def _save(parts):
             filename = f"{i:02d}-{mesh.name}.stl"
             files.append(filename)
             (folder / filename).write_bytes(_stl(mesh))
-        _write_3mf(folder / _PROJECT, meshes)
+        footprint = _write_3mf(folder / _PROJECT, meshes)
     except Exception:
         for filename in files + [_PROJECT]:
             (folder / filename).unlink(missing_ok=True)
         folder.rmdir()
         raise
-    return folder, files
+    return folder, files, footprint
 
 
 def _import_project(path):
@@ -200,8 +211,8 @@ class BjdPage(orca.pages.PagesPluginCapabilityBase):
     def _export(self, cmd, parts):
         reply = {"cmd": cmd, "ok": False}
         try:
-            folder, files = _save(parts)
-            reply.update(folder=str(folder), files=files, project=_PROJECT)
+            folder, files, footprint = _save(parts)
+            reply.update(folder=str(folder), files=files, project=_PROJECT, footprint=footprint)
             imported = _import_project(folder / _PROJECT) if cmd == "import" else 0
             reply.update(ok=True, imported=imported)
         except (ValueError, OSError, RuntimeError) as exc:
@@ -261,7 +272,7 @@ h1 svg { border-radius:9px; color:white; background:#087b73; padding:5px; width:
 .bar button { flex:1; border:0; color:var(--faint); background:none; border-radius:6px; height:30px }
 .bar button:hover { color:var(--ink) }
 .bar [aria-pressed=true] { color:var(--accent); background:var(--bg); box-shadow:0 1px 4px #183d3618 }
-#modes button { min-width:94px }
+#modes button { min-width:84px }
 #compat { margin-left:auto; color:var(--faint); font-size:12px; text-align:right }
 #compat.warning { color:var(--warn) }
 main { display:grid; min-height:0; grid-template-columns:minmax(0,1fr) var(--panel) }
@@ -330,10 +341,14 @@ input[type=range]::-moz-range-thumb { width:11px; height:11px; background:var(--
 .amount input::-webkit-inner-spin-button,.amount input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0 }
 .hint { font-size:12px; color:var(--faint); line-height:1.75 }
 #hint { margin-top:12px }
+#reading { display:block; color:var(--accent); font-weight:600; font-variant-numeric:tabular-nums }
 .export { padding:16px var(--gutter) 18px; border-top:1px solid var(--line) }
 .export label { font-size:13px; font-weight:600 }
-select { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 9px; min-width:51%; font-size:13px }
-.export p { margin:9px 0 12px }
+#inspect { color:var(--accent); padding:0 }
+select { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 9px; width:48%; font-size:13px }
+.export p { margin:8px 0 11px }
+.export #layHead { display:flex; align-items:center; gap:7px; font-weight:400; margin-top:9px; cursor:pointer }
+#flat { margin:0; width:15px; height:15px; accent-color:var(--accent); cursor:pointer }
 .actions { display:grid; grid-template-columns:1fr 1.3fr; gap:10px }
 .actions button { height:40px }
 .primary { background:#087b73; color:white; border-color:transparent }
@@ -347,8 +362,8 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
 #path { display:block; width:100%; font-size:12px; word-break:break-all; color:var(--faint); user-select:text; margin-top:4px }
 [hidden] { display:none!important }
 @media (max-width:1080px) { .controls { display:none } }
-@media (max-width:870px) {
-    header { gap:16px } #compat { max-width:200px } #modes button { min-width:68px }
+@media (max-width:950px) {
+    header { gap:16px } #compat { max-width:200px } #modes button { min-width:64px; padding:0 7px }
     .stage-top,.stage-bottom { left:10px; right:10px } .stage .bar button { padding:0 8px }
 }
 @media (max-height:710px) {
@@ -361,11 +376,17 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
     #sizes button { height:34px } #groups button { height:34px }
     .export { padding-top:8px; padding-bottom:8px } .export .hint { line-height:1.45 }
 }
-@media (max-width:690px) {
+@media (max-width:782px) { #compat { display:none } }
+@media (max-width:699px) {
     body { display:block; overflow:auto } header { height:55px; justify-content:space-between }
     #compat { display:none } main { display:block } .stage { height:55vh; min-height:350px }
     aside { border:0 } .settings { overflow:visible } #modes button { padding:0 7px }
     .dims strong { font-size:12px } .dims { font-size:11px }
+}
+@media (max-width:498px) {
+    h1 { font-size:15px; gap:6px } h1 svg { display:none }
+    #modes button { min-width:52px; padding:0 5px } #modes svg { display:none }
+    .stage .bar button { padding:0 6px } #explode { padding:0 8px }
 }
 </style>
 </head>
@@ -375,6 +396,7 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
     <div class="bar" id="modes" aria-label="模型">
         <button data-mode="head"><svg viewBox="0 0 24 24"><path d="M5 11C4 4 8 2 12 2s8 2 7 9c2-1 2 4-.5 4-1 4-5 7-6.5 7s-5.5-3-6.5-7C3 15 3 10 5 11Z M8 12h1m6 0h1m-5 5h2"/></svg>头部</button>
         <button data-mode="body"><svg viewBox="0 0 24 24"><path d="M9 2v3L3 8l1 4 3-1 1 6-1 5h10l-1-5 1-6 3 1 1-4-6-3V2M8 17h8M9 5l3 3 3-3"/></svg>身体</button>
+        <button data-mode="fit"><svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2.2"/><path d="M4 8l8 2 8-2m-8 2v5m-5 7 5-7 5 7"/></svg>试装</button>
     </div>
     <span id="compat"></span>
 </header>
@@ -416,11 +438,16 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
             <div id="groups" aria-label="调整部位"></div>
             <div id="presets" class="bar" aria-label="造型预设"></div>
             <div id="fields"></div>
-            <p id="hint" class="hint"></p>
+            <p id="hint" class="hint"><span id="reading"></span><span id="instructions"></span></p>
         </section>
         <section class="export">
-            <div class="row"><label for="output">导出零件</label><select id="output"></select></div>
-            <p class="hint">请先选择空盘。导入会将整组零件放在盘面中央，尺寸超出时可分件导入。</p>
+            <div class="row">
+                <label for="output">导出零件</label>
+                <button class="text" id="inspect" hidden aria-pressed="false">单件查看</button>
+                <select id="output"></select>
+            </div>
+            <label id="layHead"><input type="checkbox" id="flat" checked>头壳切面贴盘，面部朝上</label>
+            <p class="hint" id="exportHint"></p>
             <div class="actions">
                 <button id="save" title="保存分件 STL 和整组 3MF"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>保存文件</button>
                 <button id="import" class="primary"><svg viewBox="0 0 24 24"><path d="M9 9h6m-3-3v6M7 4 3 17h18L17 4M3 17v3h18v-3"/></svg>加入当前盘</button>
@@ -438,15 +465,17 @@ const groups = {
                 ['clearance','装配间隙',0.15,0.6,0.3,'mm',0.05]
             ],
             shapes:{标准:[100,100,100], 圆脸:[106,93,111], 瓜子脸:[97,107,84]},
-            hint:'装配间隙按成品毫米计算，用于颈窝和头盖的单侧配合。建议先试打接口。'
+            measure:(_,face)=>'头盖浅槽　Ø'+face.pocket.diameter.toFixed(2)+' × 深 '+face.pocket.depth.toFixed(2)+' mm',
+            hint:'装配间隙用于颈窝和定位孔，按成品单侧值设置。间隙较大时浅槽会变浅，请按上方尺寸选磁铁。'
         },
         {
             name:'眼眶', fields:[
                 ['eyeSize','整体大小',85,115,100], ['eyeWidth','横向长度',85,115,100], ['eyeHeight','纵向宽度',75,130,100],
-                ['eyeShape','圆润度',-100,100,0,''], ['eyeTilt','眼尾角度',-12,12,3,'°']
+                ['eyeShape','圆润度',-100,100,0,''], ['eyeTilt','眼尾角度',-12,12,3,'°'], ['eyeSpacing','眼距',92,108,100]
             ],
             shapes:{杏眼:[100,100,100,0,3], 圆眼:[105,91,119,90,0], 上挑:[100,110,90,-55,10], 下垂:[100,102,105,15,-7]},
-            hint:'调整左右两个贯通眼眶。圆润度越低，眼角越尖。正角度让眼尾上扬。'
+            measure:(_,{eye})=>'正面开口 '+eye.width.toFixed(1)+' × '+eye.height.toFixed(1)+' mm　中心距 '+eye.spacing.toFixed(1)+' mm',
+            hint:'圆润度越低，眼角越尖。眼尾角度为正时上扬。'
         },
         {
             name:'鼻子', fields:[
@@ -466,11 +495,11 @@ const groups = {
     body: [
         {
             name:'躯干', fields:[
-                ['height','体型比例',90,110,100], ['shoulders','肩宽',90,110,100], ['chest','胸部',85,115,100],
+                ['height','体型比例',90,110,100], ['shoulders','肩宽',90,110,100], ['chest','胸部深度',85,115,100],
                 ['waist','腰围',82,118,100], ['hips','胯宽',90,110,100]
             ],
-            shapes:{标准:[100,100,100,100,100], 纤细:[103,95,90,88,94], 饱满:[98,101,112,108,108]},
-            hint:'体型比例整体缩放身体。相同分数下，颈球直径保持不变，方便替换同尺寸的头部。'
+            shapes:{标准:[100,100,100,100,100], 加深:[100,100,115,100,100], 纤细:[103,95,90,88,94]},
+            hint:'三分体的标准与加深上身，前后深度约 70.2 和 77.3 mm。体型比例调整全身，保留同分颈球直径。'
         },
         {
             name:'四肢', fields:[
@@ -481,9 +510,20 @@ const groups = {
         },
         {
             name:'关节', fields:[
-                ['cord','穿绳孔径',4,7,5,'mm',0.1], ['clearance','关节间隙',0.15,0.6,0.3,'mm',0.05]
+                ['cord','穿绳孔径',4,7,5,'mm',0.1], ['pin','横销孔径',1.8,3.2,2.4,'mm',0.1], ['clearance','关节间隙',0.15,0.6,0.3,'mm',0.05]
             ],
-            hint:'孔径按三分体填写，随分数缩放。球窝单侧间隙按成品毫米计算，建议先试打一个关节。'
+            measure:p=>'穿绳孔 Ø'+(p.cord*3*p.scale).toFixed(2)+' mm　横销孔 Ø'+(p.pin*3*p.scale).toFixed(2)+' mm',
+            hint:'滑块按三分体设置，孔径随分数换算。间隙为成品单侧值。手腕、脚踝用横销固定，建议先试打。'
+        }
+    ],
+    fit: [
+        {
+            name:'关节试装', fields:[
+                ['turn','转头',-45,45,0,'°'], ['lift','抬臂',0,100,0,'°'],
+                ['bendArm','屈肘',0,120,0,'°'], ['sit','屈髋',0,90,0,'°'], ['bendKnee','屈膝',0,110,0,'°']
+            ],
+            shapes:{站姿:[0,0,0,0,0], 抬臂:[18,55,85,0,0], 坐姿:[0,10,24,90,90]},
+            hint:'试装沿用头部和身体的造型，临时用同一分数对齐。角度仅用于预览，未模拟弹力绳、摩擦或碰撞限位。'
         }
     ]
 };
@@ -492,180 +532,328 @@ function defaults(mode) {
     for (const {fields} of groups[mode]) for (const [key,,,,value] of fields) p[key]=value;
     return p;
 }
+// The neck sets the interface independently of body proportions.
+function neckRadius(scale) {
+    return scale===1/3 ? 13.2 : 36*scale;
+}
 </script>
 <script id="bjd-head">
-// Dimensions below are in millimetres for 1/4. The socket and the body use
-// the same ball diameter. Fit clearance is specified in finished millimetres.
-function makeHead(p) {
-    const scale = 4 * p.scale, width = p.faceWidth / 100;
-    const fit = p.clearance / scale, seat = 9 + fit;
-    const {sin, cos, abs, exp, PI} = Math;
-    const smooth = t => t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
-    const g = x => exp(-x*x);
-    const blend = (a,b,t) => a+(b-a)*t;
-    let vertices = [], triangles = [];
+// The quarter-scale head is modelled upright, looking along -Y.
+// The back plate and the face share the same oblique parting plane.
+function makeHead(p,draft=false) {
+    const {sin,cos,exp,abs,sqrt,hypot,atan2,PI,max,min} = Math;
+    const scale=neckRadius(p.scale)/9, fit=p.clearance/scale;
+    const width=p.faceWidth/100, seat=9+fit;
+    // Extra clearance on small heads consumes the web between the neck
+    // and the lower pocket, and the outer walls of the locating holes.
+    const relief=max(0,fit-.45);
+    const blend=(a,b,t)=>a+(b-a)*t;
+    const smooth=t=>t<0 ? 0 : t>1 ? 1 : t*t*(3-2*t);
+    const g=x=>exp(-x*x);
+    let vertices=[], triangles=[];
     function point(x,y,z) {
-        vertices.push(scale*x, scale*y, scale*z);
+        vertices.push(scale*x,scale*y,scale*z);
         return vertices.length/3-1;
     }
     function quad(a,b,c,d,flip) {
         if (flip) triangles.push(a,d,c,a,c,b);
         else triangles.push(a,b,c,a,c,d);
     }
-    function finish(name) {
-        const mesh = {name, positions:new Float32Array(vertices), indices:new Uint32Array(triangles)};
-        vertices = [];
-        triangles = [];
-        return mesh;
-    }
-    // Put the extra samples on the lips, eyelids and ear folds.
-    function steps(start, segments) {
-        const result = [start];
-        for (const [end,count] of segments) {
-            for (let i=1;i<=count;i++) result.push(blend(start,end,i/count));
-            start = end;
-        }
-        return result;
-    }
-    const half = steps(0, [[0.055,6],[0.34,26],[0.79,24],[1.25,11],[1.95,44],[PI,24]]);
-    const angles = half.concat(half.slice(1,-1).reverse().map(a => 2*PI-a));
-    const n = angles.length;
-    const levels = steps(-32, [[-22,15],[-14,30],[-9,15],[9,32],[18,12]]);
-    const low = levels.indexOf(-9), high = levels.indexOf(9);
-    const left = half.indexOf(0.055), right = half.indexOf(0.79);
     function join(a,b,flip=false) {
-        for (let i=0;i<n;i++) {
-            const j = (i+1)%n;
+        for (let i=0;i<a.length;i++) {
+            const j=(i+1)%a.length;
             quad(a[i],a[j],b[j],b[i],flip);
         }
     }
-    function ring(rx,ry,cy,z) {
-        return angles.map(a => point(rx*sin(a),cy-ry*cos(a),z));
+    function finish(name) {
+        const mesh={name,positions:new Float32Array(vertices),indices:new Uint32Array(triangles)};
+        vertices=[];
+        triangles=[];
+        return mesh;
     }
-    // Each sagittal station sets half width, front, back, and back height.
-    // Cubic interpolation preserves a smooth transition from jaw to cranium.
-    const profile = [
-        [-36,  9,-18, 12,-24], [-32,15,-26,16,-21],
-        [-29, 19,-30,21,-18], [-24,23,-31,26,-15],
-        [-18, 26,-32,30,-12], [-10,30,-33,34,-7],
-        [ -4, 32,-32,36,-3],  [0,32.5,-31.4,37,0],
-        [  7, 33,-32,37.5,7], [13,33,-32,37,13],
-        [ 18, 32.5,-31,36,18], [23,31.5,-29,34,23]
+    // Keep the dense rows on the lips, eyes and ear folds.
+    function steps(start,segments) {
+        const result=[start];
+        for (const [end,samples] of segments) {
+            const count=draft ? Math.ceil(samples*.46) : samples;
+            for (let i=1;i<count;i++) result.push(blend(start,end,i/count));
+            result.push(end);
+            start=end;
+        }
+        return result;
+    }
+    const half=steps(0,[[0.056,7],[0.32,30],[0.94,36],[1.4,11],[PI/2,10],[2.3,41],[PI,25]]);
+    const angles=half.concat(half.slice(1,-1).reverse().map(a=>2*PI-a));
+    const n=angles.length;
+    const levels=steps(-22.65,[[-19.5,9],[-12.4,45],[-10,14],[3,47],[10,10],[23.2,21]]);
+    const low=levels.indexOf(-10), high=levels.indexOf(3);
+    const left=half.indexOf(0.056), right=half.indexOf(0.94);
+    const sy=cos(.6), sz=sin(.6), cy=6.19, cz=6.5;
+    const rx=18.55*width, rz=20.235;
+    const innerX=rx-6.98, innerZ=rz-9.35;
+    // Preserve stock around each pocket while thinning the diagonal spans.
+    function openingAt(a) {
+        const s=sin(a), c=cos(a);
+        return [(rx-3.07-3.91*g((c/.29)**2))*s,(rz-3.10-6.25*g((s/.331)**2))*c];
+    }
+    function seam(x,v,d) {
+        return [x,cy-sz*v+sy*d,cz+sy*v+sz*d];
+    }
+    // Shape stations are independent of print orientation. Each row gives
+    // front Z, half width, front Y, side Y/Z, rear Y/Z.
+    const faceProfile=[
+        [-24, 10.7,-7.0, 5.4,-18.1,17.26,-11.78],
+        [-22.65,11.88,-10.62,3.3,-17.8,17.31,-11.58],
+        [-21, 12.89,-11.79,1.5,-16.65,17.33,-11.51],
+        [-19, 13.98,-12.1, 0.7,-15.1,17.34,-11.43],
+        [-17, 14.8,-12.73,0.4,-13.6,17.28,-11.4],
+        [-14, 15.7,-13.4, 0.9,-11.6,17.34,-11.25],
+        [-11, 16.3,-13.03,1.6,-9.4,17.38,-11.12],
+        [ -7, 16.95,-11.57,2.4,-6.7,17.41,-10.97],
+        [ -4, 17.43,-11.17,2.95,-4.7,17.44,-10.87],
+        [ -1, 17.98,-12.8, 3.46,-2.8,17.48,-10.77],
+        [  3, 18.39,-15.35,4.1,-0.46,17.51,-10.66],
+        [  7, 18.52,-15.93,4.72,1.63,17.54,-10.55],
+        [ 12, 18.63,-15.43,5.25,3.4,17.57,-10.43],
+        [ 16, 18.66,-13.64,5.63,4.61,17.59,-10.34],
+        [ 20, 18.65,-9.75, 5.96,5.7,17.61,-10.25],
+        [ 23.2,18.55,-5.24,6.19,6.5,17.62,-10.2],
+        [ 26, 18.41,-0.68,6.35,7.3,17.64,-10.1]
     ];
-    function section(v) {
+    const liningProfile=[
+        [-16,6,-3,4.3,-7.2,10.1,-5.6],
+        [-12,9.7,-6.8,3.5,-6.48,10.3,-5.05],
+        [-10,12.1,-7.15,3.1,-5.8,10.43,-4.73],
+        [ -6,13.7,-6.6,3,-4.3,10.58,-4.24],
+        [ -3,14.25,-6.2,3,-2.6,10.64,-3.96],
+        [  0,14.72,-7.75,3,-.6,10.71,-3.63],
+        [  3,14.85,-10.4,3.1,.6,10.8,-3.29],
+        [  7,14.3,-11.4,3.25,1.57,10.97,-2.97],
+        [ 12,13.24,-9.5,3.8,3,11.35,-2.69],
+        [ 16,12,-6.03,4.4,4.32,11.66,-2.57],
+        [ 20,11.65,-2.63,5.2,5.45,11.99,-2.52],
+        [ 23.2,11.57,.04,6.19,6.5,12.33,-2.48],
+        [ 26,11.52,2.72,7.13,7.54,12.65,-2.47]
+    ];
+    function section(v,inside) {
+        const rows=inside ? liningProfile : faceProfile;
         let k=1;
-        while (profile[k+1][0] < v) k++;
-        const a=profile[k-1], b=profile[k], c=profile[k+1], d=profile[k+2];
+        while (rows[k+1][0]<v) k++;
+        const a=rows[k-1], b=rows[k], c=rows[k+1], d=rows[k+2];
         const h=c[0]-b[0], t=(v-b[0])/h;
         function value(i) {
             const m=h*(c[i]-a[i])/(c[0]-a[0]), q=h*(d[i]-b[i])/(d[0]-b[0]);
-            return blend(b[i],c[i],smooth(t)) + t*(1-t)*(m*(1-t)-q*t);
+            return blend(b[i],c[i],smooth(t))+t*(1-t)*(m*(1-t)-q*t);
         }
-        return [value(1), value(2), value(3), value(4)];
+        return [value(1),value(2),value(3),value(4),value(5),value(6)];
     }
-    function features(x,z) {
-        const u=abs(x);
-        // Brow bone, orbital hollow, cheeks and chin pad.
-        let h = 1.4*g((u-12)/9)*g((z-7-0.8*g((u-13)/5))/3.1)
-              - 1.95*g((u-13)/10)*g(z/6)
-              + 1.75*g((u-15)/8)*g((z+8)/6)
-              + 1.05*g(x/6)*g((z+27.8)/3.3);
-        const nx=u*100/p.noseSize, nz=(z+10)*100/p.noseSize;
+    function features(u,z) {
+        // Brow, lower orbit, cheek pads and the taper above the chin.
+        let h=.39*g((u-9.3)/5.1)*g((z-2.2)/1.9)
+            -.55*g((u-7.5)/5.4)*g((z+3.1)/3.98)
+            -.61*g((u-8.25)/3.85)*g((z+.72)/2.09)
+            +.28*g(u/4.15)*g((z-.31)/2.7)
+            +1.09*g((u-13.3)/3.1)*g((z+1.37)/3.48)
+            +1.41*g((u-9.6)/5.9)*g((z+11.7)/5.4)
+            +.24*g(u/3.4)*g((z+20.9)/1.45);
+        const x=u*100/p.noseSize, t=(z+9.3)*100/p.noseSize;
         const tip=p.noseShape/100;
-        const base=nz-0.95*tip;
-        // Radix, tapered bridge, tip, alae and nostril recesses.
-        h += (p.noseHeight/100)*(
-            3.3*g(nx/3.5)*g((nz-8.1)/9) +
-            2.0*g(nx/2.55)*g((nz-3)/6) +
-            4.75*g(nx/(3.25+tip*0.38))*g(base/(2.65+tip*0.3)) +
-            2.6*g((nx-3.25)/1.68)*g((nz+1.1)/1.8) +
-            0.87*g(nx/0.92)*g((nz+2)/1.5) -
-            1.32*g((nx-2.35)/0.84)*g((nz+2.15-0.22*(nx-2.35))/0.44)
+        const nostril=t+1.36-.36*(x-1.52);
+        h+=p.noseHeight/100*(
+            2.45*g(x/2.89)*g((t-5.35)/5.25)
+            +1.68*g(x/2.31)*g((t-2.12)/3.27)
+            +3.074*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
+            +1.16*g((x-2.16)/.92)*g((t+.4)/1.23)
+            +.63*g(x/.74)*g((t+1.5)/.76)
+            -.81*g((x-1.61)/.57)*g(nostril/.44)
+            -.27*g((x-2.96)/.41)*g((t+.63)/1.23)
         );
-        h += 0.36*g((u-1.1)/0.62)*g((z+14.8)/1.6);
-        const m = u/(7.25*p.mouthWidth/100);
-        const line = -18.7 + 1.75*p.smile/100*m*m - 0.32*g(m/0.2);
-        const lip = (z-line)*100/p.lipHeight;
-        const bow = 0.7+0.41*g((m-0.29)/0.21);
-        const fade = 1-smooth((m-0.35)/0.74);
-        h += 0.56*g(m/1.16)*g((z+19)/4.6) +
-            fade*(1.88*g((lip-bow)/1.03) + 2.08*g((lip+1.15)/1.16) -
-                  0.83*g(lip/0.3) - 0.48*g((lip+3.4)/0.98)) -
-            0.52*g((m-0.95)/0.12)*g(lip/0.65);
+        // Philtrum, Cupid's bow, lip seam, lower lip and labiomental fold.
+        h+=.63*g(u/3.6)*g((z+13.68)/2.74)
+            +.1*g((u-.88)/.71)*g((z+12.82)/.92)
+            -.19*g(u/.57)*g((z+12.39)/.58);
+        const m=u/(3.87*p.mouthWidth/100);
+        const line=-15.59+.285*(g((m-.31)/.22)+g((m+.31)/.22))+(1.93*p.smile/100-.91)*m*m;
+        const lip=(z-line)*100/p.lipHeight;
+        const fade=1-smooth((m-.28)/.81);
+        h+=fade*(1.56*g((lip-1.1+.09*g(m/.16))/1.26)
+            +1.75*g(((z+17.12-.42*m*m)*100/p.lipHeight)/1.44)
+            -.39*g(lip/.32)-.44*g((z+18.85-.62*m*m)/.6))
+            -.39*g((m-.94)/.23)*g(lip/1.04);
         return h;
     }
-    function skin(a,v,inside,sectionAtV=section(v),rim=0) {
-        const [radius,front,back,rearZ]=sectionAtV;
-        const c=cos(a), s=sin(a), rear=(1-c)/2;
-        const jaw=1+(p.jaw-100)/100*smooth((-v-4)/25);
-        const rx=Math.max(14, radius*width*jaw), ry=(back-front)/2;
-        const depth=inside ? 3.45-0.65*smooth((v-9)/9) : 0;
-        let x=(rx-depth)*s;
-        let y=(front+back)/2-(ry-depth)*c;
-        let z=blend(v,rearZ,rear);
-        // Move the jaw without changing the socket or the lid.
-        z += Math.min(0,v+7)*(p.faceLength-100)/100*(1-rear);
-        if (inside) z += 2.8*smooth((-v-9)/18);
-        if (c>0) {
-            const f=smooth(c/0.7)*(1-smooth((v-9)/9));
-            y -= f*(3.8*s*s + (inside ? 0 : features(radius*s,v)+rim));
+    function skin(a,v,inside,row=section(v,inside),lid=0) {
+        const [r,front,ySide,zSide,yBack,zBack]=row;
+        const c=cos(a), s=sin(a), u=abs(s);
+        if (v===23.2) return inside ? seam(...openingAt(a),0) : seam(rx*s,rz*c,0);
+        const lower=smooth((-v-4)/16);
+        const jaw=1+(p.jaw/100-1)*lower*smooth((c+.6)/1.1);
+        const factor=(1-smooth((v-7)/16.2));
+        const w=inside ? blend(r*width,innerX,smooth((v+3)/11)) :
+            r*blend(width*jaw,1,smooth((-v-15)/7.65)*(1-smooth(c/.7)));
+        let x=w*s;
+        const q=max(0,c), flatten=smooth((v+17.6)/6.5)*factor;
+        let y=blend(ySide,c>0 ? front : yBack,abs(c));
+        let z=blend(zSide,c>0 ? v : zBack,abs(c));
+        if (abs(c)<.23) {
+            // Match the tangents of the side patch to both meridians.
+            const d=(.23-abs(c))**2/.92;
+            y+=d*(front+yBack-2*ySide);
+            z+=d*(v+zBack-2*zSide);
         }
-        if (!inside) {
-            const du=(Math.atan2(abs(s),c)-1.61)/0.195;
-            const dv=(v+5.3)/9;
-            const r=Math.hypot(du-0.22*dv,dv);
-            const ear = (3.6*g(r/0.88)+2.7*g((r-0.76)/0.23)
-                -1.4*g(r/0.34)+1.4*g((du-0.17)/0.18)*g((dv-0.12)/0.48));
-            x+=s*ear;
+        if (inside) {
+            // Blend the front of the inner wall into the lower oblique rim.
+            z-=7.72*smooth((v-5)/18.2)*q;
+            const weight=blend(smooth((v+10)/21),smooth((v-3)/20.2),smooth((c+.37)/.81));
+            const [ox,ov]=openingAt(a);
+            x+=weight*(ox-innerX*s);
+            y-=sz*weight*(ov-innerZ*c);
+            z+=sy*weight*(ov-innerZ*c);
+        } else {
+            x-=s*u*u*.61*g((v+14)/5.7)*smooth((c+.2)/.35);
+            x-=s*.85*g((atan2(u,c)-1.77)/.243)*g((v+3)/13.7);
+            if (c<0) y-=3.04*c*(1+c)*smooth((-v-9)/13.65);
+            z+=(v-z)*flatten*smooth(q/.66)+1.15*u*u*q*g((v+22)/4.6);
+            z+=min(v+6,0)*(p.faceLength/100-1)*smooth((c+.22)/1.22);
+            z+=2.15*q*(1-g(u/.425))*g((v+22.5)/3.6);
+            if (c>0) {
+                const f=factor*smooth(c/.68);
+                y-=f*(features(r*u,v)+lid+1.9*s*s*g((v-9)/9));
+            }
         }
-        return point(x,y,z);
+        return [x,y,z];
     }
-    // Map an annulus onto each rectangular opening in the loft. Reuse its
-    // perimeter indices and stitch through to the inner shell, leaving a hole.
-    function orbit(grid,side,inside) {
+    // Inset an almond-shaped opening within a rectangular patch. The lid
+    // and its flared inner seat use corresponding rings all the way around.
+    function orbit(grid,side,inside,eye) {
         const boundary=[];
         const add=(i,j)=>boundary.push([half[i],levels[j],grid[j][side>0 ? i : n-i]]);
         for (let i=left;i<right;i++) add(i,low);
         for (let j=low;j<high;j++) add(right,j);
         for (let i=right;i>left;i--) add(i,high);
         for (let j=high;j>low;j--) add(left,j);
-        const center=0.412, w=0.234*p.eyeWidth*p.eyeSize/10000;
-        const h=3.85*p.eyeHeight*p.eyeSize/10000;
-        const tilt=Math.tan(p.eyeTilt*PI/180)*w*29;
-        let previous=boundary.map(b=>b[2]);
-        const layers=inside ? 6 : 15;
+        const a0=.5*p.eyeSpacing/100, z0=-3.64;
+        const w=.211*p.eyeWidth*p.eyeSize/10000, h=1.64*p.eyeHeight*p.eyeSize/10000;
+        const tilt=Math.tan(p.eyeTilt*PI/180)*w*15.4;
+        const rays=boundary.map(([a,z])=>{
+            const dx=(a-a0)/w, dy=(z-z0-tilt*dx)/h;
+            const b=atan2(dy,dx), x=cos(b), y=sin(b);
+            const da=w*x, dz=h*(y*(1-(.295-.00235*p.eyeShape)*x*x)+.11*y*y)+tilt*x;
+            const u=a0+da, v=z0+dz;
+            return {a,z,u,v,x,y,span:hypot((a-u)*15.4,z-v)};
+        });
+        let last=boundary.map(b=>b[2]);
+        const layers=draft ? (inside ? 5 : 10) : (inside ? 10 : 19);
         for (let k=layers-1;k>=0;k--) {
-            const t=k/layers;
-            const row=boundary.map(([a,z])=>{
-                const dx=(a-center)/w;
-                const angle=Math.atan2((z-tilt*dx)/h,dx);
-                const x=cos(angle), y=sin(angle);
-                const contour=y*(1-(0.31-p.eyeShape*0.0025)*x*x);
-                const da=w*x, dz=h*(contour+0.09*y*y)+tilt*x;
-                const spread=inside ? 1.08 : 1;
-                const u=blend(center+spread*da,a,t), v=blend(spread*dz,z,t);
-                const distance=t*Math.hypot((a-center-da)*29,z-dz);
-                const lid=(0.86+0.36*y)*g((distance-0.55)/0.88)
-                    - 0.48*Math.max(0,y)*g((distance-1.98)/0.46);
-                return skin(side*u,v,inside,section(v),lid*(1-smooth(t)));
+            const t=(k/layers)**1.47;
+            const ring=rays.map(({a,z,u,v,x,y,span},i)=>{
+                const d=span*t;
+                const b=side*blend(u,a,t), height=blend(v,z,t);
+                if (inside) {
+                    const j=eye[i]*3;
+                    const [x0,y0,z0]=skin(side*u,v,true);
+                    const [x1,y1,z1]=skin(b,height,true);
+                    const edge=1-smooth(t);
+                    // Keep the eye seat recessed when scaling down the head.
+                    const inner=vertices[j+1]/scale+max(.64,.88/scale);
+                    const dish=1-smooth(d/3.7);
+                    return point(x1+(vertices[j]/scale-x0)*edge,
+                        blend(y1,inner+.40*d+.13*d*d,dish),
+                        z1+(vertices[j+2]/scale-z0)*edge);
+                }
+                const lid=(.51+.21*y)*g((d-.32)/.83)
+                    -.24*max(0,-y)*g((d-1.33)/.64)
+                    -.46*max(0,x)*g(y/.31)*g((d-.55)/1.33)
+                    -.25*max(0,y)*g((d-1.38)/.53)
+                    +.15*g((d-1.92)/.65)*max(0,y);
+                return point(...skin(b,height,false,section(height,false),lid*(1-smooth(t))));
             });
-            for (let i=0;i<row.length;i++) {
-                const j=(i+1)%row.length;
-                quad(previous[i],previous[j],row[j],row[i],inside !== (side<0));
-            }
-            previous=row;
+            join(last,ring,inside !== (side<0));
+            last=ring;
         }
-        return previous;
+        return last;
     }
-    function shell(inside) {
+    const earLeft=half.indexOf(1.4), earRight=half.indexOf(2.3);
+    const earLow=levels.findIndex(v=>v>=-13.83), earHigh=levels.findIndex(v=>v>=16.28);
+    // The pinna grows out of a small recessed attachment. Roll the helix
+    // back over its base, then sculpt the concha and the inner folds.
+    function ear(grid,side) {
+        const edge=[];
+        const add=(i,j)=>{
+            const a=half[i], v=levels[j];
+            const b=atan2((v+3.45)/(v < -3.45 ? 10 : 19),(a-1.83)/.43);
+            edge.push({a,v,id:grid[j][side>0 ? i : n-i],u:cos(b),h:sin(b)});
+        };
+        for (let i=earLeft;i<earRight;i++) add(i,earLow);
+        for (let j=earLow;j<earHigh;j++) add(earRight,j);
+        for (let i=earRight;i>earLeft;i--) add(i,earHigh);
+        for (let j=earHigh;j>earLow;j--) add(earLeft,j);
+        let last=edge.map(q=>q.id);
+        function layer(fn) {
+            const ring=edge.map(fn);
+            join(last,ring,side<0);
+            last=ring;
+        }
+        for (let i=1;i<=7;i++) {
+            const t=i/7;
+            layer(({a,v,u,h})=>point(...skin(side*blend(a,1.83+.13*u,t),
+                blend(v,-3.45+(h<0 ? 6.1 : 8.8)*h,t),false)));
+        }
+        function pinna(u,h,d) {
+            const lobe=g((h+.824)/.26);
+            const x=19.59+1.88*u+1.2*h-.99*h*h-.36*lobe+.55*lobe*u;
+            const y=7.51+3.75*u+.89*h-.59*h*h+.4*lobe*u;
+            const z=-5.59+6.96*h+.47*u;
+            const lower=smooth((-z-4)/16)*.35;
+            return [(x+.71*d)*width*(1+(p.jaw/100-1)*lower),y-.71*d,z];
+        }
+        const root=last;
+        for (let i=1;i<=6;i++) {
+            const t=i/6;
+            layer(({u,h},j)=>{
+                const [x,y,z]=pinna((.49+.34*t)*u,(.57+.27*t)*h,-.83-1.08*(1-t));
+                const k=3*root[j];
+                return point(blend(vertices[k]/scale,side*x,t),
+                    blend(vertices[k+1]/scale,y,t),blend(vertices[k+2]/scale,z,t));
+            });
+        }
+        for (let i=1;i<=10;i++) {
+            const t=PI*i/10;
+            layer(({u,h})=>{
+                const [x,y,z]=pinna((.83+.232*sin(t))*u,(.84+.167*sin(t))*h,-.83*cos(t));
+                return point(side*x,y,z);
+            });
+        }
+        function relief(u,h,r) {
+            const d=.83-1.18*(1-smooth((r-.42)/.4))
+                +.79*g((u-.21+.34*h)/.196)*g((h-.17)/.44)
+                +.63*g((u-.17-.45*h)/.16)*g((h-.33)/.27)
+                +.88*g((u+.46)/.215)*g((h+.1)/.24)
+                +.58*g((u+.22)/.49)*g((h+.6)/.29);
+            const [x,y,z]=pinna(u,h,d);
+            return point(side*x,y,z);
+        }
+        const folds=draft ? 11 : 22;
+        for (let i=folds-1;i>0;i--) {
+            const r=i/folds;
+            layer(({u,h})=>relief(.83*u*r,.84*h*r,r));
+        }
+        const pole=relief(0,0,0);
+        for (let i=0;i<last.length;i++) {
+            const a=last[i], b=last[(i+1)%last.length];
+            if (side<0) triangles.push(b,a,pole);
+            else triangles.push(a,b,pole);
+        }
+    }
+    function shell(inside,eyes) {
         const grid=levels.map((v,j)=>{
-            // Let the inner wall meet the collar above the tip of the chin.
-            if (inside && v < -28) return null;
-            const row=section(v);
+            if (inside && v < -12) return null;
+            const row=section(v,inside);
             return angles.map((a,i)=>{
-                const column=Math.min(i,n-i);
+                const column=min(i,n-i);
+                if (!inside && j>earLow && j<earHigh && column>earLeft && column<earRight) return -1;
                 if (j>low && j<high && column>left && column<right) return -1;
-                return skin(a,v,inside,row);
+                return point(...skin(a,v,inside,row));
             });
         });
         for (let j=1;j<grid.length;j++) {
@@ -673,82 +861,204 @@ function makeHead(p) {
             if (!a) continue;
             for (let i=0;i<n;i++) {
                 const k=(i+1)%n;
-                if (Math.min(a[i],a[k],b[i],b[k])>=0) quad(a[i],a[k],b[k],b[i],inside);
+                if (min(a[i],a[k],b[i],b[k])>=0) quad(a[i],a[k],b[k],b[i],inside);
             }
         }
-        return {bottom:grid.find(Boolean), top:grid[grid.length-1], eyes:[1,-1].map(s=>orbit(grid,s,inside))};
+        if (!inside) for (const s of [1,-1]) ear(grid,s);
+        return {bottom:grid.find(Boolean),jaw:inside?[]:grid.slice(0,earLow+1).reverse(),top:grid[grid.length-1],
+            eyes:[1,-1].map((s,i)=>orbit(grid,s,inside,inside && eyes[i]))};
     }
-    const outer=shell(false), inner=shell(true);
-    join(outer.top,inner.top);
-    outer.eyes.forEach((row,index)=>{
-        const other=inner.eyes[index];
-        for (let i=0;i<row.length;i++) {
-            const j=(i+1)%row.length;
-            quad(row[i],row[j],other[j],other[i],index===1);
-        }
+    const outer=shell(false), inner=shell(true,outer.eyes);
+    outer.eyes.forEach((row,i)=>join(row,inner.eyes[i],i===1));
+
+    // The underside of the cup follows the jaw. Widen the elastic opening
+    // along Y so the hook can tilt and pass through the neck seat.
+    const seatY=8.15, seatZ=-17.03;
+    const slots=angles.map(a=>{
+        const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
+        const dx=1.86*s*q, dy=-2.25-5.32*c*q;
+        const b=atan2(dx,-dy);
+        const start=.075-.495*c-.07*relief*smooth(-c)*g(s/.38);
+        return {a,delta:atan2(sin(b-a),cos(b-a)),start,end:Math.acos(hypot(dx,dy)/seat)};
     });
-    // Spherical neck seat with a through hole and a reinforced inner collar.
-    const bore=3.3;
     let last=outer.bottom;
-    function collar(r,z) {
-        const next=ring(r,r,3,z);
-        join(next,last);
-        last=next;
+    // Round the chin into the underside of the jaw before the neck lip.
+    for (const [front,z0,ySide,zSide,yBack,zBack] of [
+        [-9.56,-23.07,3.99,-17.99,17.01,-11.77],
+        [-8.48,-23.21,4.63,-18.15,16.97,-11.83],
+        [-6.17,-22.98,5.64,-18.32,16.92,-11.89],
+        [-3.51,-22.34,6.95,-18.04,16.89,-11.95]
+    ]) {
+        const t=(front+10.62)/10;
+        collar(angles.map((a,i)=>{
+            const c=cos(a), s=sin(a), q=max(0,c);
+            const y=blend(ySide,c>0 ? front : yBack,abs(c));
+            const z=blend(zSide,c>0 ? z0 : zBack,abs(c))+(1.18*s*s+2.13*(1-g(s/.412)))*q*(1-t)
+                +(1-t)*(z0+6)*(p.faceLength/100-1)*smooth((c+.22)/1.22);
+            const j=outer.bottom[i]*3, f=smooth((c-.31)/.55);
+            const e=slots[i].start, r0=seat*cos(e)+.66;
+            const toward=(k,b,v)=>blend(blend(vertices[j+k]/scale,b,t),v,f);
+            return point(blend(vertices[j]/scale,r0*s,t),toward(1,seatY-r0*c,y),
+                toward(2,seatZ+seat*sin(e)-.14,z));
+        }));
+        outer.jaw.push(last);
     }
-    collar(11.4,-27.7);
-    const end=Math.acos(bore/seat);
-    for (let i=0;i<=16;i++) {
-        const a=blend(0.08,end,i/16);
-        collar(seat*cos(a),-28+seat*sin(a));
-    }
-    collar(bore,-16.3);
-    collar(7.1,-17.6);
-    collar(9.4,-20.9);
-    join(inner.bottom,last);
-    const face=finish('头壳');
-    // The tapered registration lip seats inside the open skull.
-    const rx=32.5*width, ry=33.5;
-    function dome(inset) {
-        const base=inset ? 19.4 : 18;
-        const start=ring(rx-inset,ry-inset,2.5,base);
-        let last=start;
-        for (let i=1;i<32;i++) {
-            const a=i*PI/64;
-            const row=ring((rx-inset)*cos(a),(ry-inset)*cos(a),2.5,base+(41-inset-base)*sin(a));
-            join(last,row,!!inset);
-            last=row;
-        }
-        const pole=point(0,2.5,41-inset);
-        for (let i=0;i<n;i++) {
-            const j=(i+1)%n;
-            if (inset) triangles.push(last[j],last[i],pole);
-            else triangles.push(last[i],last[j],pole);
-        }
-        return start;
-    }
-    last=dome(0);
-    for (const [inset,z] of [[2.8+fit,18],[3.5+fit,14.5],[5.2+fit,14.5],[5.2+fit,18]]) {
-        const row=ring(rx-inset,ry-inset,2.5,z);
+    function collar(row) {
         join(row,last);
         last=row;
     }
-    join(dome(2.8),last);
+    const arcs=draft ? 11 : 23;
+    for (let i=-1;i<=arcs;i++) {
+        const t=max(0,i)/arcs;
+        collar(slots.map(({a,delta,start,end})=>{
+            const b=a+delta*t, e=blend(start,end,t);
+            const r=seat*cos(e)+(i<0 ? .66 : 0);
+            return point(r*sin(b),seatY-r*cos(b),seatZ+seat*sin(e)-(i<0 ? .14 : 0));
+        }));
+    }
+    for (const [w,h,d] of [[1.86,5.32,1.42],[2.12,5.48,1.84],[3.15,5.78,1.81]]) {
+        collar(angles.map(a=>{
+            const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
+            const dx=1.86*s*q, dy=-2.25-5.32*c*q;
+            return point(w*s*q,seatY-2.25-h*c*q,seatZ+sqrt(seat*seat-dx*dx-dy*dy)+d);
+        }));
+    }
+    collar(inner.bottom);
+
+    // Fair the transition from the cheeks to the underside. Leave the
+    // centre of the chin, the mouth, and the socket unchanged.
+    const jaw=outer.jaw;
+    for (let i=0;i<n;i++) {
+        const angle=min(angles[i],2*PI-angles[i]);
+        const weight=.39*smooth((angle-.27)/.49)*smooth((2.39-angle)/.61);
+        if (!weight) continue;
+        for (let pass=0;pass<(draft?4:12);pass++) {
+            for (let j=1+pass%2;j<jaw.length-1;j+=2) {
+                const a=3*jaw[j-1][i], b=3*jaw[j][i], c=3*jaw[j+1][i];
+                for (let k=0;k<3;k++) {
+                    vertices[b+k]+=weight*(vertices[a+k]+vertices[c+k]-2*vertices[b+k]);
+                }
+            }
+        }
+        for (const ring of jaw) {
+            const k=3*ring[i], y=vertices[k+1]/scale, z=vertices[k+2]/scale;
+            const pad=.64*g((z+19.55)/1.42)*g((y+3.31)/3.83)-.18*g((z+16.22)/1.7)*g(y/4.17);
+            vertices[k]+=scale*width*pad*sin(angles[i]);
+        }
+    }
+
+    // Partition the annulus into four radial patches. Their shared edges
+    // surround two blind magnet pockets and a pair of locating bosses.
+    const pocketRadius=3.59, pocketDepth=1.32-relief;
+    function rim(seamEdge,opening,cap) {
+        // A narrow land along the edge keeps the long radial triangles
+        // around the recesses from distorting the outer silhouette.
+        const outline=angles.map(a=>point(...seam((rx-.066)*sin(a),(rz-.066)*cos(a),0)));
+        join(seamEdge,outline,cap);
+        const rails=new Array(n), patches=[];
+        const index=i=>i%n;
+        const wrap=a=>atan2(sin(a),cos(a));
+        for (let k=0;k<4;k++) {
+            const a=k*PI/2;
+            const ids=angles.map((b,i)=>[wrap(b-a),i]).filter(([d])=>abs(d)<.37)
+                .sort(([a],[b])=>a-b).map(([,i])=>i);
+            patches.push(ids);
+            ids.slice(1,-1).forEach(i=>rails[i]=null);
+        }
+        for (let i=0;i<n;i++) {
+            if (rails[i]===null) continue;
+            const b=angles[i], [ox,ov]=openingAt(b);
+            const rail=[outline[i]];
+            for (let j=1;j<8;j++)
+                rail.push(point(...seam(blend((rx-.066)*sin(b),ox,j/8),blend((rz-.066)*cos(b),ov,j/8),0)));
+            rail.push(opening[i]);
+            rails[i]=rail;
+        }
+        rails.forEach((rail,i)=>{
+            const other=rails[index(i+1)];
+            if (rail && other) for (let j=0;j<8;j++) quad(rail[j],other[j],other[j+1],rail[j+1],cap);
+        });
+        patches.forEach((ids,k)=>{
+            const edge=ids.map(i=>outline[i]).concat(rails[ids[ids.length-1]].slice(1,-1),
+                ids.slice().reverse().map(i=>opening[i]),rails[ids[0]].slice(1,-1).reverse());
+            const x0=(rx-3.22-.4*relief)*sin(k*PI/2), v0=(rz-4.68)*cos(k*PI/2);
+            const rays=edge.map(i=>{
+                const x=vertices[3*i]/scale-x0;
+                const v=(vertices[3*i+2]/scale-cz)*sy-(vertices[3*i+1]/scale-cy)*sz-v0;
+                const r=hypot(x,v);
+                return [x/r,v/r];
+            });
+            let last=edge;
+            const magnet=k%2===0;
+            const rings=magnet ? [[3.7,0],[pocketRadius,.12],[pocketRadius,pocketDepth]] :
+                cap ? [[1.68,0],[1.64,-1.15],[1.41,-1.64],[1.04,-2.03],[.61,-2.22]] :
+                    [[1.76+fit,0],[1.68+fit,.21],[1.68+fit,2.24+fit]];
+            const sign=cap ? 1 : -1;
+            for (const [r,d] of rings) {
+                const ring=rays.map(([x,v])=>point(...seam(x0+r*x,v0+r*v,sign*d)));
+                join(last,ring,cap);
+                last=ring;
+            }
+            const pole=point(...seam(x0,v0,cap && !magnet ? -2.29 : sign*rings[rings.length-1][1]));
+            for (let i=0;i<last.length;i++) {
+                const a=last[i], b=last[(i+1)%last.length];
+                if (cap) triangles.push(b,a,pole);
+                else triangles.push(a,b,pole);
+            }
+        });
+    }
+    rim(outer.top,inner.top,false);
+    const face=finish('头壳');
+    face.neckCenter=[0,seatY*scale,seatZ*scale];
+    face.printNormal=[sy,sz];
+    face.pocket={diameter:2*scale*pocketRadius,depth:scale*pocketDepth};
+    // Measure the projected outer aperture after applying all facial controls.
+    const xs=outer.eyes[0].map(i=>face.positions[i*3]);
+    const zs=outer.eyes[0].map(i=>face.positions[i*3+2]);
+    face.eye={width:max(...xs)-min(...xs),height:max(...zs)-min(...zs),spacing:max(...xs)+min(...xs)};
+    function dome(inside) {
+        let first, last;
+        const height=inside ? 17.54 : 20.2;
+        const steps=draft ? 19 : 38;
+        for (let i=0;i<steps;i++) {
+            const b=PI*i/(2*steps), d=height*sin(b), t=smooth((d-1.7)/7);
+            const ring=angles.map(a=>{
+                const [ox,ov]=openingAt(a);
+                const x=inside ? blend(ox,(rx-2.68)*sin(a),t) : rx*sin(a);
+                const v=inside ? blend(ov,(rz-2.68)*cos(a),t) : rz*cos(a);
+                return point(...seam(x*cos(b),v*cos(b),d));
+            });
+            if (i) join(last,ring,inside);
+            else first=ring;
+            last=ring;
+        }
+        const pole=point(...seam(0,0,height));
+        for (let i=0;i<n;i++) {
+            const a=last[i], b=last[(i+1)%n];
+            if (inside) triangles.push(b,a,pole);
+            else triangles.push(a,b,pole);
+        }
+        return first;
+    }
+    rim(dome(false),dome(true),true);
     return [face,finish('头盖')];
 }
 </script>
 <script id="bjd-body">
 // The 1/3 pattern uses millimetres. Only the finished radial clearance is
 // independent of doll size. The neck matches the head across body proportions.
-function makeBody(p) {
+function makeBody(p,draft=false) {
     const {sqrt, sin, cos, exp, asin, acos, PI, min, max, abs, hypot} = Math;
     const unit = 3*p.scale*p.height/100, gap = p.clearance/unit;
-    const bore = p.cord*50/p.height, neck = 1200/p.height;
-    const w = p.limbWidth/100, chest = p.chest/100, waist = p.waist/100, hips = p.hips/100;
+    const bore = p.cord*50/p.height, neck = neckRadius(p.scale)/unit;
+    const w = p.limbWidth/100, fullness = (p.chest-100)/15, waist = p.waist/100, hips = p.hips/100;
     const ankleZ = 27, kneeZ = ankleZ+142*p.legLength/100, hipZ = kneeZ+146*p.legLength/100;
-    const waistZ = hipZ+56, shoulderZ = waistZ+84, neckZ = shoulderZ+53;
+    const baseZ = hipZ+84, shoulderZ = baseZ+54.35, neckZ = baseZ+109.06, neckY = 2.8;
     const elbowZ = shoulderZ-102*p.armLength/100, wristZ = elbowZ-91*p.armLength/100;
-    const hipX = 24.5*hips, shoulderX = 57*p.shoulders/100;
-    const waistBall = 19.5*waist, shoulderBall = 14.5*w, hipBall = min(18.5*w,hipX-3.7);
+    const hipX = 25.6*hips, shoulderX = 51.325*p.shoulders/100;
+    const waistBall = 30.4*(.85+.15*waist), waistY = -6.35, waistZ = baseZ-waistBall*.24;
+    const shoulderBall = 16*w, hipBall = min(21.2*w,hipX-3.7);
+    const smooth = t => t<0 ? 0 : t>1 ? 1 : t*t*(3-2*t);
     const mix = (a,b,t) => a+(b-a)*t;
     const bell = t => exp(-t*t);
     const meshes = [];
@@ -757,19 +1067,19 @@ function makeBody(p) {
         verts.push(x,y,z);
         return verts.length/3-1;
     }
-    function finish(name, pair=false) {
+    function finish(name, joints) {
         const positions = new Float32Array(verts.length);
         for (let i=0;i<verts.length;i++) positions[i]=verts[i]*unit;
         const indices = new Uint32Array(faces);
-        meshes.push({name:pair ? '左'+name : name, positions, indices});
-        if (pair) {
+        meshes.push({name:joints ? '左'+name : name, positions, indices, joints, side:1});
+        if (joints) {
             const mirrored = positions.slice(), reversed = indices.slice();
             for (let i=0; i<mirrored.length; i+=3) mirrored[i] *= -1;
             for (let i=0; i<reversed.length; i+=3) {
                 reversed[i] = indices[i+1];
                 reversed[i+1] = indices[i];
             }
-            meshes.push({name:'右'+name,positions:mirrored,indices:reversed});
+            meshes.push({name:'右'+name,positions:mirrored,indices:reversed,joints,side:-1});
         }
         verts = [];
         faces = [];
@@ -815,51 +1125,106 @@ function makeBody(p) {
             loft.add(oval(angles,x,y,z+r*sin(a),r*cos(a)));
         }
     }
-    const torsoAngles=circle(96,-PI/2);
+    const torsoAngles=circle(draft ? 72 : 144,-PI/2);
     function trunk() {
-        const loft=tube();
-        const band=(z,x,y,dy=0)=>loft.add(oval(torsoAngles,0,dy,z,x,y));
-        const shoulder=shoulderBall, baseX=shoulderX-shoulder*1.05;
-        sphere(torsoAngles,loft,0,0,waistZ,waistBall,-acos(1.35*bore/waistBall),0,15);
-        const chestX=min(42*chest,baseX+1.7);
-        function skin([z,x,y,offset]) {
-            const h=z-shoulderZ;
+        const loft=tube(), shoulder=shoulderBall+gap;
+        const rimX=shoulderX-.47*shoulderBall;
+        const shoulderShift=rimX-43.74;
+        const waistR=waistBall+gap;
+        const opening=asin(.24*waistBall/waistR);
+        const arc=a=>opening+(.241+.045*cos(a)**2)*cos(2*a)**2;
+        // Concave lower seat. Raise the centre of each quadrant to give
+        // the abdomen room to pivot under the scalloped lower edge.
+        for (let j=0;j<=18;j++) {
             loft.add(torsoAngles.map(a=>{
-                const u=x*cos(a), v=sin(a);
-                const bust=9*chest*bell((abs(u)-17)/13)*bell((h+32)/12);
-                const collar=1.1*bell((h+2-abs(u)*.16)/3.1);
-                const spine=1.8*bell(u/4)*bell((h+27)/44);
-                const depth=v<0 ? y+bust+collar : y-spine;
-                return vertex(u,offset+depth*v,z);
+                const phi=mix(.86,arc(a),j/18), r=waistR*cos(phi);
+                return vertex(r*cos(a),waistY+r*sin(a),waistZ+waistR*sin(phi));
             }));
         }
-        sections([
-            [waistZ+.87,30*waist,22.8*waist,0], [waistZ+6,30.7*waist,23.3*waist,0],
-            [waistZ+20,31*waist,24*waist,1], [waistZ+35,36*chest,25*chest,0],
-            [shoulderZ-39,chestX-.8,26*chest,-1], [shoulderZ-30,chestX,27.9*chest,0],
-            [shoulderZ-23,baseX+.25,27.7*chest,0]
-        ],4,skin);
-        // Cut two patches out of each chest wall. Join each patch perimeter
-        // to its spherical cup and continue through to the shared cavity.
+        const profile=[
+            // Level, half-width, front, back and depth at the sides.
+            [10,37.1,-39.56,25.2,-6.2],[13,37.9,-40.38,25.7,-6.2],
+            [18,38.7,-41.26,25.86,-6.11],[25,39.3,-39.35,26.56,-5.7],
+            [34,40.5,-34.51,27.29,-4.31],[43,42.6,-30.42,26.21,-2.44],
+            [54.35,43.72,-24.05,23.32,-.4],[63,43.64,-20.86,22.31,.92],
+            [68,43.5,-17.06,20.1,1.8],[70,41.7,-15.51,19.35,2.3],
+            [73,33,-13.68,18.35,2.4],[76,20.08,-11.66,17.18,2.54],
+            [80,15.22,-10.14,16.78,2.85],[86,13.73,-10,16.53,3],
+            [91,13.39,-10.6,16.4,3],[97,13.36,-11.05,16.3,2.8],
+            [105,13.46,-10.62,16.25,2.8]
+        ];
+        function station(z) {
+            let i=1;
+            while (profile[i+1][0]<z) i++;
+            const a=profile[i-1], b=profile[i], c=profile[i+1], d=profile[i+2];
+            const h=c[0]-b[0], t=(z-b[0])/h;
+            function f(j) {
+                const p=h*(c[j]-a[j])/(c[0]-a[0]), q=h*(d[j]-b[j])/(d[0]-b[0]);
+                return mix(b[j],c[j],smooth(t))+t*(1-t)*(p*(1-t)-q*t);
+            }
+            return [f(1),f(2),f(3),f(4)];
+        }
+        function contour(a,z,row) {
+            const [rx,front,back,dy]=row, s=sin(a), c=cos(a), u=abs(c);
+            const clavicle=bell((z-60.5-10*u)/2.4);
+            const low=1-smooth((z-30)/39);
+            const x=(rx+shoulderShift*(.48+.52*smooth((z-17)/23))*(1-smooth((z-69)/10)))
+                *c*(1+(.14+.2*low)*s*s);
+            const w=abs(x);
+            let y=dy+(s<0?dy-front:back-dy)*s*(1+(.12+.32*low)*c*c);
+            if (s<0) {
+                const rise=bell((z-17.1)/16.8);
+                const depth=2.37+(fullness<0?1.6:7.52)*fullness;
+                const hollow=1.21*bell(w/3.2)*bell((z-56)/9.3);
+                const tendon=1.31*bell((sqrt(w*w+2.4)-4.5-.24*(z-62))/2.8)*bell((z-75)/15);
+                y+=s*(depth*rise*bell((sqrt(w*w+2.4)-16.9)/13.7)+1.53*min(0,fullness)*rise
+                    +2.22*clavicle*(1-bell(w/5.8))+tendon-hollow-1.05*bell(w/4.6)*bell((z-29)/12.4));
+            } else {
+                // Preserve stock behind the waist seat on the smaller bodies.
+                const pad=1.65*max(0,1/unit-1)*bell(w/11)*bell((z-13)/9);
+                y-=s*(3.87*bell(w/9.33)*bell((z-11)/18.5)+.57*bell(w/4.1)*bell((z-32)/22)-pad);
+            }
+            return [x,y];
+        }
+        const bottom=station(13), above=station(13.15);
+        for (let j=1;j<=9;j++) {
+            const t=j/9;
+            loft.add(torsoAngles.map(a=>{
+                const phi=arc(a), r=waistR*cos(phi), h=waistR*sin(phi)-.24*waistBall;
+                const [x,y]=contour(a,13,bottom);
+                const [xt,yt]=contour(a,13.15,above);
+                const x0=r*cos(a), y0=waistY+r*sin(a), span=max(2.8,1.37*hypot(x-x0,y-y0));
+                const d=2*(13-h)/.15;
+                function fillet(u,v,s,k) {
+                    return mix(u,v,smooth(t))+t*(1-t)*(span*s*(1-t)-d*(k-v)*t);
+                }
+                return vertex(fillet(x0,x,cos(a),xt),fillet(y0,y,sin(a),yt),baseZ+mix(h,13,t*t));
+            }));
+        }
+        function skin(z) {
+            const row=station(z);
+            loft.add(torsoAngles.map(a=>vertex(...contour(a,z,row),baseZ+z)));
+        }
+        for (let i=1;i<13;i++) skin(mix(13,34.35,i/13));
+        // The socket patch spans both sides of one hollow chest. The two
+        // shoulder holes, neck and waist share the same interior space.
         function shoulders(inside) {
-            const rows=[];
-            const count=20, k=12;
+            const rows=[], count=draft?14:26, k=draft?11:21;
+            const q=torsoAngles.length/4;
             for (let j=0;j<=count;j++) {
-                const h=(inside ? -14 : -20)+j*(inside?28:40)/count;
-                const t=max(0,h/20);
-                const x=inside?16:mix(baseX,19,t*t*t);
-                const y=inside?11:mix(chest*(25-h*.12),16,t*t*t);
+                const t=(2*j/count-1), h=t*(inside?15:20);
+                const z=h+54.35, section=station(z);
                 const row=torsoAngles.map((a,i)=>{
-                    if (j>0 && j<count && abs(i%48-24)<k) return null;
-                    const u=x*cos(a),v=sin(a);
-                    const detail=inside?0:v<0 ? 9*chest*bell((abs(u)-17)/13)*bell((h+32)/12)
-                        +1.1*bell((h+2-abs(u)*.16)/3.1) : -1.8*bell(u/4)*bell((h+27)/44);
-                    return vertex(u,v*(y+detail),shoulderZ+h);
+                    if (j>0 && j<count && abs(i%(2*q)-q)<k) return null;
+                    if (!inside) return vertex(...contour(a,z,section),baseZ+z);
+                    const w=min(31.3+.44*shoulderShift,shoulderX-shoulder-3.8)-6.6*max(0,t)**3;
+                    const r=14.48-3.11*t+1.4*t*t;
+                    return vertex(w*cos(a),r*sin(a)*(1+.26*cos(a)**2)-1.34+2*t,baseZ+z);
                 });
                 rows.push(row);
             }
             for (const row of inside ? rows.slice().reverse() : rows) loft.add(row);
-            return [24,72].map(i=>{
+            return [q,3*q].map(i=>{
                 const ring=[];
                 for (let u=i-k;u<i+k;u++) ring.push(rows[0][u]);
                 for (let j=0;j<count;j++) ring.push(rows[j][i+k]);
@@ -869,227 +1234,634 @@ function makeBody(p) {
             });
         }
         const exterior=shoulders(false);
-        sections([
-            [shoulderZ+22,16,15,0], [shoulderZ+26,14.6,14.3,0],
-            [shoulderZ+34,12.1,12.3,0], [neckZ-.71*neck,.79*neck,.79*neck,0]
-        ],4,skin);
-        sphere(torsoAngles,loft,0,0,neckZ,neck,-.64,acos(1.35*bore/neck),20);
-        band(neckZ+neck*.58,bore,bore);
-        band(shoulderZ+25,bore,bore);
-        band(shoulderZ+18,9,8);
+        for (const z of [75,75.7,76.5,77.3,78.4,79.6,81,82.6,84.5,86.5,88.5,90.5,92.6]) skin(z);
+        const neckBand=(z,x,y)=>loft.add(oval(torsoAngles,0,neckY,z,x,y));
+        const start=-.445;
+        const entry=neckZ+neck*sin(start);
+        const last=station(92.6);
+        for (let i=1;i<7;i++) {
+            const t=i/7, dy=neck*cos(start);
+            loft.add(torsoAngles.map(a=>{
+                const [x,y]=contour(a,92.6,last);
+                const k=mix(smooth(t),t,.51);
+                const r=dy-.026*neck*sin(t*PI);
+                return vertex(mix(x,r*cos(a),k),mix(y,neckY+r*sin(a),k),mix(baseZ+92.6,entry,t));
+            }));
+        }
+        // Opposing U-shaped reliefs on the neck leave room to tip the cord.
+        const groove=a=>.445+.112*cos(a)**2+.34*bell(sin(a)/.193);
+        for (let i=0;i<=23;i++) {
+            loft.add(torsoAngles.map(a=>{
+                const phi=mix(start,acos(groove(a)),i/23), r=neck*cos(phi);
+                return vertex(r*cos(a),neckY+r*sin(a),neckZ+neck*sin(phi));
+            }));
+        }
+        for (const t of [.31,.63,1]) {
+            loft.add(torsoAngles.map(a=>{
+                const q=groove(a);
+                return vertex(neck*mix(q,.551,t)*cos(a),neckY+neck*mix(q,.431,t)*sin(a),
+                    neckZ+neck*mix(sqrt(1-q*q),.22,t));
+            }));
+        }
+        neckBand(neckZ-.8*neck,neck*.55,neck*.435);
+        neckBand(baseZ+85.6,7.62,6.23);
+        neckBand(baseZ+78.4,8.77,7.85);
+        neckBand(baseZ+73.6,11.6,9.52);
+        neckBand(baseZ+70.9,16.2,11.53);
         const interior=shoulders(true);
-        band(shoulderZ-32,17,13);
-        band(waistZ+19,12,10);
-        band(waistZ+7,bore,bore);
-        band(waistZ-waistBall*.67,bore,bore);
+        for (let i=1;i<=13;i++) {
+            const t=i/13, z=mix(39.35,20.2,t);
+            const x=min(31.3+.44*shoulderShift,shoulderX-shoulder-3.8);
+            loft.add(torsoAngles.map(a=>{
+                const u=cos(a), s=sin(a);
+                const r=mix(x,29.62+.25*shoulderShift,t);
+                const depth=23.84+6*max(0,fullness)*bell((abs(u)-.48)/.38);
+                const dy=mix(-3.34,-7.63,t);
+                const y=dy+s*mix(18.99*(1+.26*u*u),s<0?depth:19.6,smooth(t));
+                return vertex(r*u,y,baseZ+z);
+            }));
+        }
+        loft.add(oval(torsoAngles,0,waistY,baseZ+17.3,25.88,23.74));
         loft.close();
+
+        const lip=acos((shoulderX-rimX)/shoulder);
         for (let i=0;i<2;i++) {
-            const sign=1-2*i;
+            const side=1-2*i;
             const dirs=exterior[i].map(id=>{
-                const y=verts[id*3+1], z=verts[id*3+2]-shoulderZ, l=hypot(y,z);
-                return [y/l,z/l];
+                const y=verts[id*3+1], z=verts[id*3+2]-shoulderZ, r=hypot(y,z);
+                return [y/r,z/r];
             });
-            const r=shoulder+gap, mouth=acos(.79*shoulder/r);
-            let last=exterior[i];
-            function add(next) { join(last,next); last=next; }
-            const cap=(x,radius)=>dirs.map(([y,z])=>vertex(sign*x,y*radius,shoulderZ+z*radius));
-            const lip=r*sin(mouth);
-            for (let j=1;j<=6;j++) {
-                const t=j/6;
+            let previous=exterior[i];
+            function add(next) { join(previous,next); previous=next; }
+            const edge=shoulder*sin(lip);
+            for (let j=1;j<=10;j++) {
+                const t=j/10;
                 add(dirs.map(([dy,dz],k)=>{
                     const id=exterior[i][k]*3;
-                    const y=mix(verts[id+1],dy*(lip+1.8),t), z=mix(verts[id+2]-shoulderZ,dz*(lip+1.8),t);
-                    const f=max(0,z/20);
-                    const rx=mix(baseX,19,f*f*f), ry=mix(chest*(25-z*.12),16,f*f*f);
-                    const detail=y<0 ? 9*chest*bell((abs(verts[id])-17)/13)*bell((z+32)/12)
-                        +1.1*bell((z+2-abs(verts[id])*.16)/3.1) : 0;
-                    const base=rx*sqrt(max(.02,1-(y/(ry+detail))**2));
-                    const x=mix(base,shoulderX-.83*shoulder,t*t*(3-2*t));
-                    return vertex(sign*x,y,shoulderZ+z);
+                    const y=mix(verts[id+1],dy*(edge+.78),t);
+                    const z=mix(verts[id+2]-shoulderZ,dz*(edge+.78),t);
+                    // Re-evaluate the chest surface here to keep the edge of
+                    // the rectangular parameter patch tangent to the shell.
+                    const row=station(z+54.35);
+                    let lo=-PI/2, hi=PI/2;
+                    for (let n=0;n<(draft?9:13);n++) {
+                        const mid=(lo+hi)/2;
+                        if (contour(mid,z+54.35,row)[1]<y) lo=mid;
+                        else hi=mid;
+                    }
+                    const wall=contour((lo+hi)/2,z+54.35,row)[0];
+                    const weight=smooth(t/.57)*(1-smooth((hypot(y,z)-edge-.78)/10.4));
+                    const x=mix(wall,rimX-.45,weight);
+                    return vertex(side*x,y,shoulderZ+z);
                 }));
             }
-            for (let j=0;j<=10;j++) {
-                const a=mix(mouth,asin(1.35*bore/r),j/10);
-                add(cap(shoulderX-r*cos(a),r*sin(a)));
+            const ring=(x,r)=>dirs.map(([dy,dz])=>vertex(side*x,r*dy,shoulderZ+r*dz));
+            for (let j=0;j<=14;j++) {
+                const phi=mix(lip,asin(.537*shoulderBall/shoulder),j/14);
+                add(ring(shoulderX-shoulder*cos(phi),shoulder*sin(phi)));
             }
-            add(cap(20,bore));
-            join(last,interior[i]);
+            add(ring(shoulderX-1.06*shoulder,.532*shoulderBall));
+            join(previous,interior[i]);
         }
         finish('上身');
+        meshes[0].neckCenter=[0,neckY*unit,neckZ*unit];
     }
     function pelvis() {
         const loft=tube();
         const half=torsoAngles.length/2;
-        // Bisect the lower rim with one shared seam. Each resulting loop
-        // runs around one hip, both outside and inside the Y-shaped shell.
+        // One shared bridge divides the pelvis into left and right seats.
+        // The two smaller inner loops open into the common elastic channel.
         function split(inner) {
-            const z=hipZ+(inner?24:27);
-            const y=inner?15:31*hips, x=inner?hipX+10:45*hips;
-            const ring=torsoAngles.map(a=>vertex(x*cos(a),y*sin(a),z));
+            const h=inner?29:32, z=hipZ+h;
+            const y=inner?15.7:31*hips, x=inner?hipX+10:45.45*hips;
+            const ring=torsoAngles.map(a=>{
+                const s=sin(a), c=cos(a);
+                const back=inner?0:4.55*bell((abs(c)-.5)/.42)*max(0,s);
+                return vertex(x*c,y*s+back,z);
+            });
             loft.add(ring);
             const bridge=[];
-            for (let i=1;i<24;i++) {
-                const t=i/24;
-                bridge.push(vertex(0,y*(1-2*t),z-(inner?0:14)*sin(PI*t)));
+            for (let i=1;i<31;i++) {
+                const t=i/31;
+                bridge.push(vertex(0,y*(1-2*t),z-(inner?0:17)*sin(PI*t)));
             }
             return [ring.slice(0,half+1).concat(bridge),ring.slice(half).concat(ring[0],bridge.reverse())];
         }
         const outer=split(false);
-        sections([[hipZ+31,43.9*hips,30*hips,0], [hipZ+39,39*hips,27*hips,-.5],
-                  [waistZ-7,31.8*waist,24*waist,0], [waistZ-.87,30*waist,22.8*waist,0]],4,
-            ([z,x,y,dy])=>loft.add(torsoAngles.map(t=>{
-                const u=x*cos(t), v=sin(t);
-                const dimple=1.3*bell(u/2.8)*bell((z-waistZ+10)/2.8);
-                return vertex(u,dy+y*v+(v<0?dimple:0),z);
-            })));
-        const socket=waistBall+gap;
-        sphere(torsoAngles,loft,0,0,waistZ,socket,-.03,-acos(1.35*bore/socket),15);
-        loft.add(oval(torsoAngles,0,0,hipZ+29,bore));
+        const waistWidth=30.2*(.58+.42*waist);
+        sections([
+            [34,45.09*hips,30.63*hips,-.16,4.1],
+            [40,42.6*hips,29.13*hips,-1.05,2.38],
+            [47,38.15*hips,27.8*hips,-2.87,.64],
+            [56,waistWidth+2.56,25.48*waist,-4.92,0],
+            [64,waistWidth,24.86*waist,-5.17,0],
+            [70,(waistWidth+waistBall)/2,26.9*(.67+.33*waist),-5.8,0],
+            [74,waistBall-.19,waistBall-1.22,waistY,0]
+        ],5,([z,x,y,dy,back])=>loft.add(torsoAngles.map(a=>{
+            const u=x*cos(a), s=sin(a);
+            const navel=2.23*bell(u/2.17)*bell((z-51)/2.55);
+            const abdomen=1.33*bell(u/11.54)*bell((z-47)/7.3);
+            const curve=s<0 ? (abdomen-navel)*s : back*bell((abs(cos(a))-.5)/.42)*s;
+            return vertex(u,dy+y*s+curve,hipZ+z);
+        })));
+        sphere(torsoAngles,loft,0,waistY,waistZ,waistBall,-.04,.907,19);
+        loft.add(oval(torsoAngles,0,waistY,waistZ+waistBall*.706,16.72,15.35));
+        for (const [z,x,y,dy] of [[82,21.6,19.5,-6],[67,21.4,17,-5.7],
+            [53,23.8,16.7,-4],[42,30.2,17.3,-2],[33,hipX+9.4,16.6,0]]) {
+            loft.add(oval(torsoAngles,0,dy,hipZ+z,x,y));
+        }
         const inner=split(true);
         for (let i=0;i<2;i++) {
-            const x=hipX*(1-2*i), r=hipBall+gap;
+            const side=1-2*i, x=hipX*side, r=hipBall+gap;
             const angles=outer[i].map(id=>Math.atan2(verts[3*id+1],verts[3*id]-x));
             const leg=tube();
             leg.add(inner[i]);
-            const side=1-2*i;
-            const rim=angles.map(a=>.2+.38*max(0,side*cos(a))+.11*max(0,-sin(a)));
-            for (let j=0;j<=15;j++) {
+            const rim=angles.map(a=>.17+.31*max(0,side*cos(a))+.727*max(0,-sin(a))**2+.245*max(0,-sin(a))*max(0,-side*cos(a)));
+            for (let j=0;j<=17;j++) {
                 leg.add(angles.map((a,k)=>{
-                    const phi=mix(acos(1.35*bore/r),rim[k],j/15);
+                    const phi=mix(acos(.46*hipBall/r),rim[k],j/17);
                     return vertex(x+r*cos(phi)*cos(a),r*cos(phi)*sin(a),hipZ+r*sin(phi));
                 }));
             }
-            for (let j=0;j<8;j++) {
-                const t=j/8;
+            for (let j=0;j<13;j++) {
+                const t=j/13;
                 leg.add(angles.map((a,k)=>{
                     const id=3*outer[i][k], h=sin(t*PI);
-                    const lip=min(hipX-.5,r*cos(rim[k])+1.95);
-                    const u=mix(x+lip*cos(a),verts[id],t)+side*2.3*h*max(0,side*cos(a));
+                    const lip=min(hipX-.82,r*cos(rim[k])+1.94);
+                    const u=mix(x+lip*cos(a),verts[id],t)+side*3.55*h*max(0,side*cos(a));
                     const v=mix(lip*sin(a),verts[id+1],t);
-                    return vertex(u,v+sin(a)*h*(sin(a)>0?5:1),mix(hipZ+r*sin(rim[k]),verts[id+2],t));
+                    return vertex(u,v+sin(a)*h*(sin(a)>0?5.96:1.03),mix(hipZ+r*sin(rim[k]),verts[id+2],t));
                 }));
             }
             leg.add(outer[i]);
         }
         finish('下身');
     }
-    const angles=circle(56);
-    const ankle=[hipX+6,0,ankleZ,10*w], knee=[hipX+2,-3,kneeZ,13.5*w], hip=[hipX,0,hipZ,hipBall];
-    // Keep long arms outside the hip cups, even at the narrowest shoulders.
-    const elbowX=max(shoulderX+12,46.5*hips+9.8*w+5.4);
-    const wrist=[shoulderX+21,-6,wristZ,7.8*w], elbow=[elbowX,4,elbowZ,9.8*w];
-    const shoulder=[shoulderX,0,shoulderZ,shoulderBall];
-    // Tilt the shoulder's polar cap through 90° so the upper arm's channel
-    // turns towards the chest. The outer surface stays spherical throughout.
-    function shoulderEnd(loft) {
-        const [x,y,z,r]=shoulder;
-        function tilted(dx,dz,radius,tilt) {
-            loft.add(angles.map(a=>vertex(x+dx+radius*cos(a)*cos(tilt),y+radius*sin(a),z+dz+radius*cos(a)*sin(tilt))));
-        }
-        for (let i=0;i<=28;i++) {
-            const angle=mix(-.72,acos(1.22*bore/r),i/28), tilt=PI*.5*i/28;
-            tilted(-r*sin(angle)*sin(tilt),r*sin(angle)*cos(tilt),r*cos(angle),tilt);
-        }
-        for (let i=10;i>=0;i--) {
-            const tilt=PI*.5*i/10;
-            tilted(.5*r*(cos(tilt)-1),.5*r*(sin(tilt)-1),bore,tilt);
-        }
+    const angles=circle(draft ? 36 : 72);
+    const hip=[hipX,0,hipZ,hipBall], shoulder=[shoulderX,0,shoulderZ,shoulderBall];
+    const elbowX=max(shoulderX+15.3,48.8*hips+12.3*w+5.1);
+    const wrist=[max(shoulderX+24,elbowX+6.6),-7,wristZ,8.85*w];
+    const ankle=[hipX+6,0,ankleZ,11.65*w];
+    const elbowHigh=[elbowX,3.8,elbowZ+6.45*w,10.23*w];
+    const elbowLow=[elbowX,3.8,elbowZ-6.45*w,10.23*w];
+    const kneeHigh=[hipX+2,-3,kneeZ+10.85*w,14.55*w];
+    const kneeLow=[hipX+2,-3,kneeZ-10.85*w,14.0*w];
+
+    // Pivots are stored in the coordinates of the printable parts. Each
+    // chain runs from the distal hinge towards the torso, in rotation order.
+    function hinge(center,axis,key,ratio) {
+        return {center:center.slice(0,3).map(v=>v*unit),axis,key,ratio};
     }
-    function shaft(name,lower,upper,profile) {
-        const [x,y,z,r]=lower, [u,v,h,R]=upper;
-        const loft=tube(), socket=r+gap;
-        const bottom=z+.18*socket, top=h-(upper===shoulder ? .78 : .48)*R;
-        const edge=socket+1.65;
-        const skin=[[0,edge-.7,edge-.7,0,0],[.025,edge,edge,0,0],
-            ...profile.map(([t,a,b,dx,dy])=>[t,w*a,w*b,dx,dy]),
-            [1,(upper===shoulder ? .74 : .94)*R,(upper===shoulder ? .74 : .94)*R,0,0]];
-        sections(skin,4,([t,a,b,dx,dy])=>{
-            const center=mix(x,u,t)+dx;
-            const width=upper===hip ? min(a,center-1.25) : a;
-            loft.add(oval(angles,center,mix(y,v,t)+dy,mix(bottom,top,t),width,b));
-        });
-        if (upper===shoulder) shoulderEnd(loft);
-        else {
-            sphere(angles,loft,u,v,h,R,-.37,acos(1.35*bore/R),19);
-            loft.add(oval(angles,u,v,h+.45*R,bore));
-        }
-        loft.add(oval(angles,u,v,h-R,bore));
-        loft.add(oval(angles,x,y,z+socket*1.28,bore));
-        sphere(angles,loft,x,y,z,socket,acos(1.35*bore/socket),.18,13);
-        loft.close();
-        finish(name,true);
+    const arm=[hinge(shoulder,1,'lift',-1)];
+    const elbow=[hinge(elbowHigh,0,'bendArm',-.5),...arm];
+    const forearm=[hinge(elbowLow,0,'bendArm',-.5),...elbow];
+    const thigh=[hinge(hip,0,'sit',-1)];
+    const knee=[hinge(kneeHigh,0,'bendKnee',.5),...thigh];
+    const shin=[hinge(kneeLow,0,'bendKnee',.5),...knee];
+
+    // A superelliptic aperture extends between the cord bore and one
+    // side of a ball. The longer side faces the direction of flexion.
+    function slotRadius(a,halfWidth,forward,backward) {
+        return (abs(cos(a)/halfWidth)**6+abs(sin(a)/(sin(a)>0?forward:backward))**6)**(-1/6);
     }
-    function terminal(name,anchor,shape) {
-        const [x,y,z,r]=anchor;
+    function slotAngle(a,r,dir) {
+        const width=max(1.08*bore,.231*r);
+        const reach=min(.92*r,r-.78/unit);
+        const d=slotRadius(a,width,dir>0 ? reach : width,dir>0 ? width : reach);
+        return acos(d/r);
+    }
+    function link(name,lower,upper,dir,joints) {
+        const [x,y,z,r]=lower, [,,top,R]=upper;
         const loft=tube();
-        const exitX=anchor===wrist ? x-4 : x;
-        let floorAngles;
-        const floor=shape({add(ring) {
-            if (!floorAngles) floorAngles=ring.map(i => Math.atan2(verts[3*i+1]-y,verts[3*i]-exitX));
-            loft.add(ring);
-        }},x,y,z,r);
-        sphere(angles,loft,x,y,z,r,-.47,acos(1.35*bore/r),17);
-        loft.add(oval(angles,x,y,z+.35*r,bore));
-        if (anchor===wrist) {
-            loft.add(oval(angles,x+1,y,floor+30,bore));
-            loft.add(oval(angles,x,y,floor+20,bore));
-            loft.add(oval(angles,x-2.8,y,floor+8,bore));
+        const band=(z,r,offset=0)=>loft.add(oval(angles,x,y+offset,z,r));
+        // Round the outer face of the kneecap or elbow between the cups.
+        function surface(a,h,radius) {
+            const v=sin(a), u=(2*h-top-z)/(top-z);
+            const crown=(dir>0 ? .21 : .15)*max(0,1-u*u)**2*max(0,-dir*v)**2;
+            return vertex(x+cos(a)*radius,y+v*(radius+crown*r),h);
         }
-        loft.add(oval(angles,exitX,y,floor+6,bore));
-        for (let j=0;j<=5;j++) {
-            loft.add(angles.map((a,i)=>{
-                const b=floorAngles[i];
-                const theta=a+j/5*Math.atan2(sin(b-a),cos(b-a));
-                const d=bore*(1.07+.04*j);
-                return vertex(exitX+d*cos(theta),y+d*sin(theta),floor+.8*(5-j));
+        function end(h,radius,sign) {
+            for (let i=0;i<=20;i++) {
+                loft.add(angles.map(a=>{
+                    const t=(sign<0 ? 20-i : i)/20;
+                    const b=sign*mix(-.38,slotAngle(a,radius,dir),t);
+                    return surface(a,h+radius*sin(b),radius*cos(b));
+                }));
+            }
+        }
+        end(z,r,-1);
+        const bottom=z+r*sin(.38), ceiling=top-R*sin(.38);
+        for (let i=1;i<11;i++) {
+            const t=i/11;
+            const size=mix(r,R,t)*cos(.38), bulge=sin(t*PI);
+            loft.add(angles.map(a=>surface(a,mix(bottom,ceiling,t),size*(1-.048*bulge))));
+        }
+        end(top,R,1);
+        function slotWall(h,radius,sign) {
+            loft.add(angles.map(a=>{
+                const k=slotAngle(a,radius,dir), d=radius*cos(k);
+                return vertex(x+.9*d*cos(a),y+.9*d*sin(a),h+sign*(.31*radius*sin(k)-.08*radius));
             }));
         }
+        slotWall(top,R,1);
+        band(mix(top,z,.44),bore,.12*r*dir);
+        band(mix(top,z,.56),bore,.12*r*dir);
+        slotWall(z,r,-1);
         loft.close();
-        finish(name,true);
+        finish(name,joints);
+    }
+    // A shoulder rotates about its transverse axis. Bend its channel from
+    // the arm into the torso and open a longitudinal slot towards the crown.
+    function shoulderEnd(loft) {
+        const [x,y,z,r]=shoulder;
+        function ring(b,tilt,a) {
+            const u=r*sin(b), v=r*cos(b);
+            return vertex(x-u*sin(tilt)+v*cos(a)*cos(tilt),y+v*sin(a),
+                z+u*cos(tilt)+v*cos(a)*sin(tilt));
+        }
+        for (let i=0;i<=16;i++) {
+            const t=i/16;
+            loft.add(angles.map(a=>ring(mix(-.855,.284,t),mix(.56,PI/2,t),a)));
+        }
+        for (let i=1;i<=17;i++) {
+            loft.add(angles.map(a=>ring(mix(.284,slotAngle(a+PI/2,r,1),i/17),PI/2,a)));
+        }
+        for (let i=14;i>=0;i--) {
+            const b=PI*.5*i/14, inner=mix(bore,.348*r,i/14);
+            loft.add(angles.map(a=>vertex(x+r*(.58*cos(b)-.265)+inner*cos(a)*cos(b),y+inner*sin(a),
+                z+r*(.58*sin(b)-.594)+inner*cos(a)*sin(b))));
+        }
+    }
+    // Trim the front of the thigh below a longer spherical arc. This
+    // keeps the hip seated as the thigh swings into a sitting position.
+    const hipCut=a=>.42+.532*max(0,-sin(a))**1.55;
+    function hipEnd(loft) {
+        const [x,y,z,r]=hip;
+        for (let i=0;i<=25;i++) {
+            loft.add(angles.map(a=>{
+                const b=mix(-hipCut(a),slotAngle(a,r,-1),i/25);
+                return vertex(x+r*cos(b)*cos(a),y+r*cos(b)*sin(a),z+r*sin(b));
+            }));
+        }
+        loft.add(oval(angles,x,y-.23*r,z+.06*r,.363*r));
+        loft.add(oval(angles,x,y,z-.48*r,.38*r));
+    }
+    function shaft(name,lower,upper,joints,profile) {
+        const [x,y,z,r]=lower, [u,v,h,R]=upper;
+        const acromial=upper===shoulder, proximal=acromial || upper===hip;
+        const start=z+.225*(r+gap), end=h-(acromial ? 1.26*R : proximal ? .51*R : .225*(R+gap));
+        const loft=tube();
+        const edge=r+gap+1.64;
+        const top=acromial ? .752*R : proximal ? .92*R : R+gap+1.64;
+        const dx=acromial ? .467*R : 0;
+        const skin=[[0,edge-.43,edge-.43,0,0],[.037,edge,edge,0,0],
+            ...profile.map(([t,a,b,dx,dy])=>[t,w*a,w*b,dx*w,dy*w]),
+            [.965,top+.34,top+.34,dx,0],[1,top,top,dx,0]];
+        // Scallop each sleeve in the bending plane and keep the tubular
+        // wall centred over the entire spherical bearing.
+        const cutoff=a=>.074+.596*sin(a)**2;
+        sections(skin,draft?2:4,([t,a,b,du,dv])=>{
+            const f=smooth(t), cx=mix(x,u,f)+du, cy=mix(y,v,f)+dv;
+            const width=upper===hip ? min(a,cx-1.12) : a;
+            const bottom=(r+gap)*(1-smooth(t/.19));
+            const top=proximal?0:(R+gap)*(1-smooth((1-t)/.19));
+            loft.add(angles.map(angle=>{
+                const phi=cutoff(angle);
+                const relief=upper===hip ? R*smooth((t-.76)/.24) : 0;
+                const d=(bottom+top)*(1-cos(phi))+relief*(cos(.42)-cos(hipCut(angle)));
+                const dz=(bottom-top)*(sin(phi)-.225)+relief*(sin(.42)-sin(hipCut(angle)));
+                return vertex(cx+(width-d)*cos(angle),cy+(b-d)*sin(angle),mix(start,end,t)+dz);
+            }));
+        });
+        function cup(cx,cy,cz,ball,dir) {
+            const radius=ball+gap;
+            const mouth=asin(max(.408*ball,1.21*bore)/radius);
+            for (let i=0;i<=16;i++) {
+                loft.add(angles.map(a=>{
+                    const lip=cutoff(a);
+                    const t=(dir>0?16-i:i)/16;
+                    const phi=dir*mix(lip,PI/2-mouth,t);
+                    return vertex(cx+radius*cos(phi)*cos(a),cy+radius*cos(phi)*sin(a),cz+radius*sin(phi));
+                }));
+            }
+        }
+        if (acromial) shoulderEnd(loft);
+        else if (upper===hip) hipEnd(loft);
+        else cup(u,v,h,R,-1);
+        // Leave a wider lumen in the middle of each hollow segment.
+        const stub=acromial ? .49*R : 0;
+        const wide=upper===hip?7.81*w:upper===kneeLow?6.54*w:4.65*w;
+        loft.add(oval(angles,u+stub,v,h-1.38*(R+gap),max(bore,wide*.9)));
+        loft.add(oval(angles,mix(x,u+stub,.62),mix(y,v,.62),mix(start,end,.62),wide));
+        loft.add(oval(angles,mix(x,u+stub,.32),mix(y,v,.32),mix(start,end,.32),max(bore,wide*.87)));
+        loft.add(oval(angles,x,y,z+1.37*(r+gap),bore));
+        cup(x,y,z,r,1);
+        loft.close();
+        finish(name,joints);
+    }
+    // Wrist and ankle ends have an open cord slot, a closed floor and
+    // a transverse hole through both cheeks. No exit in the palm or sole.
+    function terminalBall([x,y,z,r]) {
+        const angles=terminalAngles;
+        const width=max(.282*r,bore);
+        // The slot's largest radius is cbrt(length^3 + width^3). Leave
+        // stock at the ends even on a slim wrist with a large cord.
+        const length=min(.793*r,max(width,Math.cbrt((r-1.38/unit)**3-width**3)));
+        const pin=p.pin*50/p.height;
+        const n=angles.length, m=n/2, span=11, rows=12;
+        const at=(i)=>(i+n)%n;
+        function wall(inside) {
+            const rings=[];
+            for (let j=0;j<=rows;j++) {
+                const t=.355*(2*j/rows-1);
+                rings.push(angles.map((a,i)=>{
+                    if (j>0 && j<rows && min(i,n-i,abs(i-m))<span) return null;
+                    const d=inside ? slotRadius(a,width,length,length) : r*cos(t);
+                    return vertex(x+d*cos(a),y+d*sin(a),z+r*sin(t));
+                }));
+            }
+            for (let j=0;j<rows;j++) {
+                if (inside) join(rings[j+1],rings[j]);
+                else join(rings[j],rings[j+1]);
+            }
+            const holes=[0,m].map(k=>{
+                const side=k===0?1:-1;
+                const edge=[];
+                const add=(i,j)=>{
+                    const id=rings[j][at(i)], v=side*(verts[id*3+1]-y), h=verts[id*3+2]-z;
+                    const a=Math.atan2(2*j/rows-1,(i-k)/span);
+                    edge.push({id,v,h,dy:cos(a),dz:sin(a)});
+                };
+                for (let i=k-span;i<k+span;i++) add(i,0);
+                for (let j=0;j<rows;j++) add(k+span,j);
+                for (let i=k+span;i>k-span;i--) add(i,rows);
+                for (let j=rows;j>0;j--) add(k-span,j);
+                let last=edge.map(e=>e.id);
+                for (let step=1;step<=8;step++) {
+                    const ring=edge.map(({v,h,dy,dz})=>{
+                        const a=mix(v,pin*dy,step/8), b=mix(h,pin*dz,step/8);
+                        const d=inside ? width*(1-abs(a/length)**6)**(1/6) : sqrt(r*r-a*a-b*b);
+                        return vertex(x+side*d,y+side*a,z+b);
+                    });
+                    if (inside) join(ring,last);
+                    else join(last,ring);
+                    last=ring;
+                }
+                return last;
+            });
+            return {bottom:rings[0],top:rings[rows],holes};
+        }
+        const outer=wall(false), inner=wall(true);
+        for (let i=0;i<2;i++) join(outer.holes[i],inner.holes[i]);
+        let last=outer.top;
+        for (let j=1;j<=15;j++) {
+            const ring=angles.map(a=>{
+                const end=acos(slotRadius(a,width,length,length)/r);
+                const phi=mix(.355,end,j/15);
+                return vertex(x+r*cos(phi)*cos(a),y+r*cos(phi)*sin(a),z+r*sin(phi));
+            });
+            join(last,ring);
+            last=ring;
+        }
+        join(last,inner.top);
+        last=inner.bottom;
+        for (let j=1;j<=4;j++) {
+            const t=PI*j/8;
+            const ring=angles.map(a=>{
+                const d=slotRadius(a,width,length,length);
+                return vertex(x+d*cos(a)*(.79+.21*cos(t)),y+d*sin(a)*(.79+.21*cos(t)),
+                    z-r*(sin(.355)+.146*sin(t)));
+            });
+            join(last,ring);
+            last=ring;
+        }
+        const center=vertex(x,y,z-r*(sin(.355)+.146));
+        for (let i=0;i<n;i++) faces.push(last[i],last[(i+1)%n],center);
+        last=outer.bottom;
+        for (let i=1;i<=6;i++) {
+            const t=mix(-.355,-.677,i/6);
+            const ring=oval(angles,x,y,z+r*sin(t),r*cos(t));
+            join(ring,last);
+            last=ring;
+        }
+        return last;
+    }
+    const terminalAngles=circle(72);
+    // Partition a palm or forefoot into loops with shared webs. The local
+    // axes are (across the digits, towards the pad, towards the wrist/heel).
+    function digits(rim,cuts,origin,size,lengths,foot) {
+        const n=terminalAngles.length;
+        const at=i=>rim[((foot?n/2:3*n/4)+i+n)%n];
+        const [x,y,z]=origin;
+        const local=i=>foot ? [(verts[3*i]-x)/size,(z-verts[3*i+2])/size] :
+            [(verts[3*i+1]-y)/size,(x-verts[3*i])/size];
+        const tip=(u,v,h)=>foot ? vertex(x+size*u,y+size*h,z-size*v) :
+            vertex(x-size*v,y+size*u,z+size*h);
+        const webs=cuts.map(c=>{
+            const [u,v]=local(at(c)), [,other]=local(at(-c));
+            const web=[];
+            if (c>0 && c<n/2) for (let i=1;i<10;i++) {
+                const t=i/10;
+                web.push(tip(u,mix(v,other,t),.58*sin(PI*t)));
+            }
+            return web;
+        });
+        lengths.forEach((length,k)=>{
+            const a=cuts[k], b=cuts[k+1], loop=[];
+            for (let i=a;i<=b;i++) loop.push(at(i));
+            loop.push(...webs[k+1]);
+            for (let i=min(n/2-1,b);i>=max(1,a);i--) loop.push(at(-i));
+            loop.push(...webs[k].slice().reverse());
+            const left=local(at(a))[0], right=local(at(b))[0], mid=(left+right)/2;
+            const radius=(right-left)*(foot ? .454 : .439);
+            const spread=foot ? .026*mid : (k-1.5)*1.07;
+            const bend=foot ? 1.23 : [3.2,4.83,5.76,6.09][k];
+            const descriptors=loop.map(i=>{
+                const [u,v]=local(i), angle=Math.atan2(v,u-mid);
+                return {u,v,c:cos(angle),s:sin(angle)};
+            });
+            let last=loop;
+            function segment(t,phi) {
+                const q=smooth(t/.28);
+                const knuckle=1+.068*bell((t-.4)/.091)+.041*bell((t-.76)/.072);
+                const r=radius*knuckle*(1-.127*t)*cos(phi);
+                const u0=mid+spread*t, v0=bend*(.085*t+.915*t*t);
+                const h=-(length-radius)*t-radius*sin(phi);
+                const ring=descriptors.map(({u,v,c,s})=>{
+                    const nail=.24*max(0,-s)**3*bell((t-.916)/.107);
+                    return tip(mix(u,u0+r*c,q),mix(v,v0+(r+nail)*s,q),h);
+                });
+                join(ring,last);
+                last=ring;
+            }
+            for (let i=1;i<=18;i++) segment(i/18,0);
+            for (let i=1;i<7;i++) segment(1,PI*i/14);
+            const pole=tip(mid+spread,bend,-length);
+            for (let i=0;i<last.length;i++) faces.push(last[(i+1)%last.length],last[i],pole);
+        });
+    }
+    function hand() {
+        const [x,y,z,r]=wrist, size=.51+.49*w, bottom=z-27*size;
+        const root=terminalBall(wrist), rings=[];
+        const center=terminalAngles.length*3/4, span=11, low=4, high=19;
+        sections([
+            [0,4.62,12.38,.13,0],[2,5.38,12.58,0,0],[6,6.06,12.01,0,-.32],
+            [11,6.47,10.74,-.37,-.62],[15,6.3,8.72,-.38,-.59],
+            [17,5.94,7.62,0,-.28],[27-.74*r/size,.75*r/size,.75*r/size,0,0]
+        ],4,([t,a,b,dx,dy])=>{
+            const j=rings.length;
+            const ring=terminalAngles.map((angle,i)=>{
+                if (j>low && j<high && abs(i-center)<span) return null;
+                const s=sin(angle), c=cos(angle);
+                const pad=.87*bell((t-8.5)/4.3)*bell((s+.61)/.43)*max(0,-c);
+                const tendon=.22*bell((t-5.6)/5.7)*cos(PI*4*s)*max(0,c);
+                return vertex(x+size*(dx+a*c-pad+tendon),y+size*(dy+b*s),bottom+t*size);
+            });
+            if (rings.length) join(rings[j-1],ring);
+            rings.push(ring);
+        });
+        join(rings[rings.length-1],root);
+        digits(rings[0],[0,12,18,24,36],[x+.13*size,y,bottom],size,[20.35,23.65,21.91,17.36],false);
+
+        // The thumb branches off the front edge of the palm.
+        const edge=[];
+        for (let i=center-span;i<center+span;i++) edge.push(rings[low][i]);
+        for (let j=low;j<high;j++) edge.push(rings[j][center+span]);
+        for (let i=center+span;i>center-span;i--) edge.push(rings[high][i]);
+        for (let j=high;j>low;j--) edge.push(rings[j][center-span]);
+        const thumb=edge.map(i=>{
+            const u=(verts[3*i]-x)/size, v=(verts[3*i+1]-y)/size, h=(verts[3*i+2]-z)/size;
+            const a=Math.atan2((h+17.78)/6.75,u/5);
+            return {u,v,h,c:cos(a),s:sin(a)};
+        });
+        let last=edge;
+        function segment(t,phi) {
+            const k=min(1,4.5*t);
+            const tilt=.13+1.52*smooth(t);
+            const radius=(4.14-1.18*t+.23*bell((t-.63)/.13))*cos(phi);
+            const ring=thumb.map(({u,v,h,c,s})=>{
+                const dx=-1.05-5.4*t+radius*c;
+                const dy=-12.18-9.72*t+4.33*t*t-radius*s*sin(tilt);
+                const dz=-17.49-14.19*t*t+radius*s*cos(tilt)-2.96*sin(phi);
+                return vertex(x+size*mix(u,dx,k),y+size*mix(v,dy,k),z+size*mix(h,dz,k));
+            });
+            join(last,ring);
+            last=ring;
+        }
+        for (let i=1;i<=22;i++) segment(i/22,0);
+        for (let i=1;i<7;i++) segment(1,PI*i/14);
+        const pole=vertex(x-6.45*size,y-17.57*size,z-34.64*size);
+        for (let i=0;i<last.length;i++) faces.push(last[i],last[(i+1)%last.length],pole);
+        finish('手',forearm);
+    }
+    function foot() {
+        const [x,y,z,r]=ankle, size=.51+.49*w;
+        const root=terminalBall(ankle);
+        let first, last;
+        // Sweep from a vertical cross section at the toes to a horizontal
+        // one at the ankle, leaving a low arch and a rounded heel.
+        sections([
+            [14.58,-43.5,-43.5,10.7,0,-1.61],[14.85,-40,-39.8,11.46,0,-1.65],
+            [14.12,-32.6,-32.9,12.15,.09,-1.42],[12.9,-24,-23.5,13.53,.68,-.84],
+            [11.5,-18.4,-12.8,15.1,.68,-.16],[11.86,-15.8,-3.4,16.42,.09,.39],
+            [11.88,-13.04,6.36,17.12,0,.43],[11.59,-11.66,11.24,17.67,1.18,.2],
+            [11.03,-10.21,13.62,18.42,4.65,0],[10.79,-9.63,13.52,18.8,10.11,0],
+            [.843*r/size,-.846*r/size,1.04*r/size,18.96,15.14,0]
+        ],4,([a,front,back,top,floor,dx])=>{
+            const ring=terminalAngles.map(angle=>{
+                const c=cos(angle), s=sin(angle), t=(1+s)*.5;
+                const arch=4.22*bell((back+15.64)/12.33)*max(-c,0)*t;
+                // Adapt the instep to the underside of this ankle ball.
+                const instep=10.7+(top-10.7)*((z-.738*r)/size-10.7)/8.26;
+                const h=mix(instep,max(0,floor),t)+arch;
+                return vertex(x+(a*c+dx)*size,y+mix(front,back,t)*size,h*size);
+            });
+            if (last) join(last,ring);
+            else first=ring;
+            last=ring;
+        });
+        join(last,root);
+        digits(first,[0,13,19,24,28,36],[x-1.61*size,y-43.5*size,5.35*size],size,
+            [13.32,13.05,11.14,8.89,6.71],true);
+        finish('脚',shin);
     }
     trunk();
     pelvis();
-    shaft('上臂',elbow,shoulder,[
-        [.115,10.4,11,-.3,.6], [.32,11,11.7,.6,-.6], [.55,12.5,13.8,1.6,-1.5],
-        [.76,11.9,12.5,2,0], [.89,12.8,12.7,1,.2], [.97,11.6,11.5,.1,0]
+    shaft('上臂',elbowHigh,shoulder,arm,[
+        [.12,11.12,11.47,-.2,.6],[.29,11.61,12.04,.85,-.62],[.51,12.31,13.64,2.87,-1.53],
+        [.73,12.56,13.31,5.63,-.86],[.88,12.5,12.85,7.65,-.14]
     ]);
-    shaft('前臂',wrist,elbow,[
-        [.12,8,8.2,0,0], [.28,8.1,8.9,-.4,-1], [.52,10.2,11.2,0,-1.6],
-        [.7,11.4,12.1,.8,-1.1], [.87,10.5,11,1,0], [.96,9.1,9.7,.3,0]
+    link('肘关节',elbowLow,elbowHigh,-1,elbow);
+    shaft('前臂',wrist,elbowLow,forearm,[
+        [.113,8.61,9.11,.17,.3],[.28,8.21,9.16,-.42,-1.05],[.49,10.29,11.03,0,-1.57],
+        [.68,11.79,12.7,.82,-1.07],[.84,11.41,12.22,.85,0]
     ]);
-    terminal('手',wrist,(loft,x,y,z,r)=>{
-        const bottom=z-55;
-        const tip=max(4.4,1.27*bore+1.1);
-        sections([[0,tip,7,-4],[2,tip+.55,8,-3.9],[9,6.4,9.5,-2.35],[22,6.9,11,.3],
-            [31,7.1,11.6,1.2],[39,6.9,10.5,.7],[44,6.6,8.9,0],[55-r*.62,r*.85,r*.85,0]],4,
-            ([t,a,b,dx])=>loft.add(angles.map(alpha=>{
-                const s=sin(alpha), c=cos(alpha);
-                const thumb=4.1*bell((t-26)/7)*bell((s+.82)/.27)*max(0,-c);
-                const groove=.4*bell((t-10)/11)*cos(PI*4*s);
-                const tilt=-.48*bell((t-13)/24), u=(a+groove)*c-thumb, v=b*s-1.55*thumb;
-                return vertex(x+dx+u*cos(tilt)-v*sin(tilt),y+v*cos(tilt)+u*sin(tilt),bottom+t);
-            })));
-        return bottom;
-    });
-    shaft('大腿',knee,hip,[
-        [.105,14.3,15,.1,1.5], [.27,15.3,17,1.1,1], [.52,18.4,21,1.5,-1.2],
-        [.74,20.4,22,1.2,-.8], [.89,19.9,21.5,.4,0], [.965,18.3,19.4,.1,0]
+    shaft('大腿',kneeHigh,hip,thigh,[
+        [.108,15.72,16.85,.18,1.42],[.26,16.33,18.14,1.1,.92],[.52,20.14,22,1.68,-1.33],
+        [.72,22.43,24.29,1.46,-.83],[.87,21.92,22.7,.39,.12]
     ]);
-    shaft('小腿',ankle,knee,[
-        [.1,9.7,10.8,0,1], [.25,9.8,11.4,-.3,1.9], [.48,13.4,14.8,.4,3.6],
-        [.68,16.4,17.8,1.3,4.5], [.8,15.7,16.1,.8,2.4], [.93,12.8,13,.2,.4]
+    link('膝关节',kneeLow,kneeHigh,1,knee);
+    shaft('小腿',ankle,kneeLow,shin,[
+        [.1,11.13,11.75,.1,.64],[.25,10.73,12.26,-.34,1.94],[.48,13.91,15.8,.46,3.61],
+        [.66,17.26,18.78,1.25,4.45],[.81,16.42,17.06,1.03,2.55]
     ]);
-    terminal('脚',ankle,(loft,x,y,z,r)=>{
-        sections([[0,10,14,-52],[1.5,11.4,15,-55],[5,12,15.2,-56],[9,12.3,15,-51],
-            [13,11.8,14,-34],[16,11.3,12,-22],[z-.66*r,r*.87,r*.89,-r*.89]],4,
-            ([h,rx,back,front])=>loft.add(angles.map(a=>{
-                const v=mix(front,back,(1+sin(a))*.5);
-                const toe=bell((v+40)/14), arch=bell((v+18)/10);
-                return vertex(x+rx*cos(a)*(1+.48*toe-.18*arch)-1.8*toe,v,h);
-            })));
-        return 0;
-    });
+    hand();
+    foot();
     return meshes;
+}
+</script>
+<script id="bjd-assembly">
+// Keep the printable geometry independent of pose, view and
+// selection. Each end of a double joint contributes half of its bend.
+function makeAssembly({head,body,fit}) {
+    const scale=fit.scale;
+    const skull=makeHead({...head,scale});
+    const limbs=makeBody({...body,scale});
+    const center=limbs[0].neckCenter;
+    const offset=center.map((v,k)=>v-skull[0].neckCenter[k]);
+    for (const part of skull) {
+        for (let i=0;i<part.positions.length;i++) part.positions[i]+=offset[i%3];
+        part.joints=[{center,axis:2,key:'turn',ratio:1}];
+        part.side=1;
+    }
+    skull[0].neckCenter=center;
+    return limbs.concat(skull);
+}
+function pose(parts,settings) {
+    return parts.map(part=>{
+        if (!part.joints) return part;
+        const p=part.positions.slice(), side=part.side;
+        for (const {center,axis,key,ratio} of part.joints) {
+            const angle=ratio*settings[key]*Math.PI/180*(axis===1?side:1);
+            if (!angle) continue;
+            const c=Math.cos(angle), s=Math.sin(angle);
+            const a=(axis+1)%3, b=(axis+2)%3;
+            const x0=center[a]*(a===0?side:1), y0=center[b]*(b===0?side:1);
+            for (let i=0;i<p.length;i+=3) {
+                const x=p[i+a]-x0, y=p[i+b]-y0;
+                p[i+a]=x0+c*x-s*y;
+                p[i+b]=y0+s*x+c*y;
+            }
+        }
+        return {name:part.name,positions:p,indices:part.indices};
+    });
+}
+
+// Rotate the face shell around X so the oblique parting plane sits on the
+// bed. Snap away only the floating point noise of the coplanar rim.
+function printPositions(part) {
+    if (!part.printNormal) return part.positions;
+    const [ny,nz]=part.printNormal;
+    const v=part.positions.slice();
+    let floor=Infinity;
+    for (let i=0;i<v.length;i+=3) {
+        const y=v[i+1], z=v[i+2];
+        v[i+1]=ny*z-nz*y;
+        v[i+2]=-ny*y-nz*z;
+        floor=Math.min(floor,v[i+2]);
+    }
+    for (let i=2;i<v.length;i+=3) if (v[i]-floor<.0001) v[i]=floor;
+    return v;
 }
 </script>
 <script id="bjd-viewer">
@@ -1491,7 +2263,7 @@ function createViewer(canvas) {
             if (resetView) { spread = 0; selected = -1; }
             layout();
             if (resetView || !fitted) view('fit');
-            else preview();
+            else { if (magnification===1) fit(); preview(); }
         },
         view, zoom,
         explode(amount) { spread = amount; layout(); fit(); preview(); },
@@ -1502,9 +2274,10 @@ function createViewer(canvas) {
 <script id="bjd-page">
 const el=id=>document.getElementById(id);
 const viewer=createViewer(el('preview'));
-const settings={head:defaults('head'),body:defaults('body')};
-const selectedGroup={head:0,body:0};
-const partNames={head:'头部',body:'身体'};
+const settings={head:defaults('head'),body:defaults('body'),fit:defaults('fit')};
+const selectedGroup={head:0,body:0,fit:0};
+const partNames={head:'头部',body:'身体',fit:'整套'};
+let isolated=false, display, draft=false;
 let mode='head', parts, pending=0, busy=false, receiptTimer;
 
 function mark(container,attr,value) {
@@ -1524,19 +2297,37 @@ function dimensions(meshes) {
     return hi.map((val,i)=>(val-lo[i]).toFixed(1)).join(' × ');
 }
 
-function rebuild(reset=false) {
+function renderParts(reset) {
+    const index=Number(el('output').value);
+    display=mode==='fit' ? pose(parts,settings.fit) : parts;
+    if (reset) {
+        el('explode').setAttribute('aria-pressed','false');
+        el('explode').hidden=isolated;
+        el('inspect').hidden=index<0;
+        el('inspect').textContent=isolated ? '返回全貌' : '单件查看';
+        el('inspect').setAttribute('aria-pressed',String(isolated));
+    }
+    viewer.setModel(isolated ? [display[index]] : display,reset);
+    if (reset) {
+        viewer.highlight(isolated ? -1 : index);
+        setView(mode==='fit' && !isolated ? 'iso' : 'front');
+    }
+    updateDimensions();
+}
+
+function rebuild(reset=false,quick=false) {
     cancelAnimationFrame(pending);
     pending=0;
-    const p=settings[mode];
-    parts=mode==='head' ? makeHead(p) : makeBody(p);
-    viewer.setModel(parts,reset);
+    draft=quick && mode!=='fit';
+    if (mode==='head') parts=makeHead(settings.head,draft);
+    else if (mode==='body') parts=makeBody(settings.body,draft);
+    else if (reset) parts=makeAssembly(settings);
     if (reset) {
-        mark('views','view','front');
-        el('explode').setAttribute('aria-pressed','false');
+        isolated=false;
         el('output').replaceChildren(new Option('全部零件（'+parts.length+' 件）','-1'));
         parts.forEach((part,i)=>el('output').add(new Option(part.name,String(i))));
     }
-    updateDimensions();
+    renderParts(reset);
 }
 
 function updateDimensions() {
@@ -1544,12 +2335,22 @@ function updateDimensions() {
     const index=Number(el('output').value);
     const name=index===-1 ? partNames[mode]+' · '+parts.length+' 件' : parts[index].name;
     el('title').textContent='1/'+Math.round(1/p.scale)+'  '+name;
-    el('measure').textContent='宽 × 深 × 高　'+dimensions(index===-1 ? parts : [parts[index]])+' mm';
-    const {head,body}=settings;
-    const match=head.scale===body.scale;
+    el('layHead').hidden=index<0 ? !parts.some(part=>part.printNormal) : !parts[index].printNormal;
+    updateReading();
+    const measure=index<0 ? display : [parts[index]];
+    el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+'宽 × 深 × 高　'+dimensions(measure)+' mm';
+    const {head,body,fit}=settings;
+    const socket=neckRadius(mode==='fit' ? fit.scale : head.scale)+head.clearance;
+    const ball=neckRadius(mode==='fit' ? fit.scale : body.scale);
+    const match=mode==='fit' || head.scale===body.scale;
     el('compat').classList.toggle('warning',!match);
-    el('compat').textContent='颈窝 Ø'+(72*head.scale+2*head.clearance).toFixed(1)
-        +' / 颈球 Ø'+(72*body.scale).toFixed(1)+' mm　'+(match ? '头身同分' : '组装时请选择相同分数');
+    el('compat').textContent='颈窝 Ø'+(2*socket).toFixed(1)+' / 颈球 Ø'+(2*ball).toFixed(1)
+        +' mm　'+(match ? '头身同分' : '试装可按同一分数预览');
+}
+
+function updateReading() {
+    const group=groups[mode][selectedGroup[mode]];
+    el('reading').textContent=group.measure ? group.measure(settings[mode],parts[0]) : '';
 }
 
 function edit(group) {
@@ -1591,15 +2392,19 @@ function edit(group) {
             number.value=slider.value;
             slider.style.setProperty('--value',(slider.valueAsNumber-min)/(max-min)*100+'%');
         }
-        function change() {
+        function change(quick=false) {
             p[key]=slider.valueAsNumber;
             fill();
             showShape();
-            if (!pending) pending=requestAnimationFrame(()=>rebuild());
+            if (quick) {
+                if (!pending) pending=requestAnimationFrame(()=>rebuild(false,true));
+            } else rebuild();
         }
         slider.value=p[key];
         fill();
-        slider.oninput=change;
+        // Lower the sampling density only while scrubbing a slider.
+        slider.oninput=()=>change(true);
+        slider.onchange=()=>change();
         slider.ondblclick=()=>{ slider.value=initial; change(); };
         number.onchange=()=>{
             if (!number.value) return fill();
@@ -1610,7 +2415,7 @@ function edit(group) {
         fields.append(row);
     }
     showShape();
-    el('hint').textContent=group.hint;
+    el('instructions').textContent=group.hint;
 }
 
 function openGroup(index) {
@@ -1621,15 +2426,23 @@ function openGroup(index) {
 
 function loadMode(next) {
     mode=next;
+    if (mode==='fit' && settings.body.scale===settings.head.scale) settings.fit.scale=settings.body.scale;
     mark('modes','mode',mode);
     mark('sizes','size',Math.round(1/settings[mode].scale));
-    el('partTitle').textContent=partNames[mode]+'参数';
+    el('partTitle').textContent=mode==='fit' ? '关节试装' : partNames[mode]+'参数';
+    el('groups').hidden=mode==='fit';
+    el('exportHint').textContent=mode==='fit' ?
+        '按同一分数导出分件，姿势仅供预览。请选择空盘并检查朝向与支撑。' :
+        '请选空盘并检查朝向与支撑。盘面不足时，可选择单件导入。';
     el('groups').replaceChildren();
     groups[mode].forEach((group,i)=>{
         const button=document.createElement('button');
         button.textContent=group.name;
         button.dataset.group=i;
-        button.onclick=()=>openGroup(i);
+        button.onclick=()=>{
+            openGroup(i);
+            updateReading();
+        };
         el('groups').append(button);
     });
     openGroup(selectedGroup[mode]);
@@ -1660,8 +2473,19 @@ el('explode').onclick=()=>{
     viewer.explode(on ? 1 : 0);
 };
 el('output').onchange=()=>{
-    viewer.highlight(Number(el('output').value));
-    updateDimensions();
+    const index=Number(el('output').value);
+    if (isolated) {
+        isolated=index>=0;
+        renderParts(true);
+    } else {
+        el('inspect').hidden=index<0;
+        viewer.highlight(index);
+        updateDimensions();
+    }
+};
+el('inspect').onclick=()=>{
+    isolated=!isolated;
+    renderParts(true);
 };
 
 // The native bridge accepts JSON. Send 32-bit triples without expanding each
@@ -1686,7 +2510,7 @@ function setBusy(value) {
 }
 function send(cmd) {
     if (busy) return;
-    if (pending) rebuild();
+    if (pending || draft) rebuild();
     const idx=Number(el('output').value);
     const chosen=idx<0 ? parts : [parts[idx]];
     setBusy(true);
@@ -1698,8 +2522,12 @@ function send(cmd) {
         notify('未收到 Orca 的确认','请先检查文件和盘面，再重新打开插件。',true);
     },10000);
     try {
-        window.orca.postMessage({cmd,parts:chosen.map(({name,positions,indices})=>
-            ({name,positions:encode(positions),indices:encode(indices)}))});
+        const flat=el('flat').checked;
+        window.orca.postMessage({cmd,parts:chosen.map(part=>({
+            name:part.name,
+            positions:encode(flat ? printPositions(part) : part.positions),
+            indices:encode(part.indices)
+        }))});
     } catch (error) {
         setBusy(false);
         notify('发送模型失败',error.message,true);
@@ -1720,7 +2548,8 @@ window.orca.onMessage(reply=>{
         return;
     }
     const saved='已保存 '+reply.files.length+' 份 STL 和 1 份 3MF';
-    notify(reply.cmd==='import' ? '已导入 '+reply.imported+' 件，'+saved : saved,reply.folder);
+    const size='排盘 '+reply.footprint.map(mm=>mm.toFixed(1)).join(' × ')+' mm';
+    notify(reply.cmd==='import' ? '已导入 '+reply.imported+' 件，'+saved : saved,size+'　'+reply.folder);
 });
 loadMode('head');
 </script>
