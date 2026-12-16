@@ -104,8 +104,24 @@ class BjdPageTest(unittest.TestCase):
         self.assertEqual(reply["footprint"], (abs(boxes[0][0] - boxes[1][0]) + 4, abs(boxes[0][1] - boxes[1][1]) + 6))
 
     def test_mixed_parts_stay_inside_reported_footprint_with_space_for_supports(self):
-        meshes = [SimpleNamespace(width=w, depth=d) for w, d in
-                  [(88, 70), (99, 71), (65, 61), (54, 46)] + [(43, 32), (21, 21), (18, 34), (30, 71)] * 4]
+        self.check_layout([(88, 70), (99, 71), (65, 61), (54, 46)] + [(43, 32), (21, 21), (18, 34), (30, 71)] * 4)
+
+    def test_third_scale_plate_with_independent_hands(self):
+        # XY dimensions rounded to 0.01 mm for the default third-scale parts.
+        body = [(87.61, 70.21), (98.87, 67.98)]
+        for pair in [(42.98, 32), (20.44, 20.81), (32.05, 31.09), (45.73, 49.02), (29.08, 30.13), (35.81, 38.37)]:
+            body.extend((pair, pair))
+        feet_and_head = [(29.7, 70.63)] * 2 + [(64.7, 60.92), (54.41, 46.4)]
+        hands = [(23.97, 38.73), (26.09, 34.30), (30.46, 32.27), (37.70, 42.97), (26.66, 32.00)]
+        for left in hands:
+            for right in hands:
+                with self.subTest(left=left, right=right):
+                    footprint = self.check_layout(body + [left, right] + feet_and_head)
+                    self.assertLessEqual(max(footprint), 250)
+
+    def check_layout(self, sizes):
+        meshes = [SimpleNamespace(width=w, depth=d) for w, d in sizes]
+        tolerance = 1e-8
         centers, (width, depth) = self.plugin._layout(meshes)
         self.assertEqual(len(centers), len(meshes))
         boxes = []
@@ -113,12 +129,13 @@ class BjdPageTest(unittest.TestCase):
             x, y = centers[i]
             left, right = x - m.width / 2, x + m.width / 2
             bottom, top = y - m.depth / 2, y + m.depth / 2
-            self.assertGreaterEqual(min(left, bottom), 11)
-            self.assertLessEqual(right, width + 11)
-            self.assertLessEqual(top, depth + 11)
+            self.assertGreaterEqual(min(left, bottom), 11 - tolerance)
+            self.assertLessEqual(right, width + 11 + tolerance)
+            self.assertLessEqual(top, depth + 11 + tolerance)
             for a, b, c, d in boxes:
-                self.assertGreaterEqual(max(left - b, a - right, bottom - d, c - top), 11)
+                self.assertGreaterEqual(max(left - b, a - right, bottom - d, c - top), 11 - tolerance)
             boxes.append((left, right, bottom, top))
+        return width, depth
 
     def test_invalid_meshes_never_reach_host_or_leave_partial_files(self):
         part = tetrahedron()

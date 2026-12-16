@@ -4,7 +4,7 @@
 # name = "BJD 生成器"
 # description = "分别设计球关节娃娃的头部与身体，预览分件，保存 STL 和 3MF 或加入当前项目。"
 # author = "BJD Generator contributors"
-# version = "1.1.0"
+# version = "1.2.0"
 # ///
 
 import base64
@@ -93,19 +93,36 @@ def _stl(mesh):
 
 
 def _layout(meshes):
+    # Small parts fit between hands and feet. Try filling from each
+    # axis, ordering by perimeter and area. No mesh is rotated.
+    sizes = [(i, m.width, m.depth) for i, m in enumerate(meshes)]
+    along_x = _pack(sorted(sizes, key=lambda item: -(item[1] + item[2])))
+    swapped = sorted(((i, d, w) for i, w, d in sizes), key=lambda item: -item[1] * item[2])
+    centers, (depth, width) = _pack(swapped)
+    along_y = {i: (y, x) for i, (x, y) in centers.items()}, (width, depth)
+    return min((along_x, along_y), key=lambda item: (max(item[1]), math.prod(item[1])))
+
+
+def _pack(ordered):
     # A 9 mm gap still allowed adjacent grid supports to intersect around
     # the wrists. Leave room for both supports and first-layer adhesion.
     gap = 11
     # Keep a few alternative bottom-left placements so longer parts can
     # fit beside the torso. Never rearrange the user's other plate objects.
     layouts = [([], {}, 0, 0)]
-    for idx, mesh in sorted(enumerate(meshes), key=lambda entry: -entry[1].width * entry[1].depth):
-        w, d = mesh.width, mesh.depth
+    for idx, w, d in ordered:
         seen = set()
         choices = []
         for boxes, centers, width, depth in layouts:
-            for x in [0] + [right + gap for _, right, _ in boxes]:
-                y = max((back + gap for left, right, back in boxes if x < right + gap and x + w + gap > left), default=0)
+            for x in [0] + [right + gap for _, right, _, _ in boxes]:
+                # Visit near edges in order. Stop at the first gap deep enough
+                # for this part, including clearance on both sides.
+                y = 0
+                for left, right, near, back in boxes:
+                    if y + d + gap <= near:
+                        break
+                    if x < right + gap and x + w + gap > left:
+                        y = max(y, back + gap)
                 new_width, new_depth = max(width, x + w), max(depth, y + d)
                 key = (x, y, new_width, new_depth)
                 if key in seen:
@@ -115,7 +132,8 @@ def _layout(meshes):
                 # Some 3MF readers keep absolute XY. Inset the layout from
                 # the origin to clear the bed boundary and leave a brim.
                 center = (gap + x + w / 2, gap + y + d / 2)
-                candidate = (boxes + [(x, x + w, y + d)], {**centers, idx: center}, new_width, new_depth)
+                placed = sorted(boxes + [(x, x + w, y, y + d)], key=lambda box: box[2])
+                candidate = (placed, {**centers, idx: center}, new_width, new_depth)
                 choices.append((score, candidate))
         choices.sort(key=lambda item: item[0])
         layouts = [layout for _, layout in choices[:16]]
@@ -321,6 +339,18 @@ h2 { font-size:16px; font-weight:650; gap:8px }
 }
 #presets { margin-bottom:17px }
 #presets button { padding:0 3px; font-size:13px }
+.handLabel { margin-bottom:7px; font-weight:600 }
+.handLabel button { color:var(--accent); padding-right:0 }
+.handChoices { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin-bottom:15px }
+.handChoices button { height:76px; flex-direction:column; gap:5px; font-size:12px; padding:0 }
+.handChoices svg { width:31px; height:37px; stroke-width:1.5 }
+#rightHand svg { transform:scaleX(-1) }
+.handChoices [aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:var(--active) }
+@media (max-height:760px) {
+    .handChoices { margin-bottom:7px }
+    .handChoices button { height:58px; gap:2px }
+    .handChoices svg { width:24px; height:28px }
+}
 .param { display:grid; grid-template-columns:68px minmax(0,1fr) 71px; align-items:center; gap:10px; min-height:45px }
 .param label { font-size:13px }
 input[type=range] {
@@ -514,6 +544,14 @@ const groups = {
             ],
             measure:p=>'穿绳孔 Ø'+(p.cord*3*p.scale).toFixed(2)+' mm　横销孔 Ø'+(p.pin*3*p.scale).toFixed(2)+' mm',
             hint:'滑块按三分体设置，孔径随分数换算。间隙为成品单侧值。手腕、脚踝用横销固定，建议先试打。'
+        },
+        {
+            name:'手型', fields:[
+                ['leftHand','左手',0,4,0], ['rightHand','右手',0,4,0]
+            ],
+            choices:['自然','持物','响指','比心','比耶'],
+            measure:p=>'腕球 Ø'+(17.7*3*p.scale*p.height*p.limbWidth/10000).toFixed(2)+' mm',
+            hint:'选择手型即可放大查看。左右手可分别设置。放大预览时指尖向上，导出范围和方向保持原设定。'
         }
     ],
     fit: [
@@ -535,6 +573,12 @@ function defaults(mode) {
 // The neck sets the interface independently of body proportions.
 function neckRadius(scale) {
     return scale===1/3 ? 13.2 : 36*scale;
+}
+
+// Cubic B-spline weights for the face, abdomen and finger guides.
+function basis(t) {
+    const u=1-t;
+    return [u*u*u/6,2/3-t*t*(1-.5*t),2/3-u*u*(1-.5*u),t*t*t/6];
 }
 </script>
 <script id="bjd-head">
@@ -599,27 +643,30 @@ function makeHead(p,draft=false) {
     function seam(x,v,d) {
         return [x,cy-sz*v+sy*d,cz+sy*v+sz*d];
     }
-    // Shape stations are independent of print orientation. Each row gives
-    // front Z, half width, front Y, side Y/Z, rear Y/Z.
-    const faceProfile=[
-        [-24, 10.7,-7.0, 5.4,-18.1,17.26,-11.78],
-        [-22.65,11.88,-10.62,3.3,-17.8,17.31,-11.58],
-        [-21, 12.89,-11.79,1.5,-16.65,17.33,-11.51],
-        [-19, 13.98,-12.1, 0.7,-15.1,17.34,-11.43],
-        [-17, 14.8,-12.73,0.4,-13.6,17.28,-11.4],
-        [-14, 15.7,-13.4, 0.9,-11.6,17.34,-11.25],
-        [-11, 16.3,-13.03,1.6,-9.4,17.38,-11.12],
-        [ -7, 16.95,-11.57,2.4,-6.7,17.41,-10.97],
-        [ -4, 17.43,-11.17,2.95,-4.7,17.44,-10.87],
-        [ -1, 17.98,-12.8, 3.46,-2.8,17.48,-10.77],
-        [  3, 18.39,-15.35,4.1,-0.46,17.51,-10.66],
-        [  7, 18.52,-15.93,4.72,1.63,17.54,-10.55],
-        [ 12, 18.63,-15.43,5.25,3.4,17.57,-10.43],
-        [ 16, 18.66,-13.64,5.63,4.61,17.59,-10.34],
-        [ 20, 18.65,-9.75, 5.96,5.7,17.61,-10.25],
-        [ 23.2,18.55,-5.24,6.19,6.5,17.62,-10.2],
-        [ 26, 18.41,-0.68,6.35,7.3,17.64,-10.1]
+    // Uniform cubic sections, in 3 mm steps of the facial parameter.
+    // Columns are half width, front Y/Z and side Y/Z. The first two
+    // curl under the chin. The last meets the oblique cap.
+    const profile=[
+        [11.24, -4.08,-22.77, 6.57,-17.22],
+        [11.73, -9.39,-24.00, 3.45,-17.92],
+        [12.32,-11.91,-21.90, 1.12,-17.03],
+        [13.91,-12.15,-18.80,  .42,-15.40],
+        [15.31,-13.20,-15.80,  .58,-13.04],
+        [16.03,-13.65,-12.80, 1.16,-10.72],
+        [16.53,-12.64, -9.80, 1.92, -8.82],
+        [17.00,-11.47, -6.80, 2.55, -6.78],
+        [17.46,-10.64, -3.80, 2.99, -4.42],
+        [18.08,-12.74,  -.80, 3.48, -2.53],
+        [18.33,-15.36,  2.20, 3.96,  -.86],
+        [18.48,-15.98,  5.20, 4.41,   .76],
+        [18.57,-16.01,  8.20, 4.88,  2.10],
+        [18.62,-15.68, 11.20, 5.18,  3.26],
+        [18.65,-14.91, 14.20, 5.49,  4.11],
+        [18.65,-12.96, 17.20, 5.79,  5.03],
+        [18.61, -9.68, 20.20, 6.02,  5.83],
+        [18.55, -5.24, 23.20, 6.19,  6.50]
     ];
+
     const liningProfile=[
         [-16,6,-3,4.3,-7.2,10.1,-5.6],
         [-12,9.7,-6.8,3.5,-6.48,10.3,-5.05],
@@ -636,7 +683,11 @@ function makeHead(p,draft=false) {
         [ 26,11.52,2.72,7.13,7.54,12.65,-2.47]
     ];
     function section(v,inside) {
-        const rows=inside ? liningProfile : faceProfile;
+        if (!inside) {
+            const t=(v+27.8)/3, k=min(profile.length-2,Math.floor(t));
+            return [blend(profile[k][0],profile[k+1][0],t-k)];
+        }
+        const rows=liningProfile;
         let k=1;
         while (rows[k+1][0]<v) k++;
         const a=rows[k-1], b=rows[k], c=rows[k+1], d=rows[k+2];
@@ -654,45 +705,125 @@ function makeHead(p,draft=false) {
             -.61*g((u-8.25)/3.85)*g((z+.72)/2.09)
             +.28*g(u/4.15)*g((z-.31)/2.7)
             +1.09*g((u-13.3)/3.1)*g((z+1.37)/3.48)
-            +1.41*g((u-9.6)/5.9)*g((z+11.7)/5.4)
-            +.24*g(u/3.4)*g((z+20.9)/1.45);
+            +1.41*g((u-9.6)/6.3)*g((z+11.45)/5.84)
+            +.31*g(u/3.3)*g((z+20.9)/1.49);
         const x=u*100/p.noseSize, t=(z+9.3)*100/p.noseSize;
         const tip=p.noseShape/100;
         const nostril=t+1.36-.36*(x-1.52);
         h+=p.noseHeight/100*(
             2.45*g(x/2.89)*g((t-5.35)/5.25)
             +1.68*g(x/2.31)*g((t-2.12)/3.27)
-            +3.074*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
+            +3.206*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
             +1.16*g((x-2.16)/.92)*g((t+.4)/1.23)
             +.63*g(x/.74)*g((t+1.5)/.76)
             -.81*g((x-1.61)/.57)*g(nostril/.44)
-            -.27*g((x-2.96)/.41)*g((t+.63)/1.23)
+            -.22*g((x-2.96)/.53)*g((t+.63)/1.15)
         );
         // Philtrum, Cupid's bow, lip seam, lower lip and labiomental fold.
         h+=.63*g(u/3.6)*g((z+13.68)/2.74)
-            +.1*g((u-.88)/.71)*g((z+12.82)/.92)
-            -.19*g(u/.57)*g((z+12.39)/.58);
+            +.066*g((u-.84)/.71)*g((z+12.79)/.98)
+            -.16*g(u/.59)*g((z+12.39)/.62);
         const m=u/(3.87*p.mouthWidth/100);
         const line=-15.59+.285*(g((m-.31)/.22)+g((m+.31)/.22))+(1.93*p.smile/100-.91)*m*m;
         const lip=(z-line)*100/p.lipHeight;
-        const fade=1-smooth((m-.28)/.81);
-        h+=fade*(1.56*g((lip-1.1+.09*g(m/.16))/1.26)
-            +1.75*g(((z+17.12-.42*m*m)*100/p.lipHeight)/1.44)
-            -.39*g(lip/.32)-.44*g((z+18.85-.62*m*m)/.6))
-            -.39*g((m-.94)/.23)*g(lip/1.04);
+        const fade=g((m/.747)**2);
+        h+=fade*(1.57*g((lip-1.05+.11*g(m/.16))/1.3)
+            +1.85*g(((z+17.04-.37*m*m)*100/p.lipHeight)/1.47)
+            -.37*g(lip/.39)-.49*g((z+18.85-.62*m*m)/.69))
+            -.38*g((m-.96)/.236)*g(lip/.88);
         return h;
     }
+    const seatY=8.15, seatZ=-17.03;
+    function seatEdge(a) {
+        return .075-.495*cos(a)-.07*relief*smooth(-cos(a))*g(sin(a)/.38);
+    }
+    function chinEdge(a) {
+        const phi=seatEdge(a), r=seat*cos(phi)+.66;
+        return [r*sin(a),seatY-r*cos(a),seatZ+seat*sin(phi)-.14];
+    }
+    // Build the large, soft shapes before adding the small features.
+    // One periodic spline runs across both cheeks and around the nape.
+    // Changing the sample density at the mouth or ear does not change it.
+    const columns=24, da=2*PI/columns;
+    function control(a,i) {
+        const c=cos(a), s=sin(a), q=max(0,c);
+        const [r,front,z0,dy,dz]=profile[i], tip=i/(profile.length-1);
+        const lower=smooth((-z0-4)/16);
+        const jaw=1+(p.jaw/100-1)*lower*smooth((c+.55)/1.05);
+        // Fade jaw scaling into the fixed diameter at the base of the neck.
+        const w=blend(1,width*jaw,smooth((i+.32)/3)*blend(smooth((i-.83)/4),1,smooth(q/.78)));
+        const widen=1-.038*g((z0+14)/5.7);
+        let x=w*r*s*(1+(widen-1)*s*s)-s*.68*g((abs(Math.atan2(s,c))-1.74)/.4)*g((z0+4)/12);
+        let y=dy+(front-dy)*c;
+        const level=smooth((z0+18)/8)*(1-smooth((z0-7)/16.2));
+        let z=blend(z0,dz,(1-c)*(1-level*smooth(q/.71)));
+        z+=q*(1.21*s*s+1.97*(1-g(s/.397)))*g((z0+22.7)/5.04)*smooth((i+1)/2.24);
+        z+=min(z0+6,0)*(p.faceLength/100-1)*smooth((c+.22)/1.22)*smooth((i+1)/2);
+        if (c<0) {
+            // A Bezier meridian from the neck lip to the parting line
+            // avoids pinching many parallel rows into the back of the head.
+            const [x0,y0,h0]=chinEdge(a), [x1,y1,h1]=seam(rx*s,rz*c,0);
+            const t=(i+1)/profile.length, b=1-t;
+            const d=h1-h0, spread=s*s;
+            const arc=(a,b0,c,d)=>a*b*b*b+3*b0*t*b*b+3*c*t*t*b+d*t*t*t;
+            const k=smooth(-c/.67);
+            x=blend(x,arc(x0,blend(x0,x1,.74),x1,x1),k);
+            y=blend(dy-c*(17.52-dy),arc(y0,y0-6.94*spread+.91,y1-2.66*spread-.24,y1),k);
+            z=blend(blend(dz,-11.85+1.66*tip,-c),arc(h0,h0+d*.39,h1-d*.22,h1),k);
+        }
+        return [x,y,z];
+    }
+    const cage=Array.from({length:columns},(_,j)=>{
+        const a=j*da, rail=profile.map((_,i)=>control(a,i));
+        rail.unshift(chinEdge(a));
+        const end=rail.length-1;
+        rail[end]=seam(rx*sin(a),rz*cos(a),0);
+        rail.push(rail[end].map((v,k)=>2*v-rail[end-1][k]));
+        rail.unshift(rail[0].map((v,k)=>2*v-rail[1][k]));
+        return rail;
+    });
+    function surface(a,v) {
+        const u=a/da, h=(v+30.8)/3, i=Math.floor(u), j=min(profile.length-1,Math.floor(h));
+        const s=basis(u-i), t=basis(h-j);
+        let x=0,y=0,z=0;
+        for (let l=0;l<4;l++) {
+            const rail=cage[(columns+i+l-1)%columns];
+            for (let m=0;m<4;m++) {
+                const p=rail[j+m], d=s[l]*t[m];
+                x+=d*p[0];
+                y+=d*p[1];
+                z+=d*p[2];
+            }
+        }
+        // Compensate for contraction of the ring under cubic averaging.
+        x*=1.01149;
+        return [x,y,z];
+    }
     function skin(a,v,inside,row=section(v,inside),lid=0) {
+        if (inside) return lining(a,v,row);
+        const c=cos(a), s=sin(a);
+        if (v===23.2) return seam(rx*s,rz*c,0);
+        const p=surface(a,v);
+        if (v>0 || v< -15.8) {
+            const edge=v>0 ? seam(rx*s,rz*c,0) : chinEdge(a);
+            const q=surface(a,v>0 ? 23.2 : -30.8);
+            const k=v>0 ? smooth(v/23.2) : smooth((-15.8-v)/15);
+            for (let i=0;i<3;i++) p[i]+=k*(edge[i]-q[i]);
+        }
+        if (c>0) {
+            const factor=(1-smooth((v-7)/16.2))*smooth(c/.75);
+            p[1]-=factor*(features(abs(s)*row[0],v)+lid+1.89*s*s*g((v-9)/9));
+        }
+        return p;
+    }
+
+    function lining(a,v,row) {
         const [r,front,ySide,zSide,yBack,zBack]=row;
         const c=cos(a), s=sin(a), u=abs(s);
-        if (v===23.2) return inside ? seam(...openingAt(a),0) : seam(rx*s,rz*c,0);
-        const lower=smooth((-v-4)/16);
-        const jaw=1+(p.jaw/100-1)*lower*smooth((c+.6)/1.1);
-        const factor=(1-smooth((v-7)/16.2));
-        const w=inside ? blend(r*width,innerX,smooth((v+3)/11)) :
-            r*blend(width*jaw,1,smooth((-v-15)/7.65)*(1-smooth(c/.7)));
+        if (v===23.2) return seam(...openingAt(a),0);
+        const w=blend(r*width,innerX,smooth((v+3)/11));
         let x=w*s;
-        const q=max(0,c), flatten=smooth((v+17.6)/6.5)*factor;
+        const q=max(0,c);
         let y=blend(ySide,c>0 ? front : yBack,abs(c));
         let z=blend(zSide,c>0 ? v : zBack,abs(c));
         if (abs(c)<.23) {
@@ -701,26 +832,13 @@ function makeHead(p,draft=false) {
             y+=d*(front+yBack-2*ySide);
             z+=d*(v+zBack-2*zSide);
         }
-        if (inside) {
-            // Blend the front of the inner wall into the lower oblique rim.
-            z-=7.72*smooth((v-5)/18.2)*q;
-            const weight=blend(smooth((v+10)/21),smooth((v-3)/20.2),smooth((c+.37)/.81));
-            const [ox,ov]=openingAt(a);
-            x+=weight*(ox-innerX*s);
-            y-=sz*weight*(ov-innerZ*c);
-            z+=sy*weight*(ov-innerZ*c);
-        } else {
-            x-=s*u*u*.61*g((v+14)/5.7)*smooth((c+.2)/.35);
-            x-=s*.85*g((atan2(u,c)-1.77)/.243)*g((v+3)/13.7);
-            if (c<0) y-=3.04*c*(1+c)*smooth((-v-9)/13.65);
-            z+=(v-z)*flatten*smooth(q/.66)+1.15*u*u*q*g((v+22)/4.6);
-            z+=min(v+6,0)*(p.faceLength/100-1)*smooth((c+.22)/1.22);
-            z+=2.15*q*(1-g(u/.425))*g((v+22.5)/3.6);
-            if (c>0) {
-                const f=factor*smooth(c/.68);
-                y-=f*(features(r*u,v)+lid+1.9*s*s*g((v-9)/9));
-            }
-        }
+        // Blend the front of the inner wall into the lower oblique rim.
+        z-=7.72*smooth((v-5)/18.2)*q;
+        const weight=blend(smooth((v+10)/21),smooth((v-3)/20.2),smooth((c+.37)/.81));
+        const [ox,ov]=openingAt(a);
+        x+=weight*(ox-innerX*s);
+        y-=sz*weight*(ov-innerZ*c);
+        z+=sy*weight*(ov-innerZ*c);
         return [x,y,z];
     }
     // Inset an almond-shaped opening within a rectangular patch. The lid
@@ -794,51 +912,62 @@ function makeHead(p,draft=false) {
             join(last,ring,side<0);
             last=ring;
         }
-        for (let i=1;i<=7;i++) {
-            const t=i/7;
-            layer(({a,v,u,h})=>point(...skin(side*blend(a,1.83+.13*u,t),
-                blend(v,-3.45+(h<0 ? 6.1 : 8.8)*h,t),false)));
-        }
+        // In the ear's own plane U runs from the temple towards the
+        // free rim. The upper helix is wider than the rounded lobule.
         function pinna(u,h,d) {
-            const lobe=g((h+.824)/.26);
-            const x=19.59+1.88*u+1.2*h-.99*h*h-.36*lobe+.55*lobe*u;
-            const y=7.51+3.75*u+.89*h-.59*h*h+.4*lobe*u;
-            const z=-5.59+6.96*h+.47*u;
+            const lobe=g((h+.84)/.28);
+            const x=18.66+1.49*h-.49*h*h+(2.58+.38*h)*u+.70*d+.20*lobe;
+            const y=8.25+.76*h-1.93*h*h+(3.23-.36*h)*u-.72*d-.025*lobe;
+            const z=-5.67+7.10*h+.42*u;
             const lower=smooth((-z-4)/16)*.35;
-            return [(x+.71*d)*width*(1+(p.jaw/100-1)*lower),y-.71*d,z];
+            return [side*x*width*(1+(p.jaw/100-1)*lower),y,z];
         }
-        const root=last;
-        for (let i=1;i<=6;i++) {
-            const t=i/6;
-            layer(({u,h},j)=>{
-                const [x,y,z]=pinna((.49+.34*t)*u,(.57+.27*t)*h,-.83-1.08*(1-t));
-                const k=3*root[j];
-                return point(blend(vertices[k]/scale,side*x,t),
-                    blend(vertices[k+1]/scale,y,t),blend(vertices[k+2]/scale,z,t));
-            });
-        }
-        for (let i=1;i<=10;i++) {
-            const t=PI*i/10;
-            layer(({u,h})=>{
-                const [x,y,z]=pinna((.83+.232*sin(t))*u,(.84+.167*sin(t))*h,-.83*cos(t));
-                return point(side*x,y,z);
+        // Seat the front edge on the temple. Roll only the upper and
+        // posterior rim over its base, with a soft transition to the lobe.
+        const folds=draft ? 10 : 21;
+        const sweep=edge.map(({a,v,u,h})=>{
+            const base=1.84+.195*u, level=-3.19+(h<0 ? 7.42 : 13.42)*h+2.1*u;
+            const scalp=t=>skin(side*blend(a,base,t),blend(v,level,t),false);
+            const root=scalp(1);
+            const roll=smooth((u+.74)/.93);
+            const section=(r,d)=>pinna(u*r,h*r,d);
+            const rails=[scalp(.55),scalp(.77),root];
+            const rim=section(.82,.65+.32*g((h+.05)/.21));
+            for (const [r,d,t] of [[.65,-1.32,.18],[.88,-1.03,.37],[1.02,-.71,.58],
+                [1.04,.12,.74],[.96,.85,.87]]) {
+                const full=section(r,d);
+                rails.push(full.map((q,k)=>blend(blend(root[k],rim[k],t),q,roll)));
+            }
+            rails.push(relief(.82*u,.82*h,.82),relief(.78*u,.78*h,.78));
+            return {scalp,rails};
+        });
+        for (let j=1;j<=6;j++) layer((_,i)=>point(...sweep[i].scalp(.55*j/6)));
+        const steps=draft ? 2 : 4;
+        for (let j=0;j<7*steps;j++) {
+            const k=Math.floor(j/steps), w=basis(j/steps-k);
+            layer((_,i)=>{
+                const rail=sweep[i].rails;
+                const f=l=>w[0]*rail[k][l]+w[1]*rail[k+1][l]+w[2]*rail[k+2][l]+w[3]*rail[k+3][l];
+                return point(f(0),f(1),f(2));
             });
         }
         function relief(u,h,r) {
-            const d=.83-1.18*(1-smooth((r-.42)/.4))
-                +.79*g((u-.21+.34*h)/.196)*g((h-.17)/.44)
-                +.63*g((u-.17-.45*h)/.16)*g((h-.33)/.27)
-                +.88*g((u+.46)/.215)*g((h+.1)/.24)
-                +.58*g((u+.22)/.49)*g((h+.6)/.29);
-            const [x,y,z]=pinna(u,h,d);
-            return point(side*x,y,z);
+            const ridge=.22+.19*h-1.17*h*h;
+            const helix=1.16*smooth((r-.52)/.32);
+            const antihelix=1.01*g((u-ridge)/.252)*g((h-.11)/.59);
+            const fork=.55*g((h-.18+.81*u)/.158)*g((u-.015)/.22);
+            const tragus=1.76*g((u+.58)/.269)*g((h+.053)/.185);
+            const lobe=1.25*g((u+.11)/.52)*g((h+.676)/.233);
+            const bowl=.61*g((u+.21)/.30)*g((h+.073)/.245);
+            const d=blend(-.18+helix+antihelix+fork+tragus+lobe-bowl,.95+smooth((-u-.24)/.55)*(.62*g((h+.052)/.19)-.39),
+                smooth((r-.50)/.32));
+            return pinna(u,h,d);
         }
-        const folds=draft ? 11 : 22;
-        for (let i=folds-1;i>0;i--) {
-            const r=i/folds;
-            layer(({u,h})=>relief(.83*u*r,.84*h*r,r));
+        for (let i=folds;i>0;i--) {
+            const r=.82*i/folds;
+            layer(({u,h})=>point(...relief(u*r,h*r,r)));
         }
-        const pole=relief(0,0,0);
+        const pole=point(...relief(0,0,0));
         for (let i=0;i<last.length;i++) {
             const a=last[i], b=last[(i+1)%last.length];
             if (side<0) triangles.push(b,a,pole);
@@ -865,43 +994,27 @@ function makeHead(p,draft=false) {
             }
         }
         if (!inside) for (const s of [1,-1]) ear(grid,s);
-        return {bottom:grid.find(Boolean),jaw:inside?[]:grid.slice(0,earLow+1).reverse(),top:grid[grid.length-1],
+        return {bottom:grid.find(Boolean),top:grid[grid.length-1],
             eyes:[1,-1].map((s,i)=>orbit(grid,s,inside,inside && eyes[i]))};
     }
-    const outer=shell(false), inner=shell(true,outer.eyes);
+    const outer=shell(false), skinCount=vertices.length/3, inner=shell(true,outer.eyes);
     outer.eyes.forEach((row,i)=>join(row,inner.eyes[i],i===1));
 
     // The underside of the cup follows the jaw. Widen the elastic opening
     // along Y so the hook can tilt and pass through the neck seat.
-    const seatY=8.15, seatZ=-17.03;
     const slots=angles.map(a=>{
         const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
         const dx=1.86*s*q, dy=-2.25-5.32*c*q;
         const b=atan2(dx,-dy);
-        const start=.075-.495*c-.07*relief*smooth(-c)*g(s/.38);
+        const start=seatEdge(a);
         return {a,delta:atan2(sin(b-a),cos(b-a)),start,end:Math.acos(hypot(dx,dy)/seat)};
     });
     let last=outer.bottom;
-    // Round the chin into the underside of the jaw before the neck lip.
-    for (const [front,z0,ySide,zSide,yBack,zBack] of [
-        [-9.56,-23.07,3.99,-17.99,17.01,-11.77],
-        [-8.48,-23.21,4.63,-18.15,16.97,-11.83],
-        [-6.17,-22.98,5.64,-18.32,16.92,-11.89],
-        [-3.51,-22.34,6.95,-18.04,16.89,-11.95]
-    ]) {
-        const t=(front+10.62)/10;
-        collar(angles.map((a,i)=>{
-            const c=cos(a), s=sin(a), q=max(0,c);
-            const y=blend(ySide,c>0 ? front : yBack,abs(c));
-            const z=blend(zSide,c>0 ? z0 : zBack,abs(c))+(1.18*s*s+2.13*(1-g(s/.412)))*q*(1-t)
-                +(1-t)*(z0+6)*(p.faceLength/100-1)*smooth((c+.22)/1.22);
-            const j=outer.bottom[i]*3, f=smooth((c-.31)/.55);
-            const e=slots[i].start, r0=seat*cos(e)+.66;
-            const toward=(k,b,v)=>blend(blend(vertices[j+k]/scale,b,t),v,f);
-            return point(blend(vertices[j]/scale,r0*s,t),toward(1,seatY-r0*c,y),
-                toward(2,seatZ+seat*sin(e)-.14,z));
-        }));
-        outer.jaw.push(last);
+    // Continue the same sheet under the chin up to the neck seat.
+    const curl=draft ? 8 : 18;
+    for (let i=1;i<curl;i++) {
+        const v=blend(-22.65,-30.8,i/curl);
+        collar(angles.map(a=>point(...skin(a,v,false,[12]))));
     }
     function collar(row) {
         join(row,last);
@@ -925,27 +1038,6 @@ function makeHead(p,draft=false) {
     }
     collar(inner.bottom);
 
-    // Fair the transition from the cheeks to the underside. Leave the
-    // centre of the chin, the mouth, and the socket unchanged.
-    const jaw=outer.jaw;
-    for (let i=0;i<n;i++) {
-        const angle=min(angles[i],2*PI-angles[i]);
-        const weight=.39*smooth((angle-.27)/.49)*smooth((2.39-angle)/.61);
-        if (!weight) continue;
-        for (let pass=0;pass<(draft?4:12);pass++) {
-            for (let j=1+pass%2;j<jaw.length-1;j+=2) {
-                const a=3*jaw[j-1][i], b=3*jaw[j][i], c=3*jaw[j+1][i];
-                for (let k=0;k<3;k++) {
-                    vertices[b+k]+=weight*(vertices[a+k]+vertices[c+k]-2*vertices[b+k]);
-                }
-            }
-        }
-        for (const ring of jaw) {
-            const k=3*ring[i], y=vertices[k+1]/scale, z=vertices[k+2]/scale;
-            const pad=.64*g((z+19.55)/1.42)*g((y+3.31)/3.83)-.18*g((z+16.22)/1.7)*g(y/4.17);
-            vertices[k]+=scale*width*pad*sin(angles[i]);
-        }
-    }
 
     // Partition the annulus into four radial patches. Their shared edges
     // surround two blind magnet pockets and a pair of locating bosses.
@@ -1009,6 +1101,7 @@ function makeHead(p,draft=false) {
     }
     rim(outer.top,inner.top,false);
     const face=finish('头壳');
+    face.skinCount=skinCount;
     face.neckCenter=[0,seatY*scale,seatZ*scale];
     face.printNormal=[sy,sz];
     face.pocket={diameter:2*scale*pocketRadius,depth:scale*pocketDepth};
@@ -1056,7 +1149,7 @@ function makeBody(p,draft=false) {
     const baseZ = hipZ+84, shoulderZ = baseZ+54.35, neckZ = baseZ+109.06, neckY = 2.8;
     const elbowZ = shoulderZ-102*p.armLength/100, wristZ = elbowZ-91*p.armLength/100;
     const hipX = 25.6*hips, shoulderX = 51.325*p.shoulders/100;
-    const waistBall = 30.4*(.85+.15*waist), waistY = -6.35, waistZ = baseZ-waistBall*.24;
+    const waistBall = 28.86*(.95+.05*waist), waistY = -6.95, waistZ = baseZ-1.6;
     const shoulderBall = 16*w, hipBall = min(21.2*w,hipX-3.7);
     const smooth = t => t<0 ? 0 : t>1 ? 1 : t*t*(3-2*t);
     const mix = (a,b,t) => a+(b-a)*t;
@@ -1067,12 +1160,12 @@ function makeBody(p,draft=false) {
         verts.push(x,y,z);
         return verts.length/3-1;
     }
-    function finish(name, joints) {
+    function finish(name, joints, side=0) {
         const positions = new Float32Array(verts.length);
         for (let i=0;i<verts.length;i++) positions[i]=verts[i]*unit;
         const indices = new Uint32Array(faces);
-        meshes.push({name:joints ? '左'+name : name, positions, indices, joints, side:1});
-        if (joints) {
+        if (side>=0) meshes.push({name:joints ? '左'+name : name, positions, indices, joints, side:1});
+        if (joints && side<=0) {
             const mirrored = positions.slice(), reversed = indices.slice();
             for (let i=0; i<mirrored.length; i+=3) mirrored[i] *= -1;
             for (let i=0; i<reversed.length; i+=3) {
@@ -1125,26 +1218,89 @@ function makeBody(p,draft=false) {
             loft.add(oval(angles,x,y,z+r*sin(a),r*cos(a)));
         }
     }
+    // Smooth only the shared webs of branching lofts. Follow the
+    // quadrilateral edges, leaving the open ends of the patches fixed.
+    function fair(patches,passes,support=[]) {
+        const neighbors=new Map(), weights=new Map();
+        function link(i,j) {
+            if (!neighbors.has(i)) neighbors.set(i,new Set());
+            if (!neighbors.has(j)) neighbors.set(j,new Set());
+            neighbors.get(i).add(j);
+            neighbors.get(j).add(i);
+        }
+        for (const rows of patches) {
+            for (let j=0;j<rows.length;j++) {
+                const row=rows[j];
+                for (let i=0;i<row.length;i++) {
+                    weights.set(row[i],smooth((rows.length-1-j)/(rows.length-1)));
+                    link(row[i],row[(i+1)%row.length]);
+                    if (j>0) link(row[i],rows[j-1][i]);
+                }
+            }
+        }
+        for (let j=0;j<support.length;j++) {
+            const row=support[j];
+            for (let i=0;i<row.length;i++) {
+                const a=row[i], b=row[(i+1)%row.length];
+                if (a===null) continue;
+                if (b!==null) link(a,b);
+                if (j>0 && support[j-1][i]!==null) link(a,support[j-1][i]);
+            }
+        }
+        // Blend the base of the thumb into adjacent palm rows as well.
+        if (support.length) {
+            const depth=draft?4:8;
+            let front=patches[0][0];
+            for (let i=1;i<depth;i++) {
+                const next=[];
+                for (const p of front) {
+                    for (const q of neighbors.get(p)) {
+                        if (weights.has(q) || neighbors.get(q).size<4) continue;
+                        weights.set(q,smooth(1-i/depth));
+                        next.push(q);
+                    }
+                }
+                front=next;
+            }
+        }
+        const nodes=[];
+        for (const [i,adjacent] of neighbors)
+            if (weights.get(i)) nodes.push({id:3*i,weight:.69*weights.get(i),links:Array.from(adjacent,k=>3*k)});
+        const next=new Float64Array(nodes.length*3);
+        for (let step=0;step<passes;step++) {
+            for (let i=0;i<nodes.length;i++) {
+                const {id,links,weight}=nodes[i];
+                for (let k=0;k<3;k++) {
+                    let sum=0;
+                    for (const j of links) sum+=verts[j+k];
+                    next[3*i+k]=mix(verts[id+k],sum/links.length,weight);
+                }
+            }
+            for (let i=0;i<nodes.length;i++) {
+                for (let k=0;k<3;k++) verts[nodes[i].id+k]=next[3*i+k];
+            }
+        }
+    }
     const torsoAngles=circle(draft ? 72 : 144,-PI/2);
     function trunk() {
         const loft=tube(), shoulder=shoulderBall+gap;
         const rimX=shoulderX-.47*shoulderBall;
         const shoulderShift=rimX-43.74;
         const waistR=waistBall+gap;
-        const opening=asin(.24*waistBall/waistR);
-        const arc=a=>opening+(.241+.045*cos(a)**2)*cos(2*a)**2;
+        const opening=asin((baseZ-waistZ)/waistR);
+        const arc=a=>opening+(.187+.012*cos(a)**2)*cos(2*a)**2;
         // Concave lower seat. Raise the centre of each quadrant to give
         // the abdomen room to pivot under the scalloped lower edge.
         for (let j=0;j<=18;j++) {
             loft.add(torsoAngles.map(a=>{
-                const phi=mix(.86,arc(a),j/18), r=waistR*cos(phi);
+                const phi=mix(.786,arc(a),j/18), r=waistR*cos(phi);
                 return vertex(r*cos(a),waistY+r*sin(a),waistZ+waistR*sin(phi));
             }));
         }
         const profile=[
             // Level, half-width, front, back and depth at the sides.
-            [10,37.1,-39.56,25.2,-6.2],[13,37.9,-40.38,25.7,-6.2],
-            [18,38.7,-41.26,25.86,-6.11],[25,39.3,-39.35,26.56,-5.7],
+            [10,35.13,-38.16,25.2,-6.2],[13,36.64,-39.68,25.7,-6.2],
+            [18,38.47,-41.26,25.86,-6.11],[25,39.3,-39.35,26.56,-5.7],
             [34,40.5,-34.51,27.29,-4.31],[43,42.6,-30.42,26.21,-2.44],
             [54.35,43.72,-24.05,23.32,-.4],[63,43.64,-20.86,22.31,.92],
             [68,43.5,-17.06,20.1,1.8],[70,41.7,-15.51,19.35,2.3],
@@ -1177,12 +1333,13 @@ function makeBody(p,draft=false) {
                 const depth=2.37+(fullness<0?1.6:7.52)*fullness;
                 const hollow=1.21*bell(w/3.2)*bell((z-56)/9.3);
                 const tendon=1.31*bell((sqrt(w*w+2.4)-4.5-.24*(z-62))/2.8)*bell((z-75)/15);
-                y+=s*(depth*rise*bell((sqrt(w*w+2.4)-16.9)/13.7)+1.53*min(0,fullness)*rise
+                const pad=max(0,-fullness)*(1.63+.66*max(0,1/unit-1))*bell(w/12)*bell((z-11.4)/6.63);
+                y+=s*(pad+depth*rise*bell((sqrt(w*w+2.4)-16.9)/13.7)+1.53*min(0,fullness)*rise
                     +2.22*clavicle*(1-bell(w/5.8))+tendon-hollow-1.05*bell(w/4.6)*bell((z-29)/12.4));
             } else {
                 // Preserve stock behind the waist seat on the smaller bodies.
                 const pad=1.65*max(0,1/unit-1)*bell(w/11)*bell((z-13)/9);
-                y-=s*(3.87*bell(w/9.33)*bell((z-11)/18.5)+.57*bell(w/4.1)*bell((z-32)/22)-pad);
+                y-=s*(2.27*bell(w/9.56)*bell((z-14)/17.41)+.57*bell(w/4.1)*bell((z-32)/22)-pad);
             }
             return [x,y];
         }
@@ -1190,15 +1347,15 @@ function makeBody(p,draft=false) {
         for (let j=1;j<=9;j++) {
             const t=j/9;
             loft.add(torsoAngles.map(a=>{
-                const phi=arc(a), r=waistR*cos(phi), h=waistR*sin(phi)-.24*waistBall;
+                const phi=arc(a), r=waistR*cos(phi), h=waistR*sin(phi)+waistZ-baseZ;
                 const [x,y]=contour(a,13,bottom);
                 const [xt,yt]=contour(a,13.15,above);
-                const x0=r*cos(a), y0=waistY+r*sin(a), span=max(2.8,1.37*hypot(x-x0,y-y0));
-                const d=2*(13-h)/.15;
+                const x0=r*cos(a), y0=waistY+r*sin(a), span=max(2.65,1.13*hypot(x-x0,y-y0));
+                const d=1.2*(13-h)/.15;
                 function fillet(u,v,s,k) {
                     return mix(u,v,smooth(t))+t*(1-t)*(span*s*(1-t)-d*(k-v)*t);
                 }
-                return vertex(fillet(x0,x,cos(a),xt),fillet(y0,y,sin(a),yt),baseZ+mix(h,13,t*t));
+                return vertex(fillet(x0,x,cos(a),xt),fillet(y0,y,sin(a),yt),baseZ+mix(h,13,t*t*(1.8-.8*t)));
             }));
         }
         function skin(z) {
@@ -1270,7 +1427,7 @@ function makeBody(p,draft=false) {
         neckBand(baseZ+70.9,16.2,11.53);
         const interior=shoulders(true);
         for (let i=1;i<=13;i++) {
-            const t=i/13, z=mix(39.35,20.2,t);
+            const t=i/13, z=mix(39.35,24.5,t);
             const x=min(31.3+.44*shoulderShift,shoulderX-shoulder-3.8);
             loft.add(torsoAngles.map(a=>{
                 const u=cos(a), s=sin(a);
@@ -1281,7 +1438,7 @@ function makeBody(p,draft=false) {
                 return vertex(r*u,y,baseZ+z);
             }));
         }
-        loft.add(oval(torsoAngles,0,waistY,baseZ+17.3,25.88,23.74));
+        loft.add(oval(torsoAngles,0,waistY,baseZ+21.85,26.42,23.33));
         loft.close();
 
         const lip=acos((shoulderX-rimX)/shoulder);
@@ -1331,6 +1488,7 @@ function makeBody(p,draft=false) {
         const half=torsoAngles.length/2;
         // One shared bridge divides the pelvis into left and right seats.
         // The two smaller inner loops open into the common elastic channel.
+        const belt=[];
         function split(inner) {
             const h=inner?29:32, z=hipZ+h;
             const y=inner?15.7:31*hips, x=inner?hipX+10:45.45*hips;
@@ -1340,6 +1498,7 @@ function makeBody(p,draft=false) {
                 return vertex(x*c,y*s+back,z);
             });
             loft.add(ring);
+            if (!inner) belt.push(ring);
             const bridge=[];
             for (let i=1;i<31;i++) {
                 const t=i/31;
@@ -1348,29 +1507,64 @@ function makeBody(p,draft=false) {
             return [ring.slice(0,half+1).concat(bridge),ring.slice(half).concat(ring[0],bridge.reverse())];
         }
         const outer=split(false);
-        const waistWidth=30.2*(.58+.42*waist);
-        sections([
-            [34,45.09*hips,30.63*hips,-.16,4.1],
-            [40,42.6*hips,29.13*hips,-1.05,2.38],
-            [47,38.15*hips,27.8*hips,-2.87,.64],
-            [56,waistWidth+2.56,25.48*waist,-4.92,0],
-            [64,waistWidth,24.86*waist,-5.17,0],
-            [70,(waistWidth+waistBall)/2,26.9*(.67+.33*waist),-5.8,0],
-            [74,waistBall-.19,waistBall-1.22,waistY,0]
-        ],5,([z,x,y,dy,back])=>loft.add(torsoAngles.map(a=>{
-            const u=x*cos(a), s=sin(a);
-            const navel=2.23*bell(u/2.17)*bell((z-51)/2.55);
-            const abdomen=1.33*bell(u/11.54)*bell((z-47)/7.3);
-            const curve=s<0 ? (abdomen-navel)*s : back*bell((abs(cos(a))-.5)/.42)*s;
-            return vertex(u,dy+y*s+curve,hipZ+z);
-        })));
-        sphere(torsoAngles,loft,0,waistY,waistZ,waistBall,-.04,.907,19);
-        loft.add(oval(torsoAngles,0,waistY,waistZ+waistBall*.706,16.72,15.35));
-        for (const [z,x,y,dy] of [[82,21.6,19.5,-6],[67,21.4,17,-5.7],
-            [53,23.8,16.7,-4],[42,30.2,17.3,-2],[33,hipX+9.4,16.6,0]]) {
+        // Run a continuous cubic profile from the hips through the waist
+        // to the equator. At the top the tangent is vertical and the
+        // curvature matches the sphere. Only the bearing is circular.
+        const r=waistBall, pitch=(waistZ-hipZ-32)/6, arc=pitch*pitch/(6*r);
+        const width=25.4*(.28+.72*waist), depth=22.14*(.42+.58*waist);
+        const rows=[
+            // Half width, half depth, centre Y and lower back fullness.
+            [45.45*hips,31*hips,0,4.55],
+            [42.52*hips,29.22*hips,-1.27,2.29],
+            [35.58*hips,26.18*hips,-3.38,.39],
+            [width+2.17,depth+.95,-4.79,0],
+            [width-.79,depth-.52,-5.94,0],
+            [r-2*arc,r-2*arc,waistY,0],
+            [r+arc,r+arc,waistY,0],
+            [r-2*arc,r-2*arc,waistY,0]
+        ];
+        rows.unshift(rows[0].map((u,i)=>2*u-rows[1][i]));
+        // Inset the exposed part of the ball. The recess fades away
+        // before the load-bearing band inside the upper torso.
+        function flank(a,z) {
+            const above=(z-waistZ)/r;
+            const span=.39+.08*sin(a)**2;
+            return (.61+1.79*sin(a)**2)*bell((above+.11)/span)
+                *(1-smooth((above-.035)/.32));
+        }
+        const count=draft?4:9;
+        for (let j=1;j<6*count;j++) {
+            const k=Math.floor(j/count), t=j/count-k, z=32+pitch*j/count;
+            const b=rows.slice(k,k+4);
+            const weights=basis(t);
+            const [x,y,dy,back]=b[0].map((_,i)=>b.reduce((sum,row,n)=>sum+weights[n]*row[i],0));
+            const row=torsoAngles.map(a=>{
+                const c=cos(a), s=sin(a), u=x*c;
+                const taper=1-smooth((z-57)/23);
+                const navel=1.89*bell(u/2.3)*bell((z-50.2)/2.52);
+                const abdomen=1.46*bell(u/12.36)*bell((z-47.3)/8.91);
+                const oblique=.68*bell((abs(u)-15.2-.44*(55-z))/6.45)*bell((z-58)/11.64);
+                const spine=.91*bell(u/6.7)*bell((z-65)/11.4);
+                const curve=s<0 ? (abdomen-navel+oblique)*taper : back*bell((abs(c)-.5)/.42)-spine*taper;
+                const d=flank(a,hipZ+z);
+                return vertex(u-c*d,dy+(y+curve-d)*s,hipZ+z);
+            });
+            loft.add(row);
+            if (j<=count+3) belt.push(row);
+        }
+        for (let j=0;j<=26;j++) {
+            const t=.907*j/26, z=waistZ+r*sin(t);
+            loft.add(torsoAngles.map(a=>{
+                const radius=r*cos(t)-flank(a,z);
+                return vertex(radius*cos(a),waistY+radius*sin(a),z);
+            }));
+        }
+        loft.add(oval(torsoAngles,0,waistY,waistZ+r*.706,16.24,15.35));
+        for (const [z,x,y,dy] of [[86,21.1,18.8,waistY],[65,18.6,13.39,-5.98],
+            [52,22.6,15.8,-4],[42,30.2,17.3,-2],[33,hipX+9.4,16.6,0]]) {
             loft.add(oval(torsoAngles,0,dy,hipZ+z,x,y));
         }
-        const inner=split(true);
+        const inner=split(true), patches=[belt];
         for (let i=0;i<2;i++) {
             const side=1-2*i, x=hipX*side, r=hipBall+gap;
             const angles=outer[i].map(id=>Math.atan2(verts[3*id+1],verts[3*id]-x));
@@ -1383,24 +1577,30 @@ function makeBody(p,draft=false) {
                     return vertex(x+r*cos(phi)*cos(a),r*cos(phi)*sin(a),hipZ+r*sin(phi));
                 }));
             }
+            const haunch=[];
             for (let j=0;j<13;j++) {
                 const t=j/13;
-                leg.add(angles.map((a,k)=>{
+                const row=angles.map((a,k)=>{
                     const id=3*outer[i][k], h=sin(t*PI);
                     const lip=min(hipX-.82,r*cos(rim[k])+1.94);
                     const u=mix(x+lip*cos(a),verts[id],t)+side*3.55*h*max(0,side*cos(a));
                     const v=mix(lip*sin(a),verts[id+1],t);
                     return vertex(u,v+sin(a)*h*(sin(a)>0?5.96:1.03),mix(hipZ+r*sin(rim[k]),verts[id+2],t));
-                }));
+                });
+                leg.add(row);
+                if (j>=4) haunch.push(row);
             }
             leg.add(outer[i]);
+            patches.push([outer[i],...haunch.reverse()]);
         }
+        fair(patches,draft?10:24);
         finish('下身');
     }
     const angles=circle(draft ? 36 : 72);
     const hip=[hipX,0,hipZ,hipBall], shoulder=[shoulderX,0,shoulderZ,shoulderBall];
     const elbowX=max(shoulderX+15.3,48.8*hips+12.3*w+5.1);
-    const wrist=[max(shoulderX+24,elbowX+6.6),-7,wristZ,8.85*w];
+    // Reserve space beside the thigh for a folded thumb or a bent finger.
+    const wrist=[max(shoulderX+24,elbowX+6.6,hipX+2.5+42.5*w),-7,wristZ,8.85*w];
     const ankle=[hipX+6,0,ankleZ,11.65*w];
     const elbowHigh=[elbowX,3.8,elbowZ+6.45*w,10.23*w];
     const elbowLow=[elbowX,3.8,elbowZ-6.45*w,10.23*w];
@@ -1647,16 +1847,14 @@ function makeBody(p,draft=false) {
         return last;
     }
     const terminalAngles=circle(72);
-    // Partition a palm or forefoot into loops with shared webs. The local
-    // axes are (across the digits, towards the pad, towards the wrist/heel).
-    function digits(rim,cuts,origin,size,lengths,foot) {
+    // Partition the forefoot into loops with shared webs. The local
+    // axes are (across the digits, towards the pad, towards the heel).
+    function toes(rim,cuts,origin,size,lengths) {
         const n=terminalAngles.length;
-        const at=i=>rim[((foot?n/2:3*n/4)+i+n)%n];
+        const at=i=>rim[(n/2+i+n)%n];
         const [x,y,z]=origin;
-        const local=i=>foot ? [(verts[3*i]-x)/size,(z-verts[3*i+2])/size] :
-            [(verts[3*i+1]-y)/size,(x-verts[3*i])/size];
-        const tip=(u,v,h)=>foot ? vertex(x+size*u,y+size*h,z-size*v) :
-            vertex(x-size*v,y+size*u,z+size*h);
+        const local=i=>[(verts[3*i]-x)/size,(z-verts[3*i+2])/size];
+        const tip=(u,v,h)=>vertex(x+size*u,y+size*h,z-size*v);
         const webs=cuts.map(c=>{
             const [u,v]=local(at(c)), [,other]=local(at(-c));
             const web=[];
@@ -1673,9 +1871,9 @@ function makeBody(p,draft=false) {
             for (let i=min(n/2-1,b);i>=max(1,a);i--) loop.push(at(-i));
             loop.push(...webs[k].slice().reverse());
             const left=local(at(a))[0], right=local(at(b))[0], mid=(left+right)/2;
-            const radius=(right-left)*(foot ? .454 : .439);
-            const spread=foot ? .026*mid : (k-1.5)*1.07;
-            const bend=foot ? 1.23 : [3.2,4.83,5.76,6.09][k];
+            const radius=(right-left)*.454;
+            const spread=.026*mid;
+            const bend=1.23;
             const descriptors=loop.map(i=>{
                 const [u,v]=local(i), angle=Math.atan2(v,u-mid);
                 return {u,v,c:cos(angle),s:sin(angle)};
@@ -1699,60 +1897,6 @@ function makeBody(p,draft=false) {
             const pole=tip(mid+spread,bend,-length);
             for (let i=0;i<last.length;i++) faces.push(last[(i+1)%last.length],last[i],pole);
         });
-    }
-    function hand() {
-        const [x,y,z,r]=wrist, size=.51+.49*w, bottom=z-27*size;
-        const root=terminalBall(wrist), rings=[];
-        const center=terminalAngles.length*3/4, span=11, low=4, high=19;
-        sections([
-            [0,4.62,12.38,.13,0],[2,5.38,12.58,0,0],[6,6.06,12.01,0,-.32],
-            [11,6.47,10.74,-.37,-.62],[15,6.3,8.72,-.38,-.59],
-            [17,5.94,7.62,0,-.28],[27-.74*r/size,.75*r/size,.75*r/size,0,0]
-        ],4,([t,a,b,dx,dy])=>{
-            const j=rings.length;
-            const ring=terminalAngles.map((angle,i)=>{
-                if (j>low && j<high && abs(i-center)<span) return null;
-                const s=sin(angle), c=cos(angle);
-                const pad=.87*bell((t-8.5)/4.3)*bell((s+.61)/.43)*max(0,-c);
-                const tendon=.22*bell((t-5.6)/5.7)*cos(PI*4*s)*max(0,c);
-                return vertex(x+size*(dx+a*c-pad+tendon),y+size*(dy+b*s),bottom+t*size);
-            });
-            if (rings.length) join(rings[j-1],ring);
-            rings.push(ring);
-        });
-        join(rings[rings.length-1],root);
-        digits(rings[0],[0,12,18,24,36],[x+.13*size,y,bottom],size,[20.35,23.65,21.91,17.36],false);
-
-        // The thumb branches off the front edge of the palm.
-        const edge=[];
-        for (let i=center-span;i<center+span;i++) edge.push(rings[low][i]);
-        for (let j=low;j<high;j++) edge.push(rings[j][center+span]);
-        for (let i=center+span;i>center-span;i--) edge.push(rings[high][i]);
-        for (let j=high;j>low;j--) edge.push(rings[j][center-span]);
-        const thumb=edge.map(i=>{
-            const u=(verts[3*i]-x)/size, v=(verts[3*i+1]-y)/size, h=(verts[3*i+2]-z)/size;
-            const a=Math.atan2((h+17.78)/6.75,u/5);
-            return {u,v,h,c:cos(a),s:sin(a)};
-        });
-        let last=edge;
-        function segment(t,phi) {
-            const k=min(1,4.5*t);
-            const tilt=.13+1.52*smooth(t);
-            const radius=(4.14-1.18*t+.23*bell((t-.63)/.13))*cos(phi);
-            const ring=thumb.map(({u,v,h,c,s})=>{
-                const dx=-1.05-5.4*t+radius*c;
-                const dy=-12.18-9.72*t+4.33*t*t-radius*s*sin(tilt);
-                const dz=-17.49-14.19*t*t+radius*s*cos(tilt)-2.96*sin(phi);
-                return vertex(x+size*mix(u,dx,k),y+size*mix(v,dy,k),z+size*mix(h,dz,k));
-            });
-            join(last,ring);
-            last=ring;
-        }
-        for (let i=1;i<=22;i++) segment(i/22,0);
-        for (let i=1;i<7;i++) segment(1,PI*i/14);
-        const pole=vertex(x-6.45*size,y-17.57*size,z-34.64*size);
-        for (let i=0;i<last.length;i++) faces.push(last[i],last[(i+1)%last.length],pole);
-        finish('手',forearm);
     }
     function foot() {
         const [x,y,z,r]=ankle, size=.51+.49*w;
@@ -1781,9 +1925,192 @@ function makeBody(p,draft=false) {
             last=ring;
         });
         join(last,root);
-        digits(first,[0,13,19,24,28,36],[x-1.61*size,y-43.5*size,5.35*size],size,
-            [13.32,13.05,11.14,8.89,6.71],true);
+        toes(first,[0,13,19,24,28,36],[x-1.61*size,y-43.5*size,5.35*size],size,
+            [13.32,13.05,11.14,8.89,6.71]);
         finish('脚',shin);
+    }
+    // Local coordinates are (across the palm towards the little finger,
+    // towards the palm pad, away from the wrist). The wrist is the origin.
+    // The five guides run from index to little finger, then thumb.
+    // All measurements here use a 6.04 mm wrist radius. The arch moves
+    // with the pose, blending out before the wrist at t=0.
+    const gestures=[
+        {shift:0, lift:0, fold:0, guides:[ // Relaxed
+            [[-6.73,-2.1,30.68],[-7.54,.13,37.39],[-8.3,2.66,41.47]],
+            [[-1.21,-2.34,32.28],[-1.31,.38,39.71],[-1.64,5.61,43.78]],
+            [[3.97,-1.01,28.44],[4.22,1.43,35.51],[4.02,5.48,39.69]],
+            [[8.99,.12,25.39],[9.69,3.57,31.52],[9.19,6.87,34.17]],
+            [[-11.34,7.42,12.77],[-13.69,6.71,21.26],[-12.47,8.13,27.14]]
+        ]},
+        {shift:1.61, lift:-.12, fold:.3, guides:[ // Grasp
+            [[-4.41,-2.91,29.46],[-2.57,2.71,34.72],[-2.49,9.47,31.72]],
+            [[1.61,-3.76,31.6],[1.45,9.43,28.77],[-.09,5.68,18.52]],
+            [[6.13,-1.98,28.71],[5.99,8.89,27.6],[3.82,5.39,17.68]],
+            [[10.05,.25,26.21],[10.13,8.41,24.53],[7.69,5.72,16.23]],
+            [[-9.45,7.89,12.95],[-7.37,5.77,24.42],[-6.51,8,30.67]]
+        ]},
+        {shift:.65, lift:-1.06, fold:1.18, guides:[ // Snap
+            [[-5.22,-4.34,31.15],[-3.87,.84,34.12],[-3.08,6.35,37.53]],
+            [[.68,-4.42,32.87],[.66,5.81,30.27],[-2.71,11.69,28.37]],
+            [[4.91,-3,26.77],[5.88,6.1,26.15],[1.06,5.03,16.18]],
+            [[9.21,-1.03,24.47],[9.37,7.12,23.63],[5.53,4.88,17.11]],
+            [[-9.03,7.38,13.74],[-5.16,7.16,22.95],[-4.44,9.21,24.92]]
+        ]},
+        {shift:-.22, lift:1.72, fold:0, guides:[ // Half heart
+            [[-6.23,1.96,35.45],[-6.28,10.58,33.18],[-6.14,11.87,28.31]],
+            [[-.44,-1.72,33.2],[.39,-1.93,39.17],[.55,1.98,43.99]],
+            [[4.46,-.78,30.78],[5.56,-2.51,36.91],[6.09,-3.78,40.18]],
+            [[10.06,.33,25.66],[11.87,-2.75,30.02],[13.82,-4.09,33.56]],
+            [[-9.02,7.71,14.66],[-9.52,13.23,15.89],[-11.73,17.59,14.51]]
+        ]},
+        {shift:.26, lift:.18, fold:1.6, guides:[ // V sign
+            [[-4.95,-2.52,30.88],[-5.81,-2.28,37.65],[-6.17,-3.39,41.94]],
+            [[1.98,-1.73,32.41],[4.62,-1.42,37.47],[5.92,-2.42,40.87]],
+            [[5.55,-.79,25.41],[5.53,9.49,24.16],[3.79,7.34,18.71]],
+            [[9.73,1.27,23.81],[9.36,8.76,22.17],[7.51,6.13,17.33]],
+            [[-8.59,7.76,13.41],[-3.95,9.79,21.48],[.94,9.69,15.82]]
+        ]}
+    ];
+    function hand(style,handSide) {
+        const [x,y,z,r]=wrist, size=r/6.04;
+        const root=terminalBall(wrist);
+        const place=([u,v,h])=>vertex(x-size*v,y+size*u,z-size*h);
+        const local=i=>[(verts[3*i+1]-y)/size,(x-verts[3*i])/size,(z-verts[3*i+2])/size];
+        const {guides,shift,lift,fold}=gestures[style];
+        const normal=a=>{
+            const length=hypot(...a);
+            return a.map(v=>v/length);
+        };
+        const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+        const diff=(a,b)=>a.map((v,i)=>v-b[i]);
+        const palm=[root], thumbStart=39, thumbEnd=57;
+        const first=draft?3:8, last=draft?8:22, rows=draft?13:36;
+        for (let j=1;j<=rows;j++) {
+            const t=j/rows;
+            const ring=terminalAngles.map((a,i)=>{
+                if (i>thumbStart && i<thumbEnd && j>first && j<last) return null;
+                const s=sin(a), c=cos(a);
+                const h=3.785+t*(19.48-1.27*s-2.65*s*s-fold*smooth((s+.1)/.56));
+                const q=1-(1-t)**6;
+                const u0=(9.69-1.1*(1-t)**2)*s+.38+.46*(1-s*s)+shift*t*t-.54*bell((t-.35)/.31);
+                const u=mix(4.705*s,u0,1-(1-t)**8);
+                const width=5.75-1.88*t+.69*bell((t-.29)/.27);
+                const pad=3.34*bell((s+.68)/.45)*bell((t-.54)/.38)
+                    +1.66*bell((s-.65)/.41)*bell((t-.49)/.37);
+                const hollow=.86*bell((s+.03)/.47)*bell((t-.59)/.36);
+                const crease=.38*bell((h-17.13+.19*u+.028*u*u)/.54)*bell((u-.33)/7.78)
+                    +.23*bell((u+2.55+.26*(h-10.3)+.061*(h-10.3)**2)/.73)*bell((h-9.8)/5.4);
+                const dorsal=.37*cos(PI*(4.12*s+1.09))*bell((t-.74)/.39)
+                    +.21*bell((h-18.2)/1.97);
+                const v0=2.36*s*s*t-.12-1.78*t+.2*s+lift*t
+                    -c*(width+(c<0?pad-hollow-crease:dorsal));
+                return place([u,mix(-4.705*c,v0,q),h]);
+            });
+            join(ring,palm[j-1]);
+            palm.push(ring);
+        }
+        const webs=[palm.slice(-first-1).reverse()];
+        // Transport a section along each curved centre line. The nail
+        // stays on the back even when the fingertip curls into the palm.
+        function finger(loop,k) {
+            const thumb=k===4, points=loop.map(local);
+            const start=[0,1,2].map(i=>points.reduce((s,p)=>s+p[i],0)/points.length);
+            const [a,b,c]=guides[k];
+            const reflect=(p,q)=>p.map((x,i)=>2*x-q[i]);
+            const rail=[reflect(start,a),start,a,b,c,reflect(c,b)];
+            function sample(t) {
+                const i=min(2,max(0,Math.floor(t))), w=basis(t-i);
+                return [0,1,2].map(l=>w[0]*rail[i][l]+w[1]*rail[i+1][l]+w[2]*rail[i+2][l]+w[3]*rail[i+3][l]);
+            }
+            const radius=[2.31,2.41,2.19,1.95,2.58][k];
+            let axis=thumb ? [-.46,-.89,0] : [1,0,0];
+            const startTangent=normal(diff(sample(.49),sample(-.49)));
+            axis=cross(normal(cross(startTangent,axis)),startTangent);
+            const arc=points.map((p,i)=>{
+                if (thumb) {
+                    const x=thumbEnd-thumbStart, y=last-first;
+                    const n=i%(x+y), d=i>=x+y?-1:1;
+                    return Math.atan2(d*(2*max(0,n-x)/y-1),d*(2*min(x,n)/x-1));
+                }
+                const v=diff(p,start);
+                return Math.atan2(v[1]*.77,v[0]);
+            });
+            // Redistribute samples after the webs so that the nail has
+            // the same resolution on a wide or narrow knuckle.
+            const step=2*PI/loop.length;
+            const offset=f=>arc.reduce((s,a,i)=>s+f(a-i*step),0);
+            const phase=Math.atan2(offset(sin),offset(cos));
+            const patches=[loop], steps=draft?7:16;
+            let prev=loop;
+            const cap=draft?5:11;
+            const tip=.87*radius, nail=thumb ? -.99 : -PI/2;
+            for (let i=1;i<3*steps+cap;i++) {
+                const t=min(3,i/steps), phi=max(0,i-3*steps)*PI/(2*cap);
+                const center=sample(t);
+                const tangent=normal(diff(sample(t+.49),sample(t-.49)));
+                const pad=normal(cross(tangent,axis));
+                axis=cross(pad,tangent);
+                const knuckle=.083*bell((t-1)/.169)+.078*bell((t-2)/.152);
+                const width=radius*(1+knuckle+.039*bell((t-.44)/.375)-.107*t
+                    +.078*bell((t-2.74)/.44))*cos(phi);
+                const ring=arc.map((startAngle,j)=>{
+                    const delta=phase+j*step-startAngle;
+                    const a=startAngle+Math.atan2(sin(delta),cos(delta))*smooth(t/1.34);
+                    const d=Math.atan2(sin(a-nail),cos(a-nail)), side=abs(d);
+                    const across=smooth((.88-side)/.23);
+                    const base=t-2.39-.221*side*side;
+                    const plate=smooth(base/.13)*across*(1-smooth((phi-.51)/.33));
+                    const groove=.12*bell((base-.011)/.064)*across
+                        +.11*bell((side-.85)/.091)*smooth(base/.17)*(1-smooth(phi/.95));
+                    const ridge=(.189+.249*side*side)*plate-groove;
+                    const joint=.163*bell((t-1)/.086)+.118*bell((t-2)/.082);
+                    const creases=joint*(.97*bell((side-PI)/.97)+.36*bell(d/.82));
+                    const flare=thumb ? .7*bell((t-.85)/.52) : 0;
+                    const r=width+flare-creases;
+                    const u=r*cos(a)+ridge*cos(nail);
+                    const v=.974*r*sin(a)+ridge*sin(nail);
+                    const tipPad=.178*radius*plate*smooth((phi-.18)/.47);
+                    const xyz=center.map((v0,l)=>v0+u*axis[l]+v*pad[l]+(tip*sin(phi)+tipPad)*tangent[l]);
+                    const blend=thumb ? min(1,t*1.14) : smooth(t/.84);
+                    return place(xyz.map((v,l)=>mix(points[j][l],v,blend)));
+                });
+                join(ring,prev);
+                if (i<=steps) patches.push(ring);
+                prev=ring;
+            }
+            const direction=normal(diff(c,b));
+            const pole=place(c.map((v,i)=>v+tip*direction[i]));
+            for (let i=0;i<prev.length;i++) faces.push(prev[(i+1)%prev.length],prev[i],pole);
+            if (thumb) fair([patches],draft?17:54,palm);
+            else webs.push(patches);
+        }
+        const rim=palm[rows], n=rim.length;
+        const at=i=>rim[(3*n/4+i+n)%n];
+        const cuts=[0,12,18,24,36];
+        const bridges=cuts.map(i=>{
+            if (!i || i===n/2) return [];
+            const [u,v,h]=local(at(i)), other=local(at(-i))[1];
+            return Array.from({length:9},(_,j)=>{
+                const t=(j+1)/10;
+                return place([u,mix(v,other,t),h-.63*sin(PI*t)]);
+            });
+        });
+        for (let k=0;k<4;k++) {
+            const a=cuts[k], b=cuts[k+1], loop=[];
+            for (let i=a;i<=b;i++) loop.push(at(i));
+            loop.push(...bridges[k+1]);
+            for (let i=min(n/2-1,b);i>=max(1,a);i--) loop.push(at(-i));
+            loop.push(...bridges[k].slice().reverse());
+            finger(loop,k);
+        }
+        fair(webs,draft?6:18);
+        const edge=[];
+        for (let i=thumbStart;i<thumbEnd;i++) edge.push(palm[first][i]);
+        for (let j=first;j<last;j++) edge.push(palm[j][thumbEnd]);
+        for (let i=thumbEnd;i>thumbStart;i--) edge.push(palm[last][i]);
+        for (let j=last;j>first;j--) edge.push(palm[j][thumbStart]);
+        finger(edge,4);
+        finish('手',forearm,handSide);
     }
     trunk();
     pelvis();
@@ -1805,7 +2132,11 @@ function makeBody(p,draft=false) {
         [.1,11.13,11.75,.1,.64],[.25,10.73,12.26,-.34,1.94],[.48,13.91,15.8,.46,3.61],
         [.66,17.26,18.78,1.25,4.45],[.81,16.42,17.06,1.03,2.55]
     ]);
-    hand();
+    if (p.leftHand===p.rightHand) hand(p.leftHand,0);
+    else {
+        hand(p.leftHand,1);
+        hand(p.rightHand,-1);
+    }
     foot();
     return meshes;
 }
@@ -1843,7 +2174,7 @@ function pose(parts,settings) {
                 p[i+b]=y0+s*x+c*y;
             }
         }
-        return {name:part.name,positions:p,indices:part.indices};
+        return {...part,positions:p};
     });
 }
 
@@ -1874,17 +2205,19 @@ function createViewer(canvas) {
     let draw = gl ? webGLRenderer() : softwareRenderer();
     const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
 
-    function mesh({positions: p, indices}) {
+    function mesh({name, positions: p, indices, skinCount=0}) {
         const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < p.length; ++i) {
             const k = i % 3;
             lo[k] = Math.min(lo[k], p[i]);
             hi[k] = Math.max(hi[k], p[i]);
         }
-        return {p, indices, lo, hi, center: lo.map((v, k) => (v + hi[k]) / 2)};
+        // A finger pointing at the palm is still an outside surface.
+        const exposed=name==='左手' || name==='右手' ? p.length/3 : skinCount;
+        return {p, indices, lo, hi, exposed, center: lo.map((v, k) => (v + hi[k]) / 2)};
     }
 
-    function normals({p, indices, center, hi}) {
+    function normals({p, indices, center, hi, exposed}) {
         // Area weighted normals. Inner surfaces receive less sky light through the openings.
         const n = new Float32Array(p.length / 3 * 4);
         for (let i = 0; i < indices.length; i += 3) {
@@ -1905,7 +2238,7 @@ function createViewer(canvas) {
                 n[j+k] /= length;
                 facing += n[j+k] * (p[i+k] - center[k]) / radius[k];
             }
-            n[j+3] = 1 - 0.83 * clamp(-1.5 * facing, 0, 1);
+            n[j+3] = 1 - (i<3*exposed ? 0.13 : 0.83)*clamp(-1.5*facing, 0, 1);
         }
         return n;
     }
@@ -2277,7 +2610,7 @@ const viewer=createViewer(el('preview'));
 const settings={head:defaults('head'),body:defaults('body'),fit:defaults('fit')};
 const selectedGroup={head:0,body:0,fit:0};
 const partNames={head:'头部',body:'身体',fit:'整套'};
-let isolated=false, display, draft=false;
+let focusedHand='', isolated=false, display, draft=false;
 let mode='head', parts, pending=0, busy=false, receiptTimer;
 
 function mark(container,attr,value) {
@@ -2300,22 +2633,24 @@ function dimensions(meshes) {
 function renderParts(reset) {
     const index=Number(el('output').value);
     display=mode==='fit' ? pose(parts,settings.fit) : parts;
+    const closeup=focusedHand ? palmUp(display.find(part=>part.name===focusedHand)) : null;
     if (reset) {
+        focusLabels();
         el('explode').setAttribute('aria-pressed','false');
-        el('explode').hidden=isolated;
-        el('inspect').hidden=index<0;
+        el('explode').hidden=isolated || !!closeup;
+        el('inspect').hidden=index<0 || !!closeup;
         el('inspect').textContent=isolated ? '返回全貌' : '单件查看';
         el('inspect').setAttribute('aria-pressed',String(isolated));
     }
-    viewer.setModel(isolated ? [display[index]] : display,reset);
+    viewer.setModel(closeup ? [closeup] : isolated ? [display[index]] : display,reset);
     if (reset) {
-        viewer.highlight(isolated ? -1 : index);
+        viewer.highlight(isolated || closeup ? -1 : index);
         setView(mode==='fit' && !isolated ? 'iso' : 'front');
     }
-    updateDimensions();
+    updateDimensions(closeup);
 }
 
-function rebuild(reset=false,quick=false) {
+function rebuild(reset=false,quick=false,resetView=reset) {
     cancelAnimationFrame(pending);
     pending=0;
     draft=quick && mode!=='fit';
@@ -2327,17 +2662,17 @@ function rebuild(reset=false,quick=false) {
         el('output').replaceChildren(new Option('全部零件（'+parts.length+' 件）','-1'));
         parts.forEach((part,i)=>el('output').add(new Option(part.name,String(i))));
     }
-    renderParts(reset);
+    renderParts(resetView);
 }
 
-function updateDimensions() {
+function updateDimensions(closeup) {
     const p=settings[mode];
     const index=Number(el('output').value);
-    const name=index===-1 ? partNames[mode]+' · '+parts.length+' 件' : parts[index].name;
+    const name=closeup ? focusedHand+' · 放大预览' : index===-1 ? partNames[mode]+' · '+parts.length+' 件' : parts[index].name;
     el('title').textContent='1/'+Math.round(1/p.scale)+'  '+name;
     el('layHead').hidden=index<0 ? !parts.some(part=>part.printNormal) : !parts[index].printNormal;
     updateReading();
-    const measure=index<0 ? display : [parts[index]];
+    const measure=closeup ? [closeup] : index<0 ? display : [parts[index]];
     el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+'宽 × 深 × 高　'+dimensions(measure)+' mm';
     const {head,body,fit}=settings;
     const socket=neckRadius(mode==='fit' ? fit.scale : head.scale)+head.clearance;
@@ -2351,6 +2686,71 @@ function updateDimensions() {
 function updateReading() {
     const group=groups[mode][selectedGroup[mode]];
     el('reading').textContent=group.measure ? group.measure(settings[mode],parts[0]) : '';
+}
+
+// The close-up is a display copy. Leave the wrist, pin and export
+// selection in the coordinates used for assembly and printing.
+function palmUp(part) {
+    const p=part.positions.slice();
+    for (let i=0;i<p.length;i+=3) {
+        const x=p[i];
+        p[i]=part.side*p[i+1];
+        p[i+1]=part.side*x;
+        p[i+2]=-p[i+2];
+    }
+    return {name:part.name,positions:p,indices:part.indices};
+}
+
+function handControls(group,fields) {
+    const icons=[
+        'M10 35C8 30 6 29 5 25L2 16Q2 12 5 14L10 21 8 8Q9 4 12 7L14 17 14 4Q16 1 18 4L18 17 20 7Q22 4 24 7L22 20 24 14Q26 11 28 14L27 25Q27 28 23 35ZM10 21Q13 19 16 25',
+        'M9 35Q4 29 4 23L3 14Q4 10 7 12L10 19M10 35H23Q28 29 28 21L27 16Q26 13 23 15M9 20Q7 12 11 6Q14 2 18 6L20 9Q21 13 17 12L15 10 14 17M14 13Q12 16 13 21Q15 25 18 21L18 15Q16 11 14 13ZM18 16Q21 11 23 15V22Q21 26 18 22M23 22Q26 26 28 21',
+        'M9 35L5 28Q3 24 4 18L5 14Q7 11 9 15L10 20M10 35H23Q28 28 27 21Q27 17 23 18M12 16L11 14 7 6Q8 2 11 4L17 13M17 20L18 13Q17 10 14 10L5 9Q2 12 5 13L13 15 13 21Q15 25 18 21M18 17Q21 13 23 17V22Q20 26 18 22M23 22Q26 26 27 22',
+        'M10 35C8 29 5 27 2 26Q0 23 4 22L11 23 12 17Q11 14 8 16Q5 14 7 11C12 7 16 10 16 14V5Q18 2 20 5L20 14 23 7Q26 5 27 8L25 18 29 14Q32 13 31 17L27 26 23 35ZM11 23Q14 24 15 27',
+        'M9 35Q4 29 4 22Q5 17 10 18L6 6Q7 2 10 4L15 15 18 4Q21 1 22 5L20 17M9 35H23Q28 30 28 22L27 19Q26 17 23 19M10 18L17 22Q19 26 15 26L10 24M17 21L18 17Q21 14 23 17L22 23Q21 26 18 24M22 23Q25 27 28 23'
+    ];
+    for (const [key,label] of group.fields) {
+        const header=document.createElement('div'), choices=document.createElement('div');
+        header.className='row handLabel';
+        header.textContent=label;
+        const focus=document.createElement('button');
+        focus.className='text';
+        focus.dataset.hand=label;
+        focus.onclick=()=>{
+            focusedHand=focusedHand===label ? '' : label;
+            renderParts(true);
+        };
+        header.append(focus);
+        choices.id=key;
+        choices.className='handChoices';
+        choices.setAttribute('role','group');
+        choices.setAttribute('aria-label',label+'手型');
+        group.choices.forEach((name,i)=>{
+            const button=document.createElement('button');
+            button.innerHTML='<svg aria-hidden="true" viewBox="0 0 33 39"><path d="'+icons[i]+'"/></svg>';
+            button.append(name);
+            button.dataset.gesture=i;
+            button.setAttribute('aria-label',label+' · '+name);
+            button.onclick=()=>{
+                const reset=focusedHand!==label;
+                focusedHand=label;
+                settings.body[key]=i;
+                mark(key,'gesture',i);
+                rebuild(false,false,reset);
+            };
+            choices.append(button);
+        });
+        fields.append(header,choices);
+        mark(key,'gesture',settings.body[key]);
+    }
+    focusLabels();
+}
+
+function focusLabels() {
+    for (const b of el('fields').querySelectorAll('[data-hand]')) {
+        b.textContent=focusedHand===b.dataset.hand ? '结束放大' : '放大'+b.dataset.hand;
+        b.setAttribute('aria-pressed',String(focusedHand===b.dataset.hand));
+    }
 }
 
 function edit(group) {
@@ -2376,6 +2776,8 @@ function edit(group) {
         }
     }
     fields.replaceChildren();
+    el('instructions').textContent=group.hint;
+    if (group.choices) return handControls(group,fields);
     for (const [key,label,min,max,initial,unit='%',step=1] of group.fields) {
         const row=document.createElement('div');
         row.className='param';
@@ -2415,7 +2817,6 @@ function edit(group) {
         fields.append(row);
     }
     showShape();
-    el('instructions').textContent=group.hint;
 }
 
 function openGroup(index) {
@@ -2425,6 +2826,7 @@ function openGroup(index) {
 }
 
 function loadMode(next) {
+    focusedHand='';
     mode=next;
     if (mode==='fit' && settings.body.scale===settings.head.scale) settings.fit.scale=settings.body.scale;
     mark('modes','mode',mode);
@@ -2440,6 +2842,10 @@ function loadMode(next) {
         button.textContent=group.name;
         button.dataset.group=i;
         button.onclick=()=>{
+            if (focusedHand && selectedGroup[mode]!==i) {
+                focusedHand='';
+                renderParts(true);
+            }
             openGroup(i);
             updateReading();
         };
@@ -2474,7 +2880,11 @@ el('explode').onclick=()=>{
 };
 el('output').onchange=()=>{
     const index=Number(el('output').value);
-    if (isolated) {
+    if (focusedHand) {
+        focusedHand='';
+        isolated=false;
+        renderParts(true);
+    } else if (isolated) {
         isolated=index>=0;
         renderParts(true);
     } else {

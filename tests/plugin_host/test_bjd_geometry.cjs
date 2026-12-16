@@ -57,7 +57,7 @@ function extent(parts, axis) {
 }
 
 for (const [mode, make, count, heights, denominator] of [
-    ['head', makeHead, 2, [73.2, 49.9, 33.3], 4],
+    ['head', makeHead, 2, [73.3, 50.0, 33.3], 4],
     ['body', makeBody, 18, [519.9, 389.1, 259.4], 3]
 ]) {
     const base = defaults(mode);
@@ -231,4 +231,72 @@ test('a sixth-scale slim wrist still takes a cross pin with the widest cord slot
     const [face,lid] = makeHead({...defaults('head'),...cfg,faceWidth:90,eyeWidth:115,eyeSize:115,eyeHeight:130});
     assert.deepEqual([inspect(face),inspect(lid)],[-4,2]);
     assert.ok(Math.abs(face.pocket.depth-.58)<.001);
+});
+
+test('vertical sections stay smooth beside the mouth and behind the ear', () => {
+    const [face] = makeHead(defaults('head'));
+    // Sample the printable surface, independent of the viewer's smoothing.
+    // Bound both the bend and its change between consecutive samples.
+    const delta = values => values.slice(1).map((x,i) => x-values[i]);
+    function check(x, start, count, rear, bend, change) {
+        const y = Array.from({length:count}, (_,i) => {
+            const hits = crossings(face,1,start+.285*i,x);
+            return rear ? hits.at(-1) : hits[0];
+        });
+        const curvature = delta(delta(y));
+        assert.ok(curvature.every(v => Math.abs(v)<bend), 'sharp bend at x='+x);
+        assert.ok(delta(curvature).every(v => Math.abs(v)<change), 'ripple at x='+x);
+    }
+    for (const x of [6.31,8.13,11.41]) check(x,-16.03,26,false,.038,.01);
+    check(14.1,-11.77,16,true,.035,.04);
+});
+
+test('the raised helix surrounds a recessed bowl above the lower earlobe', () => {
+    const [face] = makeHead(defaults('head'));
+    for (const side of [-1,1]) {
+        const outer = (y,z) => side*crossings(face,0,y,z).at(side>0 ? -1 : 0);
+        const rim=outer(10.83,-3.01), bowl=outer(7.22,-4.61), lobe=outer(6.63,-11.71);
+        assert.ok(rim>21.7 && rim<22.1);
+        assert.ok(rim-bowl>3.6);
+        assert.ok(lobe>18.1 && lobe<19);
+    }
+});
+
+test('the lower torso narrows between the hips and a concentric waist bearing', () => {
+    const base = defaults('body');
+    for (const scale of [1/3,1/4,1/6]) {
+        const [upper,lower]=makeBody({...base,scale});
+        const unit=scale*3, center=[0,-6.95*unit,397.4*unit], r=28.86*unit;
+        assert.ok(pointsOnSphere(upper,center,r+base.clearance)>1000);
+        assert.ok(pointsOnSphere(lower,center,r)>1000);
+        const flank = z => crossings(lower,0,-6.92*unit,z*unit).at(-1)/unit;
+        const waist=flank(380.1);
+        assert.ok(flank(358.1)-waist>10);
+        assert.ok(flank(397.03)-waist>2.5);
+        assert.ok(flank(392.1)>flank(386.1));
+    }
+});
+
+test('each gesture fits either wrist, with independent left and right exports', () => {
+    const base=defaults('body'), hands=groups.body.find(g=>g.choices);
+    assert.deepEqual(hands.choices,['自然','持物','响指','比心','比耶']);
+    const heights=[75.86,60.19,66.55,76.13,72.85];
+    const pairs=heights.map((height,i)=>{
+        const parts=makeBody({...base,leftHand:i,rightHand:i});
+        const [left,right]=parts.slice(14,16);
+        assert.deepEqual([left.name,right.name],['左手','右手']);
+        assert.deepEqual([inspect(left),inspect(right)],[-2,-2]);
+        assert.ok(Math.abs(extent([left],2)-height)<.15);
+        assert.ok(left.positions.every((v,j)=>v===(j%3 ? 1 : -1)*right.positions[j]));
+        assert.ok(pointsOnSphere(left,[75.325,-7,260.35],8.85)>1000);
+        assert.deepEqual(crossings(left,0,-5.91,260.37),[]);
+        assert.equal(crossings(left,0,-5.71,260.37).length,4);
+        return [left,right];
+    });
+    const body={...base,leftHand:4,rightHand:1};
+    const assembled=makeAssembly({head:defaults('head'),body,fit:{scale:1/3}});
+    for (const [index,expected] of [[14,pairs[4][0]],[15,pairs[1][1]]]) {
+        assert.deepEqual(assembled[index].positions,expected.positions);
+        assert.deepEqual(assembled[index].indices,expected.indices);
+    }
 });
