@@ -10,8 +10,8 @@ const code = ['options', 'head', 'body', 'assembly'].map(id => {
     const start = '<script id="bjd-' + id + '">';
     return plugin.split(start)[1].split('</script>')[0];
 }).join('\n');
-const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions} =
-    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions})');
+const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge} =
+    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge})');
 
 function inspect({name, positions: p, indices}) {
     const count = p.length / 3;
@@ -57,7 +57,7 @@ function extent(parts, axis) {
 }
 
 for (const [mode, make, count, heights, denominator] of [
-    ['head', makeHead, 2, [73.3, 50.0, 33.3], 4],
+    ['head', makeHead, 2, [73.3, 49.9, 33.3], 4],
     ['body', makeBody, 18, [519.9, 389.1, 259.4], 3]
 ]) {
     const base = defaults(mode);
@@ -79,11 +79,14 @@ for (const [mode, make, count, heights, denominator] of [
     });
 
     test(mode + ' controls deform the exported mesh individually', () => {
-        const original = make(base);
-        for (const [key,,,max] of fields) {
-            const tweaked = make({...base, [key]:max});
-            const changed = tweaked.some((part,i) => part.positions.some((v,j) => v !== original[i].positions[j]));
-            assert.ok(changed, key);
+        for (const group of groups[mode]) {
+            const settings = group.connectors ? {...base,neckType:1} : base;
+            const original = make(settings);
+            for (const [key,,min,max] of group.fields) {
+                const tweaked = make({...settings, [key]:settings[key]===max ? min : max});
+                const changed = tweaked.some((part,i) => part.positions.some((v,j) => v !== original[i].positions[j]));
+                assert.ok(changed, key);
+            }
         }
     });
 
@@ -298,5 +301,179 @@ test('each gesture fits either wrist, with independent left and right exports', 
     for (const [index,expected] of [[14,pairs[4][0]],[15,pairs[1][1]]]) {
         assert.deepEqual(assembled[index].positions,expected.positions);
         assert.deepEqual(assembled[index].indices,expected.indices);
+    }
+});
+
+test('the jaw and cheek stay smooth while dragging and on export', () => {
+    const variants = [
+        {}, {faceWidth:97,faceLength:107,jaw:84}, {faceWidth:106,faceLength:93,jaw:111},
+        {faceWidth:90,faceLength:110,jaw:82}, {faceWidth:110,faceLength:92,jaw:118},
+        {faceWidth:90,faceLength:92,jaw:118}, {faceWidth:110,faceLength:110,jaw:82},
+        {noseSize:118,mouthWidth:120,lipHeight:125,smile:100}, {noseSize:82,mouthWidth:80,lipHeight:75,smile:-100}
+    ];
+    for (const variant of variants) {
+        const settings = {...defaults('head'), ...variant};
+        const [face] = makeHead(settings);
+        const [draft] = makeHead(settings,true);
+        // Sample vertical profiles just in front of the ear. A sudden reversal
+        // in tangent angle here creates a shelf above the neck bearing.
+        for (const y of [2.89,4.13]) {
+            const profile = mesh => Array.from({length:14}, (_,i) => crossings(mesh,0,y,-15.65+.37*i).at(-1));
+            const curve = profile(face), preview = profile(draft);
+            for (let i=0;i<curve.length;i++)
+                assert.ok(Math.abs(curve[i]-preview[i]) < .01, 'preview drift at y='+y);
+            for (const x of [curve,preview]) {
+                const angles = x.slice(1).map((v,i) => Math.atan((v-x[i])/.37));
+                for (let i=1;i<angles.length;i++) {
+                    const turn = angles[i]-angles[i-1];
+                    assert.ok(turn>-.08 && turn<.016,'jaw crease at y='+y);
+                }
+            }
+        }
+        // Track the same cheek region on narrow and broad faces.
+        for (const column of [5.1,6.31,8.13,9.92,11.41]) {
+            const x=column*settings.faceWidth/100;
+            for (let i=0;i<26;i++) {
+                const z=-16.03+.285*i;
+                const depth=mesh=>crossings(mesh,1,z,x)[0];
+                assert.ok(Math.abs(depth(draft)-depth(face)) < .015, 'cheek drift at x='+x+', z='+z);
+            }
+        }
+    }
+});
+
+test('toe pads, raised inner arch and shoe fit preserve both ankle bearings', () => {
+    const p=defaults('body'), body=makeBody(p);
+    const foot=body[16];
+    checkSize(foot,[30.12,69.62,38.18],.06);
+    const at=(x,y) => crossings(foot,2,31.6+x,y);
+    // The heel and the ball of the foot touch down. The medial arch is
+    // higher than the lateral edge, and the instep rises towards the leg.
+    for (const y of [-32.03,8.17]) assert.ok(Math.abs(at(.05,y)[0])<.01);
+    assert.ok(at(-8.9,-15.2)[0] - at(6.1,-15.2)[0] > 3);
+    assert.ok(at(.05,-15.2).at(-1) - at(.05,-32.1).at(-1) > 7);
+    const reach=(x,z) => -crossings(foot,1,z,31.6+x)[0];
+    const tips=[[-11.6,5.3],[-4,5.9],[2,5.4],[7.12,4.18],[11.57,2.88]].map(([x,z])=>reach(x,z));
+    assert.ok(tips[1]>tips[0] && tips[0]>tips[2] && tips[2]>tips[3] && tips[3]>tips[4]);
+    for (const [i,x,z] of [[0,-7.25,3.8],[1,-1.36,4.3],[2,4.87,3.81],[3,10,2.86]])
+        assert.ok(reach(x,z)<Math.min(tips[i],tips[i+1])-.75);
+    const resized=makeBody({...p,footLength:110,footWidth:90});
+    for (const i of [16,17]) {
+        const part=resized[i];
+        assert.ok(extent([part],1)>76 && extent([part],0)<27.3);
+        for (let j=0;j<part.positions.length;j+=3) {
+            if (body[i].positions[j+1]<-15) continue;
+            for (let k=j;k<j+3;k++) assert.equal(part.positions[k],body[i].positions[k]);
+        }
+    }
+});
+
+test('an adjustable S-hook slot clears the specified wire and seats it across the opening', () => {
+    const body=defaults('body');
+    assert.equal(body.neckType,0);
+    for (const [scale,width,wire,options] of [
+        [1/3,11,2.2,{}], [1/4,7.5,1.5,{}], [1/6,5,1,{}],
+        [1/3,12.1,1.3,{hookWidth:12.1,hookWire:1.3,slotGap:.45}],
+        [1/4,6,1.8,{hookWidth:8.8,hookWire:2.6,slotGap:.15}],
+        [1/6,5.5,1.2,{hookWidth:12.1,hookWire:2.6,slotGap:.45}]
+    ]) {
+        const r=neckRadius(scale);
+        const settings={...body,scale,neckType:1,...options};
+        const parts=makeBody(settings);
+        assert.equal(parts.length,19);
+        const plate=parts[18];
+        assert.equal(plate.name,'S钩脖卡');
+        assert.equal(inspect(plate),0);
+        assert.equal(plate.hook.width,width);
+        assert.equal(plate.hook.wire,wire);
+        const flat={...plate,positions:printPositions(plate)};
+        assert.deepEqual(flat.positions,printPositions(plate,false));
+        checkSize(flat,[1.666*r,1.21*r,.48*r],.001);
+        const heights=flat.positions.filter((_,i)=>i%3===2);
+        const lowest=Math.min(...heights);
+        assert.ok(heights.filter(z=>z===lowest).length>=192);
+        // Probe either side of both edges, independent of the metadata in the preview.
+        const mid=neckPoint(...parts[0].neckCenter,-plateSeat.tilt)[1];
+        const hits=(x,y)=>crossings(flat,2,x,y+mid);
+        const halfLength=width/2+settings.slotGap, halfWidth=wire/2+settings.slotGap;
+        for (const side of [-1,1]) {
+            assert.equal(hits(side*(halfLength-.03),.01).length,0);
+            assert.equal(hits(side*(halfLength+.03),.01).length,2);
+            assert.equal(hits(.01,side*(halfWidth-.03)).length,0);
+            assert.equal(hits(.01,side*(halfWidth+.03)).length,2);
+            const groove=hits(.01,side*.36*r).at(-1);
+            const rim=hits(.22*r,side*.36*r).at(-1);
+            assert.ok(Math.abs(rim-groove-.37*wire)<.01);
+        }
+        const feed=hookGauge(plate.hook,r,'feed'), turn=hookGauge(plate.hook,r,'turn'), seat=hookGauge(plate.hook,r,'seat');
+        for (const gauge of [feed,turn,seat]) assert.equal(inspect(gauge),2);
+        checkSize(feed,[width,wire],.001);
+        checkSize(turn,[wire,width],.001);
+        assert.ok(turn.positions[2]>seat.positions[2]);
+        assert.ok(parts.every(p=>p.name!==feed.name));
+    }
+});
+
+function neckFrame(part,center) {
+    const p=part.positions, positions=p.slice();
+    for (let i=0;i<p.length;i+=3)
+        positions.set(neckPoint(p[i]-center[0],p[i+1]-center[1],p[i+2]-center[2],-plateSeat.tilt),i);
+    return {...part,positions};
+}
+
+test('the lower bend clears the back of the neck before the upper bend enters the plate', () => {
+    // The widest hook with the thinnest wire has the greatest reach.
+    // Bring the top to 0.08 neck radii below the underside of the pilot.
+    for (const scale of [1/3,1/4,1/6]) {
+        for (const height of [90,110]) {
+            const p={...defaults('body'),scale,height,neckType:1,hookWidth:12.1,hookWire:1.3};
+            const parts=makeBody(p), r=neckRadius(scale);
+            const upper=neckFrame(parts[0],parts[0].neckCenter);
+            const hook=hookGauge(parts[18].hook,r,'feed');
+            const top=Math.max(...hook.positions.filter((_,i)=>i%3===2));
+            const dz=(plateSeat.shoulder-plateSeat.depth-.08)*r-top;
+            // Probe the tip and flanks of the lower arc on both sides.
+            for (const fraction of [-.39,-.2,.001,.2,.39]) {
+                const x=fraction*r;
+                const z=crossings(hook,2,x,.001*r)[0]+.5*parts[18].hook.wire;
+                const wire=crossings(hook,1,z,x), bore=crossings(upper,1,z+dz,x);
+                assert.equal(wire.length,2);
+                assert.equal(bore.length,4);
+                assert.ok(bore[1]<wire[0]-.15 && wire[1]+.15<bore[2]);
+            }
+        }
+    }
+});
+
+test('one plate moves from the open neck to the skull ledge and turns with the head', () => {
+    for (const [scale,clearance] of [[1/3,.3],[1/4,.15],[1/6,.6]]) {
+        const r=neckRadius(scale);
+        const head={...defaults('head'),scale,clearance};
+        const body={...defaults('body'),scale,clearance,neckType:1};
+        const parts=makeAssembly({head,body,fit:{scale}});
+        const loose=makeBody(body);
+        const center=parts[0].neckCenter;
+        assert.equal(parts.length,21);
+        assert.deepEqual(parts[19].neckCenter,center);
+        assert.equal(inspect(parts[0]),-4);
+        assert.equal(inspect(parts[19]),-4);
+        assert.deepEqual(parts[19].indices,makeHead({...head,neckType:1})[0].indices);
+        assert.equal(parts.filter(m=>m.hook).length,1);
+        assert.ok(parts.reduce((sum,m)=>sum+m.positions.byteLength+m.indices.byteLength,0)<=12*1024*1024);
+        // Sample the actual mating planes in a frame aligned with the cord.
+        for (const [receiver,plate,h] of [
+            [neckFrame(loose[0],center),neckFrame(loose[18],center),.44*r],
+            [neckFrame(parts[19],center),neckFrame(parts[18],center),1.16*r+clearance]
+        ]) {
+            for (const x of [-.79,.79]) {
+                const bearing=crossings(receiver,2,x*r,.017*r);
+                assert.ok(bearing.some(z=>Math.abs(z-h)<.001));
+                assert.ok(Math.abs(crossings(plate,2,x*r,.017*r)[0]-h)<.001);
+            }
+            assert.ok(crossings(receiver,2,.01,.012).every(z=>z<-.4*r || z>2*r));
+        }
+        const moved=pose(parts,{...defaults('fit'),turn:45});
+        assert.deepEqual(moved[0].positions,parts[0].positions);
+        for (const i of [18,19,20]) assert.notEqual(moved[i].positions[0],parts[i].positions[0]);
     }
 });

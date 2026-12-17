@@ -4,7 +4,7 @@
 # name = "BJD 生成器"
 # description = "分别设计球关节娃娃的头部与身体，预览分件，保存 STL 和 3MF 或加入当前项目。"
 # author = "BJD Generator contributors"
-# version = "1.2.0"
+# version = "1.3.0"
 # ///
 
 import base64
@@ -93,14 +93,12 @@ def _stl(mesh):
 
 
 def _layout(meshes):
-    # Small parts fit between hands and feet. Try filling from each
-    # axis, ordering by perimeter and area. No mesh is rotated.
+    # Start either with the longest pieces (feet) or with bulky pieces
+    # that are hard to fit into a narrow gap. Keep print orientations fixed.
     sizes = [(i, m.width, m.depth) for i, m in enumerate(meshes)]
-    along_x = _pack(sorted(sizes, key=lambda item: -(item[1] + item[2])))
-    swapped = sorted(((i, d, w) for i, w, d in sizes), key=lambda item: -item[1] * item[2])
-    centers, (depth, width) = _pack(swapped)
-    along_y = {i: (y, x) for i, (x, y) in centers.items()}, (width, depth)
-    return min((along_x, along_y), key=lambda item: (max(item[1]), math.prod(item[1])))
+    longest = _pack(sorted(sizes, key=lambda m: -max(m[1], m[2])))
+    broadest = _pack(sorted(sizes, key=lambda m: -m[1] * m[2] * min(m[1], m[2])))
+    return min((longest, broadest), key=lambda item: (max(item[1]), math.prod(item[1])))
 
 
 def _pack(ordered):
@@ -128,7 +126,9 @@ def _pack(ordered):
                 if key in seen:
                     continue
                 seen.add(key)
-                score = (max(new_width, new_depth), new_width * new_depth, y, x)
+                # Favour a short longest edge without growing the other axis unchecked.
+                cost = max(new_width, new_depth) + min(new_width, new_depth) / 4
+                score = (cost, new_width * new_depth, y, x)
                 # Some 3MF readers keep absolute XY. Inset the layout from
                 # the origin to clear the bed boundary and leave a brim.
                 center = (gap + x + w / 2, gap + y + d / 2)
@@ -136,7 +136,7 @@ def _pack(ordered):
                 candidate = (placed, {**centers, idx: center}, new_width, new_depth)
                 choices.append((score, candidate))
         choices.sort(key=lambda item: item[0])
-        layouts = [layout for _, layout in choices[:16]]
+        layouts = [layout for _, layout in choices[:28]]
     _, centers, width, depth = layouts[0]
     return centers, (width, depth)
 
@@ -331,13 +331,15 @@ h2 { font-size:16px; font-weight:650; gap:8px }
 #sizes small { color:var(--faint); font-size:12px; font-weight:400 }
 #sizes [aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--active) }
 #sizes [aria-pressed=true] small { color:inherit }
-#groups { display:flex; gap:16px; border-bottom:1px solid var(--line); margin-bottom:19px }
+#groups { display:flex; gap:8px; border-bottom:1px solid var(--line); margin-bottom:19px }
 #groups button { flex:1; position:relative; padding:0; border:0; height:40px; color:var(--faint); border-radius:0; font-weight:500 }
 #groups [aria-pressed=true] { font-weight:650; color:var(--accent) }
 #groups [aria-pressed=true]::after {
     content:""; position:absolute; bottom:-1px; height:3px; background:var(--accent); width:70%; border-radius:4px;
 }
 #presets { margin-bottom:17px }
+#connectors,#phases { margin-bottom:10px }
+#phases button { padding:0 2px; font-size:13px }
 #presets button { padding:0 3px; font-size:13px }
 .handLabel { margin-bottom:7px; font-weight:600 }
 .handLabel button { color:var(--accent); padding-right:0 }
@@ -403,6 +405,7 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
 }
 @media (max-height:650px) {
     .settings { padding-top:7px } .param { min-height:35px } #hint { margin-top:6px }
+    #connectors,#phases,.handLabel { margin-bottom:5px }
     #sizes button { height:34px } #groups button { height:34px }
     .export { padding-top:8px; padding-bottom:8px } .export .hint { line-height:1.45 }
 }
@@ -552,6 +555,23 @@ const groups = {
             choices:['自然','持物','响指','比心','比耶'],
             measure:p=>'腕球 Ø'+(17.7*3*p.scale*p.height*p.limbWidth/10000).toFixed(2)+' mm',
             hint:'选择手型即可放大查看。左右手可分别设置。放大预览时指尖向上，导出范围和方向保持原设定。'
+        },
+        {
+            name:'脚型', detail:'双脚', fields:[
+                ['footLength','脚长',90,110,100], ['footWidth','前掌宽度',90,110,100]
+            ],
+            shapes:{标准:[100,100], 修长:[106,94], 短圆:[94,106]},
+            hint:'左右脚一起调整。腿长和踝球不受影响。选鞋时请核对脚背高度，并给鞋内衬留空间。'
+        },
+        {
+            name:'颈部', fields:[
+                ['neckType','连接方式',0,1,0],
+                ['hookWidth','挂钩外宽',8.8,12.1,11,'mm',.1],
+                ['hookWire','线径',1.3,2.6,2.2,'mm',.1],
+                ['slotGap','单侧余量',.15,.45,.30,'mm',.05]
+            ],
+            connectors:['圆形颈球','S 钩脖卡'],
+            hint:'颈球与同分头壳的球窝配合。可在「关节」设置穿绳孔和间隙。'
         }
     ],
     fit: [
@@ -575,6 +595,32 @@ function neckRadius(scale) {
     return scale===1/3 ? 13.2 : 36*scale;
 }
 
+// A single loose plate fits either the open neck (head off) or the seat
+// in the skull. Both receivers follow the same slightly forward pull.
+const plateSeat={
+    tilt:.32, shoulder:.44, pilotX:.65, pilotY:.411, depth:.18,
+    rimX:.833, rimY:.605, thickness:.30
+};
+function neckPoint(x,y,z,angle=plateSeat.tilt) {
+    const c=Math.cos(angle),s=Math.sin(angle);
+    return [x,c*y-s*z,s*y+c*z];
+}
+function skullShoulder(radius,gap) {
+    return 1.16*radius+gap;
+}
+// Wire dimensions follow the neck when switching scales. The slider
+// shows finished millimetres. Slot clearance is a per-side print allowance.
+function hookSize(mm,scale) {
+    return Math.round(10*mm*neckRadius(scale)/13.2)/10;
+}
+function hookSpec(p) {
+    const width=hookSize(p.hookWidth,p.scale), wire=hookSize(p.hookWire,p.scale);
+    return {width,wire,length:width+2*p.slotGap,opening:wire+2*p.slotGap};
+}
+function ellipseRadius(c,s,rx,ry) {
+    return 1/Math.hypot(c/rx,s/ry);
+}
+
 // Cubic B-spline weights for the face, abdomen and finger guides.
 function basis(t) {
     const u=1-t;
@@ -594,6 +640,7 @@ function makeHead(p,draft=false) {
     const blend=(a,b,t)=>a+(b-a)*t;
     const smooth=t=>t<0 ? 0 : t>1 ? 1 : t*t*(3-2*t);
     const g=x=>exp(-x*x);
+    const fade=t=>t<=0 ? 0 : t>=1 ? 1 : t*t*t*(10+t*(6*t-15));
     let vertices=[], triangles=[];
     function point(x,y,z) {
         vertices.push(scale*x,scale*y,scale*z);
@@ -618,18 +665,20 @@ function makeHead(p,draft=false) {
     // Keep the dense rows on the lips, eyes and ear folds.
     function steps(start,segments) {
         const result=[start];
-        for (const [end,samples] of segments) {
-            const count=draft ? Math.ceil(samples*.46) : samples;
+        for (const [end,samples,rate=.46] of segments) {
+            const count=draft ? Math.ceil(samples*rate) : samples;
             for (let i=1;i<count;i++) result.push(blend(start,end,i/count));
             result.push(end);
             start=end;
         }
         return result;
     }
-    const half=steps(0,[[0.056,7],[0.32,30],[0.94,36],[1.4,11],[PI/2,10],[2.3,41],[PI,25]]);
+    // Keep two thirds of the side meridians in the draft. They carry
+    // the turn below the ear, especially on a short, broad jaw.
+    const half=steps(0,[[0.056,7,.72],[0.32,30,.67],[0.94,36,.53],[1.4,22],[PI/2,9,2/3],[2.3,36,2/3],[PI,25]]);
     const angles=half.concat(half.slice(1,-1).reverse().map(a=>2*PI-a));
     const n=angles.length;
-    const levels=steps(-22.65,[[-19.5,9],[-12.4,45],[-10,14],[3,47],[10,10],[23.2,21]]);
+    const levels=steps(-22.65,[[-19.5,12,.61],[-12.4,45,.65],[-10,14,.64],[3,47,.55],[10,12,.54],[23.2,21]]);
     const low=levels.indexOf(-10), high=levels.indexOf(3);
     const left=half.indexOf(0.056), right=half.indexOf(0.94);
     const sy=cos(.6), sz=sin(.6), cy=6.19, cz=6.5;
@@ -648,7 +697,7 @@ function makeHead(p,draft=false) {
     // curl under the chin. The last meets the oblique cap.
     const profile=[
         [11.24, -4.08,-22.77, 6.57,-17.22],
-        [11.73, -9.39,-24.00, 3.45,-17.92],
+        [11.73, -9.39,-23.96, 3.45,-17.92],
         [12.32,-11.91,-21.90, 1.12,-17.03],
         [13.91,-12.15,-18.80,  .42,-15.40],
         [15.31,-13.20,-15.80,  .58,-13.04],
@@ -684,8 +733,11 @@ function makeHead(p,draft=false) {
     ];
     function section(v,inside) {
         if (!inside) {
-            const t=(v+27.8)/3, k=min(profile.length-2,Math.floor(t));
-            return [blend(profile[k][0],profile[k+1][0],t-k)];
+            // Evaluate the same cubic radius on both sides of the chin.
+            const t=(v+27.8)/3, k=Math.floor(t), weights=basis(t-k);
+            let radius=0;
+            for (let i=0;i<4;i++) radius+=weights[i]*profile[max(0,min(k+i-1,profile.length-1))][0];
+            return [radius];
         }
         const rows=liningProfile;
         let k=1;
@@ -700,20 +752,21 @@ function makeHead(p,draft=false) {
     }
     function features(u,z) {
         // Brow, lower orbit, cheek pads and the taper above the chin.
-        let h=.39*g((u-9.3)/5.1)*g((z-2.2)/1.9)
-            -.55*g((u-7.5)/5.4)*g((z+3.1)/3.98)
-            -.61*g((u-8.25)/3.85)*g((z+.72)/2.09)
+        const pair=(x,w)=>g((u-x)/w)+g((u+x)/w);
+        let h=.39*pair(9.3,5.1)*g((z-2.2)/1.9)
+            -.55*pair(7.5,5.4)*g((z+3.1)/3.98)
+            -.61*pair(8.25,3.85)*g((z+.72)/2.09)
             +.28*g(u/4.15)*g((z-.31)/2.7)
-            +1.09*g((u-13.3)/3.1)*g((z+1.37)/3.48)
-            +1.41*g((u-9.6)/6.3)*g((z+11.45)/5.84)
-            +.31*g(u/3.3)*g((z+20.9)/1.49);
+            +1.09*pair(13.3,3.1)*g((z+1.37)/3.48)
+            +1.28*pair(9.6,6.3)*g((z+11.45)/6.13)
+            +.26*g(u/3.82)*g((z+21.15)/1.92);
         const x=u*100/p.noseSize, t=(z+9.3)*100/p.noseSize;
         const tip=p.noseShape/100;
         const nostril=t+1.36-.36*(x-1.52);
         h+=p.noseHeight/100*(
             2.45*g(x/2.89)*g((t-5.35)/5.25)
             +1.68*g(x/2.31)*g((t-2.12)/3.27)
-            +3.206*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
+            +3.116*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
             +1.16*g((x-2.16)/.92)*g((t+.4)/1.23)
             +.63*g(x/.74)*g((t+1.5)/.76)
             -.81*g((x-1.61)/.57)*g(nostril/.44)
@@ -721,7 +774,7 @@ function makeHead(p,draft=false) {
         );
         // Philtrum, Cupid's bow, lip seam, lower lip and labiomental fold.
         h+=.63*g(u/3.6)*g((z+13.68)/2.74)
-            +.066*g((u-.84)/.71)*g((z+12.79)/.98)
+            +.066*pair(.84,.71)*g((z+12.79)/.98)
             -.16*g(u/.59)*g((z+12.39)/.62);
         const m=u/(3.87*p.mouthWidth/100);
         const line=-15.59+.285*(g((m-.31)/.22)+g((m+.31)/.22))+(1.93*p.smile/100-.91)*m*m;
@@ -735,7 +788,7 @@ function makeHead(p,draft=false) {
     }
     const seatY=8.15, seatZ=-17.03;
     function seatEdge(a) {
-        return .075-.495*cos(a)-.07*relief*smooth(-cos(a))*g(sin(a)/.38);
+        return .075-.495*cos(a)+.098*sin(a)**4-.07*relief*smooth(-cos(a))*g(sin(a)/.38);
     }
     function chinEdge(a) {
         const phi=seatEdge(a), r=seat*cos(phi)+.66;
@@ -750,14 +803,17 @@ function makeHead(p,draft=false) {
         const [r,front,z0,dy,dz]=profile[i], tip=i/(profile.length-1);
         const lower=smooth((-z0-4)/16);
         const jaw=1+(p.jaw/100-1)*lower*smooth((c+.55)/1.05);
-        // Fade jaw scaling into the fixed diameter at the base of the neck.
-        const w=blend(1,width*jaw,smooth((i+.32)/3)*blend(smooth((i-.83)/4),1,smooth(q/.78)));
-        const widen=1-.038*g((z0+14)/5.7);
+        // Spread the change in jaw width along the meridian from the
+        // fixed socket to the cheek. The side rails have less room to turn.
+        const frontWeight=smooth(q/.9);
+        const span=blend(6.7,4.6,frontWeight);
+        const w=blend(1,width*jaw,smooth((i+1.12)/span));
+        const widen=1-.032*g((z0+14)/6.6);
         let x=w*r*s*(1+(widen-1)*s*s)-s*.68*g((abs(Math.atan2(s,c))-1.74)/.4)*g((z0+4)/12);
         let y=dy+(front-dy)*c;
         const level=smooth((z0+18)/8)*(1-smooth((z0-7)/16.2));
         let z=blend(z0,dz,(1-c)*(1-level*smooth(q/.71)));
-        z+=q*(1.21*s*s+1.97*(1-g(s/.397)))*g((z0+22.7)/5.04)*smooth((i+1)/2.24);
+        z+=q*(1.24*s*s+1.97*(1-g(s/.404)))*g((z0+22.7)/5.04)*smooth((i+1)/2.24);
         z+=min(z0+6,0)*(p.faceLength/100-1)*smooth((c+.22)/1.22)*smooth((i+1)/2);
         if (c<0) {
             // A Bezier meridian from the neck lip to the parting line
@@ -771,11 +827,34 @@ function makeHead(p,draft=false) {
             y=blend(dy-c*(17.52-dy),arc(y0,y0-6.94*spread+.91,y1-2.66*spread-.24,y1),k);
             z=blend(blend(dz,-11.85+1.66*tip,-c),arc(h0,h0+d*.39,h1-d*.22,h1),k);
         }
+        const side=s*s*fade((c+.7)/.71);
+        x+=side*s*.59*g((i-2.1)/2);
         return [x,y,z];
     }
     const cage=Array.from({length:columns},(_,j)=>{
         const a=j*da, rail=profile.map((_,i)=>control(a,i));
         rail.unshift(chinEdge(a));
+        // Interpolate the jaw angle between the fixed neck and the
+        // moving cheek, matching the tangent where it meets the cheek.
+        const c=cos(a), weight=fade((.83-c)/.65)*fade((c+.84)/.53);
+        const bottom=rail[0], top=rail[6];
+        const side=fade((.42-c)/.85);
+        const tangent=[blend((top[0]-bottom[0])*1.15,7.32*sin(a),.79*side),
+            (top[1]-bottom[1])*(1.54-.48*side),-3.35+2.56*side];
+        if (weight>0) for (let i=1;i<6;i++) {
+            const t=i/6;
+            for (let k=0;k<3;k++) {
+                const d=6*(rail[7][k]-top[k]);
+                const v=blend(bottom[k],top[k],smooth(t))+t*(1-t)*(tangent[k]*(1-t)-d*t);
+                rail[i][k]=blend(rail[i][k],v,weight);
+            }
+        }
+        // Soften the change in slope around the chin without moving
+        // the bottom edge, the lip centre or the ear attachment.
+        const blendChin=fade((1-c)/.21)*fade((c-.18)/.38);
+        for (const i of [3,4]) {
+            rail[i][1]+=blendChin*.12*(rail[i-1][1]+rail[i+1][1]-2*rail[i][1]);
+        }
         const end=rail.length-1;
         rail[end]=seam(rx*sin(a),rz*cos(a),0);
         rail.push(rail[end].map((v,k)=>2*v-rail[end-1][k]));
@@ -811,7 +890,7 @@ function makeHead(p,draft=false) {
             for (let i=0;i<3;i++) p[i]+=k*(edge[i]-q[i]);
         }
         if (c>0) {
-            const factor=(1-smooth((v-7)/16.2))*smooth(c/.75);
+            const factor=(1-smooth((v-7)/16.2))*fade(c/.83)*fade((v+30.8)/6);
             p[1]-=factor*(features(abs(s)*row[0],v)+lid+1.89*s*s*g((v-9)/9));
         }
         return p;
@@ -861,9 +940,10 @@ function makeHead(p,draft=false) {
             return {a,z,u,v,x,y,span:hypot((a-u)*15.4,z-v)};
         });
         let last=boundary.map(b=>b[2]);
-        const layers=draft ? (inside ? 5 : 10) : (inside ? 10 : 19);
+        const layers=draft ? (inside ? 5 : 18) : (inside ? 10 : 29);
         for (let k=layers-1;k>=0;k--) {
-            const t=(k/layers)**1.47;
+            const u=k/layers;
+            const t=inside ? u**1.47 : .48*u+.52*smooth(u);
             const ring=rays.map(({a,z,u,v,x,y,span},i)=>{
                 const d=span*t;
                 const b=side*blend(u,a,t), height=blend(v,z,t);
@@ -1000,25 +1080,34 @@ function makeHead(p,draft=false) {
     const outer=shell(false), skinCount=vertices.length/3, inner=shell(true,outer.eyes);
     outer.eyes.forEach((row,i)=>join(row,inner.eyes[i],i===1));
 
-    // The underside of the cup follows the jaw. Widen the elastic opening
-    // along Y so the hook can tilt and pass through the neck seat.
+    // Both interfaces have a spherical cup. The S hook version has an
+    // oval bore and a level shoulder perpendicular to the pull direction.
+    const pilotX=9*plateSeat.pilotX+fit, pilotY=9*plateSeat.pilotY+fit;
     const slots=angles.map(a=>{
-        const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
+        const s=sin(a), c=cos(a), start=seatEdge(a);
+        if (p.neckType) {
+            const r=ellipseRadius(s,c,pilotX,pilotY);
+            return {a,delta:0,start,end:Math.acos(r/seat)};
+        }
+        const q=1/Math.pow(s**4+c**4,.25);
         const dx=1.86*s*q, dy=-2.25-5.32*c*q;
         const b=atan2(dx,-dy);
-        const start=seatEdge(a);
         return {a,delta:atan2(sin(b-a),cos(b-a)),start,end:Math.acos(hypot(dx,dy)/seat)};
     });
     let last=outer.bottom;
     // Continue the same sheet under the chin up to the neck seat.
-    const curl=draft ? 8 : 18;
+    const curl=draft ? 16 : 24;
     for (let i=1;i<curl;i++) {
-        const v=blend(-22.65,-30.8,i/curl);
-        collar(angles.map(a=>point(...skin(a,v,false,[12]))));
+        const v=blend(-22.65,-30.8,i/curl), row=section(v,false);
+        collar(angles.map(a=>point(...skin(a,v,false,row))));
     }
     function collar(row) {
         join(row,last);
         last=row;
+    }
+    function socket(x,y,z,t=1) {
+        if (p.neckType) [x,y,z]=neckPoint(x,y,z,plateSeat.tilt*t);
+        return point(x,seatY+y,seatZ+z);
     }
     const arcs=draft ? 11 : 23;
     for (let i=-1;i<=arcs;i++) {
@@ -1026,18 +1115,26 @@ function makeHead(p,draft=false) {
         collar(slots.map(({a,delta,start,end})=>{
             const b=a+delta*t, e=blend(start,end,t);
             const r=seat*cos(e)+(i<0 ? .66 : 0);
-            return point(r*sin(b),seatY-r*cos(b),seatZ+seat*sin(e)-(i<0 ? .14 : 0));
+            return socket(r*sin(b),-r*cos(b),seat*sin(e)-(i<0 ? .14 : 0),t);
         }));
     }
-    for (const [w,h,d] of [[1.86,5.32,1.42],[2.12,5.48,1.84],[3.15,5.78,1.81]]) {
-        collar(angles.map(a=>{
-            const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
-            const dx=1.86*s*q, dy=-2.25-5.32*c*q;
-            return point(w*s*q,seatY-2.25-h*c*q,seatZ+sqrt(seat*seat-dx*dx-dy*dy)+d);
-        }));
+    if (p.neckType) {
+        for (const [x,y] of [[pilotX,pilotY],[9*plateSeat.rimX+.11,9*plateSeat.rimY+.06]]) {
+            collar(angles.map(a=>{
+                const s=sin(a),c=cos(a),r=ellipseRadius(s,c,x,y);
+                return socket(r*s,-r*c,skullShoulder(9,fit));
+            }));
+        }
+    } else {
+        for (const [w,h,d] of [[1.86,5.32,1.42],[2.12,5.48,1.84],[3.15,5.78,1.81]]) {
+            collar(angles.map(a=>{
+                const s=sin(a), c=cos(a), q=1/Math.pow(s**4+c**4,.25);
+                const dx=1.86*s*q, dy=-2.25-5.32*c*q;
+                return point(w*s*q,seatY-2.25-h*c*q,seatZ+sqrt(seat*seat-dx*dx-dy*dy)+d);
+            }));
+        }
     }
     collar(inner.bottom);
-
 
     // Partition the annulus into four radial patches. Their shared edges
     // surround two blind magnet pockets and a pair of locating bosses.
@@ -1337,6 +1434,8 @@ function makeBody(p,draft=false) {
                 y+=s*(pad+depth*rise*bell((sqrt(w*w+2.4)-16.9)/13.7)+1.53*min(0,fullness)*rise
                     +2.22*clavicle*(1-bell(w/5.8))+tendon-hollow-1.05*bell(w/4.6)*bell((z-29)/12.4));
             } else {
+                // Keep material over the rear of the inclined hook passage.
+                if (p.neckType) y+=.9*s*bell(w/10.2)*bell((z-77)/7.4);
                 // Preserve stock behind the waist seat on the smaller bodies.
                 const pad=1.65*max(0,1/unit-1)*bell(w/11)*bell((z-13)/9);
                 y-=s*(2.27*bell(w/9.56)*bell((z-14)/17.41)+.57*bell(w/4.1)*bell((z-32)/22)-pad);
@@ -1392,7 +1491,7 @@ function makeBody(p,draft=false) {
         }
         const exterior=shoulders(false);
         for (const z of [75,75.7,76.5,77.3,78.4,79.6,81,82.6,84.5,86.5,88.5,90.5,92.6]) skin(z);
-        const neckBand=(z,x,y)=>loft.add(oval(torsoAngles,0,neckY,z,x,y));
+        const neckBand=(z,x,y,offset=0)=>loft.add(oval(torsoAngles,0,neckY+offset,z,x,y));
         const start=-.445;
         const entry=neckZ+neck*sin(start);
         const last=station(92.6);
@@ -1405,26 +1504,67 @@ function makeBody(p,draft=false) {
                 return vertex(mix(x,r*cos(a),k),mix(y,neckY+r*sin(a),k),mix(baseZ+92.6,entry,t));
             }));
         }
-        // Opposing U-shaped reliefs on the neck leave room to tip the cord.
-        const groove=a=>.445+.112*cos(a)**2+.34*bell(sin(a)/.193);
-        for (let i=0;i<=23;i++) {
-            loft.add(torsoAngles.map(a=>{
-                const phi=mix(start,acos(groove(a)),i/23), r=neck*cos(phi);
-                return vertex(r*cos(a),neckY+r*sin(a),neckZ+neck*sin(phi));
+        if (p.neckType) {
+            // Stop the bearing at a flat ledge. The oval pilot prevents
+            // the resting plate from following the hook as it turns.
+            const {tilt,shoulder,pilotX,depth}=plateSeat;
+            const lip=asin(shoulder);
+            for (let j=0;j<=19;j++) {
+                const t=j/19, phi=mix(start,lip,t), r=neck*cos(phi);
+                loft.add(torsoAngles.map(a=>{
+                    const [x,y,z]=neckPoint(r*cos(a),r*sin(a),neck*sin(phi),tilt*t);
+                    return vertex(x,neckY+y,neckZ+z);
+                }));
+            }
+            const hole=(x,y,z,angle=tilt)=>loft.add(torsoAngles.map(a=>{
+                const c=cos(a),s=sin(a),r=ellipseRadius(c,s,x,y);
+                const [u,v,h]=neckPoint(c*r,s*r,z,angle);
+                return vertex(u,neckY+v,neckZ+h);
             }));
+            const x=neck*pilotX+gap, y=.516*neck;
+            hole(x,y,neck*shoulder);
+            hole(x,y,neck*(shoulder-depth)-gap);
+            hole(.635*neck,.56*neck,0,tilt*.55);
+            // Follow the lower bend of the hook below the inclined rim.
+            loft.add(oval(torsoAngles,0,neckY+.16*neck,neckZ-.54*neck,.63*neck,.555*neck));
+            loft.add(oval(torsoAngles,0,neckY+.26*neck,neckZ-1.05*neck,.62*neck,.49*neck));
+            loft.add(oval(torsoAngles,0,neckY+.37*neck,neckZ-1.62*neck,.64*neck,.416*neck));
+            // A broad lower bend travels in the inclined opening even
+            // before the top of the hook reaches the slot. Round off
+            // the back of the channel where it opens into the torso.
+            function throat(z,rx,ry,back) {
+                loft.add(torsoAngles.map(a=>{
+                    const c=cos(a),s=sin(a);
+                    const y=s+.435*max(0,s)*c*c;
+                    return vertex(rx*c,neckY+back+ry*(y-1),z);
+                }));
+            }
+            throat(neckZ-2.02*neck,.709*neck,.45*neck,min(.867*neck,12.16));
+            throat(baseZ+78.4,10.46,7.88,min(.975*neck,12.19));
+            throat(baseZ+73.6,11.9,10.18,min(.981*neck,13.49));
+            neckBand(baseZ+70.9,16.2,11.53,max(0,.984*neck-11.53));
+        } else {
+            // Opposing U-shaped reliefs on the neck leave room to tip the cord.
+            const groove=a=>.445+.112*cos(a)**2+.34*bell(sin(a)/.193);
+            for (let i=0;i<=23;i++) {
+                loft.add(torsoAngles.map(a=>{
+                    const phi=mix(start,acos(groove(a)),i/23), r=neck*cos(phi);
+                    return vertex(r*cos(a),neckY+r*sin(a),neckZ+neck*sin(phi));
+                }));
+            }
+            for (const t of [.31,.63,1]) {
+                loft.add(torsoAngles.map(a=>{
+                    const q=groove(a);
+                    return vertex(neck*mix(q,.551,t)*cos(a),neckY+neck*mix(q,.431,t)*sin(a),
+                        neckZ+neck*mix(sqrt(1-q*q),.22,t));
+                }));
+            }
+            neckBand(neckZ-.8*neck,neck*.55,neck*.435);
+            neckBand(baseZ+85.6,7.62,6.23);
+            neckBand(baseZ+78.4,8.77,7.85);
+            neckBand(baseZ+73.6,11.6,9.52);
+            neckBand(baseZ+70.9,16.2,11.53);
         }
-        for (const t of [.31,.63,1]) {
-            loft.add(torsoAngles.map(a=>{
-                const q=groove(a);
-                return vertex(neck*mix(q,.551,t)*cos(a),neckY+neck*mix(q,.431,t)*sin(a),
-                    neckZ+neck*mix(sqrt(1-q*q),.22,t));
-            }));
-        }
-        neckBand(neckZ-.8*neck,neck*.55,neck*.435);
-        neckBand(baseZ+85.6,7.62,6.23);
-        neckBand(baseZ+78.4,8.77,7.85);
-        neckBand(baseZ+73.6,11.6,9.52);
-        neckBand(baseZ+70.9,16.2,11.53);
         const interior=shoulders(true);
         for (let i=1;i<=13;i++) {
             const t=i/13, z=mix(39.35,24.5,t);
@@ -1482,6 +1622,52 @@ function makeBody(p,draft=false) {
         }
         finish('上身');
         meshes[0].neckCenter=[0,neckY*unit,neckZ*unit];
+    }
+
+    function neckPlate() {
+        const {depth,shoulder,rimX,rimY,pilotX,pilotY,thickness}=plateSeat;
+        const spec=hookSpec(p);
+        const end=spec.opening/(2*unit), straight=(spec.length-spec.opening)/(2*unit);
+        const drop=.37*spec.wire/unit, top=neck*thickness;
+        const loft=tube();
+        const samples=circle(draft?96:192).map(a=>{
+            const c=cos(a), s=sin(a);
+            // Ray against a true capsule. A round wire of the specified
+            // width has the same allowance at the ends and on the flats.
+            const slot=abs(s)*straight>=abs(c)*end ? end/abs(s)
+                : straight*abs(c)+sqrt(end*end-(straight*s)**2);
+            const rim=neck*ellipseRadius(c,s,rimX,rimY);
+            const pilot=neck*ellipseRadius(c,s,pilotX,pilotY);
+            return {c,s,slot,rim,pilot};
+        });
+        function ring(profile) {
+            loft.add(samples.map(q=>{
+                const [d,h]=profile(q);
+                const [u,v,z]=neckPoint(d*q.c,d*q.s,h+neck*shoulder);
+                return vertex(u,neckY+v,neckZ+z);
+            }));
+        }
+        ring(({pilot})=>[pilot-.026*neck,-depth*neck]);
+        ring(({pilot})=>[pilot,-(depth-.035)*neck]);
+        ring(({pilot})=>[pilot,0]);
+        ring(({rim})=>[rim-.014*neck,0]);
+        ring(({rim})=>[rim,.04*neck]);
+        // Across the long opening, two radiused saddles carry the wire
+        // after a quarter-turn. Maintain stock underneath each saddle.
+        const panels=draft ? 6 : 12;
+        for (let j=0;j<=panels;j++) {
+            ring(({c,rim,slot})=>{
+                const d=mix(rim,slot,j/panels), x=c*d;
+                const notch=max(0,sqrt(max(0,end*end-x*x))-(end-drop));
+                return [d,top-notch];
+            });
+        }
+        ring(({slot})=>[slot,-depth*neck]);
+        loft.close();
+        finish('S钩脖卡');
+        const plate=meshes[meshes.length-1];
+        plate.hook=spec;
+        plate.bedNormal=[sin(plateSeat.tilt),-cos(plateSeat.tilt)];
     }
     function pelvis() {
         const loft=tube();
@@ -1761,7 +1947,7 @@ function makeBody(p,draft=false) {
     }
     // Wrist and ankle ends have an open cord slot, a closed floor and
     // a transverse hole through both cheeks. No exit in the palm or sole.
-    function terminalBall([x,y,z,r]) {
+    function terminalBall([x,y,z,r],end=-.677) {
         const angles=terminalAngles;
         const width=max(.282*r,bore);
         // The slot's largest radius is cbrt(length^3 + width^3). Leave
@@ -1839,7 +2025,7 @@ function makeBody(p,draft=false) {
         for (let i=0;i<n;i++) faces.push(last[i],last[(i+1)%n],center);
         last=outer.bottom;
         for (let i=1;i<=6;i++) {
-            const t=mix(-.355,-.677,i/6);
+            const t=mix(-.355,end,i/6);
             const ring=oval(angles,x,y,z+r*sin(t),r*cos(t));
             join(ring,last);
             last=ring;
@@ -1847,86 +2033,191 @@ function makeBody(p,draft=false) {
         return last;
     }
     const terminalAngles=circle(72);
-    // Partition the forefoot into loops with shared webs. The local
-    // axes are (across the digits, towards the pad, towards the heel).
-    function toes(rim,cuts,origin,size,lengths) {
-        const n=terminalAngles.length;
-        const at=i=>rim[(n/2+i+n)%n];
-        const [x,y,z]=origin;
-        const local=i=>[(verts[3*i]-x)/size,(z-verts[3*i+2])/size];
-        const tip=(u,v,h)=>vertex(x+size*u,y+size*h,z-size*v);
-        const webs=cuts.map(c=>{
-            const [u,v]=local(at(c)), [,other]=local(at(-c));
-            const web=[];
-            if (c>0 && c<n/2) for (let i=1;i<10;i++) {
-                const t=i/10;
-                web.push(tip(u,mix(v,other,t),.58*sin(PI*t)));
-            }
-            return web;
-        });
-        lengths.forEach((length,k)=>{
-            const a=cuts[k], b=cuts[k+1], loop=[];
-            for (let i=a;i<=b;i++) loop.push(at(i));
-            loop.push(...webs[k+1]);
-            for (let i=min(n/2-1,b);i>=max(1,a);i--) loop.push(at(-i));
-            loop.push(...webs[k].slice().reverse());
-            const left=local(at(a))[0], right=local(at(b))[0], mid=(left+right)/2;
-            const radius=(right-left)*.454;
-            const spread=.026*mid;
-            const bend=1.23;
-            const descriptors=loop.map(i=>{
-                const [u,v]=local(i), angle=Math.atan2(v,u-mid);
-                return {u,v,c:cos(angle),s:sin(angle)};
-            });
-            let last=loop;
-            function segment(t,phi) {
-                const q=smooth(t/.28);
-                const knuckle=1+.068*bell((t-.4)/.091)+.041*bell((t-.76)/.072);
-                const r=radius*knuckle*(1-.127*t)*cos(phi);
-                const u0=mid+spread*t, v0=bend*(.085*t+.915*t*t);
-                const h=-(length-radius)*t-radius*sin(phi);
-                const ring=descriptors.map(({u,v,c,s})=>{
-                    const nail=.24*max(0,-s)**3*bell((t-.916)/.107);
-                    return tip(mix(u,u0+r*c,q),mix(v,v0+(r+nail)*s,q),h);
-                });
-                join(ring,last);
-                last=ring;
-            }
-            for (let i=1;i<=18;i++) segment(i/18,0);
-            for (let i=1;i<7;i++) segment(1,PI*i/14);
-            const pole=tip(mid+spread,bend,-length);
-            for (let i=0;i<last.length;i++) faces.push(last[(i+1)%last.length],last[i],pole);
-        });
-    }
     function foot() {
         const [x,y,z,r]=ankle, size=.51+.49*w;
-        const root=terminalBall(ankle);
-        let first, last;
-        // Sweep from a vertical cross section at the toes to a horizontal
-        // one at the ankle, leaving a low arch and a rounded heel.
-        sections([
-            [14.58,-43.5,-43.5,10.7,0,-1.61],[14.85,-40,-39.8,11.46,0,-1.65],
-            [14.12,-32.6,-32.9,12.15,.09,-1.42],[12.9,-24,-23.5,13.53,.68,-.84],
-            [11.5,-18.4,-12.8,15.1,.68,-.16],[11.86,-15.8,-3.4,16.42,.09,.39],
-            [11.88,-13.04,6.36,17.12,0,.43],[11.59,-11.66,11.24,17.67,1.18,.2],
-            [11.03,-10.21,13.62,18.42,4.65,0],[10.79,-9.63,13.52,18.8,10.11,0],
-            [.843*r/size,-.846*r/size,1.04*r/size,18.96,15.14,0]
-        ],4,([a,front,back,top,floor,dx])=>{
-            const ring=terminalAngles.map(angle=>{
-                const c=cos(angle), s=sin(angle), t=(1+s)*.5;
-                const arch=4.22*bell((back+15.64)/12.33)*max(-c,0)*t;
-                // Adapt the instep to the underside of this ankle ball.
-                const instep=10.7+(top-10.7)*((z-.738*r)/size-10.7)/8.26;
-                const h=mix(instep,max(0,floor),t)+arch;
-                return vertex(x+(a*c+dx)*size,y+mix(front,back,t)*size,h*size);
+        const root=terminalBall(ankle,-.391);
+        const first=verts.length/3;
+        const place=(u,v,h)=>vertex(x+size*u,y+size*v,size*h);
+        const local=i=>[(verts[3*i]-x)/size,(verts[3*i+1]-y)/size,verts[3*i+2]/size];
+        // Each section runs from the outside edge, across the sole, over
+        // the medial arch and back over the instep. The ball stays round.
+        // Front Y, back Y, half width, centre X, twelve heights.
+        const heel=r/size, top=z/size+sin(-.391)*heel, shift=top-22.56;
+        const profile=[
+            [-35.6,-35.6,15.02,-1.20, 2.87,1.74,.76,.29,.27,2.37,6.3,10.14,13.91,12.12,9.1,4.73],
+            [-31.8,-31.8,14.8,-1.31, 3.69,.96,.26,-.29,-.19,2.39,6.5,10.68,15.84,14.35,11.86,6.38],
+            [-26,-26,13.97,-.59, 4.55,1.04,.15,-.02,1.31,3.71,7.39,12.41,18.58,18.23,14.59,8.58],
+            [-20,-20.4,12.58,.02, 5.28,1.51,.45,1.05,2.61,5.4,10.08,17.1,21.67,21.62,17.21,11.15],
+            [-15.1,-14.8,11.87,.2, 7.4,1.56,.86,1.82,3.9,6.8,12.69,20.6,23.63,24,20.63,15.22],
+            [-13.36,-8.62,11.5,.46, 8.86,1.72,.98,1.83,3.74,6.82,13.65,20.32,24.15,25.36,22.68,16.6],
+            [-12.15,-1.13,11.25,.56, 8.62,1.56,.8,1.06,2.26,5.6,12.62,19.77,24.27,25.86,23.29,16.52],
+            [-11.51,5.89,11.21,.16, 8.57,1.22,.14,-.15,.46,3.24,10.45,18.56,24.61,25.92,23.74,16.51],
+            [-11.39,11.21,11.26,-.35, 9.72,1.83,.01,-.18,.5,2.84,10.72,18.07,24.17,25.28,23.25,16.9],
+            [-11.38,14.54,11.31,-.38, 11.74,4.62,1.95,1.12,2.13,4.95,11.89,18.57,23.67,24.71,23.01,17.82],
+            [-11.31,16.45,11.34,-.32, 14.54,8.21,6.88,5.15,6.52,8.56,14.81,19.65,23.22,24.19,22.93,19.15],
+            [-11.22,16.04,11.42,-.18, 17.72,12.34,11.03,10.72,11.16,12.84,17.99,20.81,22.99,23.67,22.72,20.65],
+            [-11.16,14.18,11.68,-.04, 20.8,17.87,17.06,16.37,17.19,17.93,20.71,22.42,22.87,23.16,22.79,22.3],
+            [-11.09,11.96,11.47,0, 22.35,21.98,20.74,20.51,20.76,21.86,22.36,22.7,22.73,22.87,22.71,22.59]
+        ];
+        const roll=terminalAngles.map((a,i)=>({c:cos(a),s:sin(a),k:Math.floor(i/6),weights:basis((i%6)/6)}));
+        const rows=[];
+        const steps=draft ? 3 : 5;
+        sections(profile,steps,([front,back,half,dx,...heights])=>{
+            const toe=.23*smooth((-front-28)/10);
+            const station=rows.length/steps+1;
+            const joint=smooth((station-4)/8);
+            const ring=roll.map(({c,s,k,weights})=>{
+                let h=0;
+                for (let j=0;j<4;j++) h+=weights[j]*heights[(k+j+11)%12];
+                const depth=mix(front,back,.5+.5*s)+(2.04*c+1.03*c*c)*toe;
+                const u=dx+half*c*(1+.185*s*s*(1-joint));
+                const adapt=smooth((h-4)/12)*smooth((front+36)/23);
+                const scale=1+smooth((station-2)/3)*smooth((h-3)/11)*(heel/11.65-1);
+                h+=shift*adapt;
+                if (h<.9) h=max(0,h)**2*(1.8-h)/.81;
+                // Lay the outer surface alongside the spherical ankle before
+                // rolling it into the cut edge, leaving the pin cheeks clear.
+                const weight=smooth((station-4)/3)*smooth((-s+.075)/.96);
+                const t=(station-7)/8;
+                const reach=12.15-1.67*t+.36*t*t;
+                const peak=22.56+shift+1.36*(1-smooth(t))-.75*c*c*(1-t);
+                return [mix(u,c*reach,weight)*scale,mix(depth,s*reach,weight)*scale,mix(h,peak,weight)];
+            }).map((point,i,loop)=>{
+                const t=smooth((station-3)/5)*smooth((point[2]-3)/9);
+                const smoothPoint=point.map((v,j)=>{
+                    const pair=(d)=>loop[(i+d)%72][j]+loop[(i+72-d)%72][j];
+                    const h=(6*v+4*pair(3)+pair(6))/16;
+                    return mix(v,j===2 ? h : h/cos(PI/24)**4,t);
+                });
+                // Blend the instep into the sides of the heel in horizontal
+                // sections. The pin and the spherical ankle stay untouched.
+                let [l,d,h]=smoothPoint;
+                const a=heel/11.65;
+                const z=h-shift;
+                const height=smooth((z-8.5)/11);
+                const v=d/a;
+                const blend=smooth((v+19)/8)*smooth((3-v)/7)*smooth((abs(l)/a-4.8)/3.6);
+                const distance=max(0,-v);
+                const side=l>0 ? 1 : -1;
+                const span=side>0 ? 11.19-.022*distance*distance : 11.1-.092*distance;
+                const taper=max(0,z-20)**2;
+                l=mix(l,a*side*(span-.045*taper),.94*height*blend);
+                const back=smooth((v-1)/10)*height;
+                l-=back*(.134*l+.57*a);
+                d+=1.6*a*back;
+                return place(l,d,h);
             });
-            if (last) join(last,ring);
-            else first=ring;
-            last=ring;
+            if (rows.length) join(rows[rows.length-1],ring);
+            rows.push(ring);
         });
-        join(last,root);
-        toes(first,[0,13,19,24,28,36],[x-1.61*size,y-43.5*size,5.35*size],size,
-            [13.32,13.05,11.14,8.89,6.71]);
+        join(rows[rows.length-1],root);
+        // The toes share a web all the way to the sculpted notches.
+        // Each guide lists X and then depth, dorsal height and sole height
+        // at the base, pad and end of each digit and the valleys between.
+        const paths=[
+            [-15.87,40.3,5.23,5.23,45.32,5.21,5.21,46.71,4.85,4.85,47.44,4.85],
+            [-11.47,39.34,11.68,2.16,44.31,8.29,1.68,50.5,7.23,.82,52.19,5.39],
+            [-7.24,39.53,10.19,1.77,42.05,4.26,3.29,44.65,4.29,3.42,43.77,3.87],
+            [-4.25,39.74,8.56,.91,44.13,5.51,1.46,51.34,8.34,.99,53.17,6.12],
+            [-.85,39.75,8.31,1.34,44.13,4.56,1.48,48.88,5.78,2.94,50.03,4.56],
+            [1.92,39.61,6.89,1.38,44.05,5.42,1.31,49.81,7.73,.6,51.7,5.82],
+            [4.98,39.3,5.77,1.73,42.78,4.25,1.58,45.81,5.06,2.21,46.62,3.58],
+            [7.39,39.29,5.71,1.03,42.22,5,.77,46.41,5.85,.74,48.08,4.4],
+            [9.97,38.38,4.22,1.22,40.29,3.29,1.19,41.88,3.51,1.81,42.54,2.7],
+            [11.53,37.88,4.11,.79,39.83,3.86,.68,41.52,4.31,.91,43.66,2.91],
+            [13.69,37.44,2.26,2.26,39.32,2.17,2.17,40.31,2.54,2.54,40.88,2.54]
+        ];
+        const cuts=[0,13,18,22,26,36];
+        const density=draft ? 2 : 4;
+        const span=36*density;
+        const base=rows[0].slice(36).concat(rows[0].slice(0,36));
+        const next=rows[1].slice(36).concat(rows[1].slice(0,36));
+        const section=(row,i)=>{
+            const j=Math.floor(i), t=i-j;
+            const a=local(row[j%72]), b=local(row[(j+1)%72]);
+            return a.map((v,k)=>mix(v,b[k],t));
+        };
+        const profiles=Array.from({length:2*span},(_,j)=>{
+            const u=min(j,2*span-j)/density;
+            let k=0;
+            while (cuts[k+1]<u) k++;
+            const a=PI*(u-cuts[k])/(cuts[k+1]-cuts[k]);
+            const c=cos(a), s=max(0,sin(a));
+            const center=paths[2*k+1], edge=paths[2*k+(c>0?0:2)];
+            const side=j<=span ? 1 : 2;
+            const pos=section(base,j/density);
+            const prev=section(next,j/density);
+            const guides=[prev,pos];
+            const outer=k===0 && c>0 || k===4 && c<0;
+            const x=mix(center[0],edge[0],abs(c)*(1+(outer ? 0 : .14*(1-abs(c)))));
+            for (let i=0;i<3;i++) {
+                const p=1+3*i;
+                const w=1-s**(1.14-.026*i);
+                const u=mix(pos[0],x,[.46,.88,1][i]);
+                guides.push([u,-mix(center[p],edge[p],w),mix(center[p+side],edge[p+side],w)]);
+            }
+            const contact=s*s*(1.95-.95*s*s);
+            const tip=[x,-mix(center[10],edge[10],1-contact),mix(center[11],edge[11],1-s*s)];
+            const other=3-side;
+            const back=guides[4].slice();
+            back[2]=mix(center[7+other],edge[7+other],1-s**1.11);
+            tip[1]+=(tip[1]-back[1])*.58;
+            tip[2]+=(2*tip[2]-back[2]-guides[4][2])*.23;
+            guides.push(tip,back);
+            return guides;
+        });
+        const stride=draft ? 4 : 6;
+        for (const path of profiles) {
+            // Match the metatarsal tangent at the first toe section.
+            const step=(path[2][1]-path[1][1])/(path[1][1]-path[0][1]);
+            const slope=path[1].map((v,i)=>(v-path[0][i])*step);
+            path[0]=path[2].map((v,i)=>v-2*slope[i]);
+            path[1]=path[1].map((v,i)=>(6*v-path[0][i]-path[2][i])/4);
+        }
+        const surface=[];
+        let last=base;
+        for (let j=1;j<=4*stride;j++) {
+            const i=min(3,Math.floor(j/stride)), w=basis(j/stride-i);
+            const end=j===4*stride;
+            const ring=[];
+            for (let n=0;n<profiles.length;n++) {
+                if (end && n>span) {
+                    ring.push(ring[2*span-n]);
+                    continue;
+                }
+                const rail=profiles[n];
+                const v=[0,0,0];
+                for (let l=0;l<4;l++) for (let k=0;k<3;k++) v[k]+=w[l]*rail[i+l][k];
+                ring.push(place(...v));
+            }
+            if (j===1) {
+                for (let a=0;a<last.length;a++) {
+                    const b=(a+1)%last.length;
+                    for (let k=0;k<density;k++) {
+                        const r=a*density+k;
+                        faces.push(ring[r],ring[(r+1)%ring.length],last[k<density/2?a:b]);
+                    }
+                    faces.push(ring[a*density+density/2],last[b],last[a]);
+                }
+            } else join(ring,last);
+            surface.push(ring);
+            last=ring;
+        }
+        fair([surface.reverse()],draft?3:6);
+        // A shallow nail on the big toe follows the roll of its pad.
+        // Adjust shoe fit forward of the ankle only.
+        for (let i=first;i<verts.length/3;i++) {
+            const [u,v,h]=local(i);
+            const t=smooth((-v-16)/15);
+            if (!t) continue;
+            const curve=smooth((-v-43.5)/7.9);
+            const sweep=.53-1.12*smooth((u+10.57)/5.2)+.37*smooth((u-4)/4);
+            const q=(u+11.47)/2.77, d=-v-48.73-.68*q*q;
+            const nail=smooth((1-abs(q))/.27)*(.185*smooth(d/1.07)-.071*bell(d/.76));
+            verts[3*i]+=size*(u*(p.footWidth/100-1)*t+sweep*curve);
+            verts[3*i+1]+=size*1.88*(v+16)*(p.footLength/100-1)*t;
+            verts[3*i+2]+=size*nail*smooth((h-5.5)/1.65);
+        }
         finish('脚',shin);
     }
     // Local coordinates are (across the palm towards the little finger,
@@ -2138,6 +2429,7 @@ function makeBody(p,draft=false) {
         hand(p.rightHand,-1);
     }
     foot();
+    if (p.neckType) neckPlate();
     return meshes;
 }
 </script>
@@ -2146,7 +2438,7 @@ function makeBody(p,draft=false) {
 // selection. Each end of a double joint contributes half of its bend.
 function makeAssembly({head,body,fit}) {
     const scale=fit.scale;
-    const skull=makeHead({...head,scale});
+    const skull=makeHead({...head,scale,neckType:body.neckType});
     const limbs=makeBody({...body,scale});
     const center=limbs[0].neckCenter;
     const offset=center.map((v,k)=>v-skull[0].neckCenter[k]);
@@ -2154,6 +2446,14 @@ function makeAssembly({head,body,fit}) {
         for (let i=0;i<part.positions.length;i++) part.positions[i]+=offset[i%3];
         part.joints=[{center,axis:2,key:'turn',ratio:1}];
         part.side=1;
+    }
+    if (body.neckType) {
+        // For a mounted head the same plate moves from the neck into
+        // the skull. It turns with the head and remains one printed part.
+        const plate=limbs[limbs.length-1], r=neckRadius(scale);
+        const shift=neckPoint(0,0,skullShoulder(r,head.clearance)-r*plateSeat.shoulder);
+        for (let i=0;i<plate.positions.length;i++) plate.positions[i]+=shift[i%3];
+        plate.joints=skull[0].joints;
     }
     skull[0].neckCenter=center;
     return limbs.concat(skull);
@@ -2180,9 +2480,10 @@ function pose(parts,settings) {
 
 // Rotate the face shell around X so the oblique parting plane sits on the
 // bed. Snap away only the floating point noise of the coplanar rim.
-function printPositions(part) {
-    if (!part.printNormal) return part.positions;
-    const [ny,nz]=part.printNormal;
+function printPositions(part,flat=true) {
+    const normal=part.bedNormal || (flat && part.printNormal);
+    if (!normal) return part.positions;
+    const [ny,nz]=normal;
     const v=part.positions.slice();
     let floor=Infinity;
     for (let i=0;i<v.length;i+=3) {
@@ -2193,6 +2494,58 @@ function printPositions(part) {
     }
     for (let i=2;i<v.length;i+=3) if (v[i]-floor<.0001) v[i]=floor;
     return v;
+}
+
+// Inspection gauge only. Sweep a round wire around two opposing bends,
+// joined by a straight shank. The metal gauge never enters the export list.
+function hookGauge(spec,radius,phase) {
+    const {sin,cos,sqrt,max,PI}=Math;
+    const r=spec.wire/2, arm=(spec.width-spec.wire)/2, bend=arm/2;
+    const half=spec.opening/2, step=PI/24;
+    const top=plateSeat.thickness*radius, groove=.37*spec.wire;
+    const rise=bend-sqrt((bend-r)**2-max(0,bend-half)**2);
+    const seat=top-groove+rise+.04;
+    const turn=top+bend+r+.3;
+    const yaw=phase==='feed' ? 0 : PI/2;
+    const h=phase==='feed' ? .08*radius-1.12*arm : phase==='turn' ? turn : seat;
+    const path=[];
+    function add(x,z,a,section=r) { path.push([x,z,a,section]); }
+    function arc(x,z,rad,from,by,count) {
+        for (let i=0;i<=count;i++) {
+            const t=from+i*by;
+            add(x+rad*cos(t),z+rad*sin(t),t+(by>0 ? PI/2 : -PI/2));
+        }
+    }
+    const tip=.63*arm;
+    for (let i=5;i>=0;i--) add(arm,tip-r*sin(2*i*step),PI/2,r*cos(2*i*step));
+    arc(0,1.12*arm,arm,0,step,24);
+    arc(-bend,bend,bend,PI,step,12);
+    path.pop();
+    arc(-bend,-bend,bend,PI/2,-step,12);
+    const rail=path.concat(path.slice().reverse().map(([x,z,a,d])=>[-x,-radius-z,a,d]));
+    const verts=[],faces=[];
+    const n=20;
+    function vertex(x,y,z) {
+        verts.push(x*cos(yaw)-y*sin(yaw),x*sin(yaw)+y*cos(yaw),z+h);
+        return verts.length/3-1;
+    }
+    const start=vertex(arm,0,tip-r);
+    let last;
+    for (const [x,z,a,d] of rail) {
+        const ring=Array.from({length:n},(_,i)=>{
+            const t=2*PI*i/n;
+            return vertex(x+d*cos(t)*sin(a),d*sin(t),z-d*cos(t)*cos(a));
+        });
+        for (let i=0;i<n;i++) {
+            const j=(i+1)%n;
+            if (last) faces.push(last[i],last[j],ring[j],last[i],ring[j],ring[i]);
+            else faces.push(start,ring[j],ring[i]);
+        }
+        last=ring;
+    }
+    const end=vertex(-arm,0,-radius-tip+r);
+    for (let i=0;i<n;i++) faces.push(last[i],last[(i+1)%n],end);
+    return {name:'挂钩示意',positions:new Float32Array(verts),indices:new Uint32Array(faces),skinCount:verts.length/3};
 }
 </script>
 <script id="bjd-viewer">
@@ -2212,22 +2565,31 @@ function createViewer(canvas) {
             lo[k] = Math.min(lo[k], p[i]);
             hi[k] = Math.max(hi[k], p[i]);
         }
-        // A finger pointing at the palm is still an outside surface.
-        const exposed=name==='左手' || name==='右手' ? p.length/3 : skinCount;
-        return {p, indices, lo, hi, exposed, center: lo.map((v, k) => (v + hi[k]) / 2)};
+        // Toes and fingers can face the centre without being interior walls.
+        const exposed=['左手','右手','左脚','右脚'].includes(name) ? p.length/3 : skinCount;
+        return {p, indices, lo, hi, exposed, skinCount, center: lo.map((v, k) => (v + hi[k]) / 2)};
     }
 
-    function normals({p, indices, center, hi, exposed}) {
-        // Area weighted normals. Inner surfaces receive less sky light through the openings.
+    function normals({p, indices, center, hi, exposed, skinCount}) {
+        // On the face, weight each cross product by the inverse squared
+        // lengths of the two incident edges (Max, 1999). This keeps the
+        // denser lid and lip samples from leaving lines in the preview.
+        const length2=new Float64Array(3);
         const n = new Float32Array(p.length / 3 * 4);
         for (let i = 0; i < indices.length; i += 3) {
             const a = indices[i] * 3, b = indices[i+1] * 3, c = indices[i+2] * 3;
             const x = p[b]-p[a], y = p[b+1]-p[a+1], z = p[b+2]-p[a+2];
             const u = p[c]-p[a], v = p[c+1]-p[a+1], w = p[c+2]-p[a+2];
             const nx = y*w-z*v, ny = z*u-x*w, nz = x*v-y*u;
-            for (let j = i; j < i+3; ++j) {
-                const k = indices[j] * 4;
-                n[k] += nx; n[k+1] += ny; n[k+2] += nz;
+            if (skinCount) {
+                length2[0]=x*x+y*y+z*z;
+                length2[1]=(x-u)**2+(y-v)**2+(z-w)**2;
+                length2[2]=u*u+v*v+w*w;
+            }
+            for (let j=0; j<3; ++j) {
+                const id=indices[i+j], k=4*id;
+                const scale=id<skinCount ? 1/(length2[j]*length2[(j+2)%3]) : 1;
+                n[k]+=scale*nx; n[k+1]+=scale*ny; n[k+2]+=scale*nz;
             }
         }
         const radius = hi.map((v, k) => v - center[k]);
@@ -2316,8 +2678,11 @@ function createViewer(canvas) {
     }
 
     function view(direction) {
-        yaw = direction === 'side' ? Math.PI/2 : direction === 'back' ? Math.PI : direction === 'iso' ? 0.68 : 0;
-        pitch = direction === 'iso' ? 0.25 : 0;
+        const views = {
+            front:[0,0], side:[Math.PI/2,0], back:[Math.PI,0], iso:[.68,.25],
+            feet:[.36,.84], plate:[.48,.84], hook:[.91,.39]
+        };
+        [yaw,pitch] = views[direction];
         magnification = 1;
         panX = panY = 0;
         if (meshes.length) fit();
@@ -2595,7 +2960,7 @@ function createViewer(canvas) {
             geometryChanged = true;
             if (resetView) { spread = 0; selected = -1; }
             layout();
-            if (resetView || !fitted) view('fit');
+            if (resetView || !fitted) view('front');
             else { if (magnification===1) fit(); preview(); }
         },
         view, zoom,
@@ -2610,7 +2975,7 @@ const viewer=createViewer(el('preview'));
 const settings={head:defaults('head'),body:defaults('body'),fit:defaults('fit')};
 const selectedGroup={head:0,body:0,fit:0};
 const partNames={head:'头部',body:'身体',fit:'整套'};
-let focusedHand='', isolated=false, display, draft=false;
+let detail='', hookPhase='bare', isolated=false, display, draft=false;
 let mode='head', parts, pending=0, busy=false, receiptTimer;
 
 function mark(container,attr,value) {
@@ -2630,10 +2995,35 @@ function dimensions(meshes) {
     return hi.map((val,i)=>(val-lo[i]).toFixed(1)).join(' × ');
 }
 
+// Only the preview gets a metal hook. Show the plate level, as printed,
+// so its slot, the two saddles and the wire share a common frame.
+function closeUp() {
+    if (!detail) return null;
+    if (detail==='双脚') return display.filter(m=>m.name==='左脚' || m.name==='右脚');
+    if (detail!=='脖卡') return [palmUp(display.find(part=>part.name===detail))];
+    const plate=display.find(m=>m.hook);
+    const positions=printPositions(plate);
+    const r=neckRadius(settings.body.scale);
+    const origin=neckPoint(...display[0].neckCenter,-plateSeat.tilt);
+    origin[2]+=plateSeat.shoulder*r;
+    for (let i=0;i<positions.length;i++) positions[i]-=origin[i%3];
+    const view=[{...plate,positions}];
+    if (hookPhase!=='bare') view.push(hookGauge(plate.hook,r,hookPhase));
+    return view;
+}
+
+// For a loose plate show its footprint on the bed. A posed limb
+// keeps its pose in the viewer and its upright dimensions in the label.
+function singlePart(index,posed=false) {
+    const part=parts[index];
+    if (part.hook) return {...part,positions:printPositions(part)};
+    return posed ? display[index] : part;
+}
+
 function renderParts(reset) {
     const index=Number(el('output').value);
     display=mode==='fit' ? pose(parts,settings.fit) : parts;
-    const closeup=focusedHand ? palmUp(display.find(part=>part.name===focusedHand)) : null;
+    const closeup=closeUp();
     if (reset) {
         focusLabels();
         el('explode').setAttribute('aria-pressed','false');
@@ -2642,10 +3032,14 @@ function renderParts(reset) {
         el('inspect').textContent=isolated ? '返回全貌' : '单件查看';
         el('inspect').setAttribute('aria-pressed',String(isolated));
     }
-    viewer.setModel(closeup ? [closeup] : isolated ? [display[index]] : display,reset);
+    const model=isolated ? [singlePart(index,true)] : display;
+    viewer.setModel(closeup || model,reset);
     if (reset) {
-        viewer.highlight(isolated || closeup ? -1 : index);
-        setView(mode==='fit' && !isolated ? 'iso' : 'front');
+        const hasHook=detail==='脖卡' && hookPhase!=='bare';
+        viewer.highlight(hasHook ? 1 : isolated || closeup ? -1 : index);
+        if (detail==='双脚') setView('feet');
+        else if (detail==='脖卡' || (isolated && parts[index].hook)) setView(hasHook ? 'hook' : 'plate');
+        else setView(mode==='fit' && !isolated ? 'iso' : 'front');
     }
     updateDimensions(closeup);
 }
@@ -2654,13 +3048,15 @@ function rebuild(reset=false,quick=false,resetView=reset) {
     cancelAnimationFrame(pending);
     pending=0;
     draft=quick && mode!=='fit';
-    if (mode==='head') parts=makeHead(settings.head,draft);
+    if (mode==='head') parts=makeHead({...settings.head,neckType:settings.body.neckType},draft);
     else if (mode==='body') parts=makeBody(settings.body,draft);
     else if (reset) parts=makeAssembly(settings);
-    if (reset) {
+    if (reset || el('output').options.length!==parts.length+1) {
+        const index=reset ? -1 : Number(el('output').value);
         isolated=false;
         el('output').replaceChildren(new Option('全部零件（'+parts.length+' 件）','-1'));
         parts.forEach((part,i)=>el('output').add(new Option(part.name,String(i))));
+        if (index>=0 && index<parts.length) el('output').value=String(index);
     }
     renderParts(resetView);
 }
@@ -2668,24 +3064,36 @@ function rebuild(reset=false,quick=false,resetView=reset) {
 function updateDimensions(closeup) {
     const p=settings[mode];
     const index=Number(el('output').value);
-    const name=closeup ? focusedHand+' · 放大预览' : index===-1 ? partNames[mode]+' · '+parts.length+' 件' : parts[index].name;
+    let name=index===-1 ? partNames[mode]+' · '+parts.length+' 件' : parts[index].name;
+    if (closeup) name=detail+' · 放大预览';
+    if (detail==='脖卡' && hookPhase!=='bare') name='脖卡 · 挂钩仅作示意';
     el('title').textContent='1/'+Math.round(1/p.scale)+'  '+name;
     el('layHead').hidden=index<0 ? !parts.some(part=>part.printNormal) : !parts[index].printNormal;
     updateReading();
-    const measure=closeup ? [closeup] : index<0 ? display : [parts[index]];
-    el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+'宽 × 深 × 高　'+dimensions(measure)+' mm';
+    let measure=display;
+    if (closeup) measure=[closeup[0]];
+    else if (index>=0) measure=[singlePart(index)];
+    const label=detail==='双脚' ? '单脚宽 × 长 × 高' : '宽 × 深 × 高';
+    el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+label+'　'+dimensions(measure)+' mm';
     const {head,body,fit}=settings;
     const socket=neckRadius(mode==='fit' ? fit.scale : head.scale)+head.clearance;
     const ball=neckRadius(mode==='fit' ? fit.scale : body.scale);
     const match=mode==='fit' || head.scale===body.scale;
     el('compat').classList.toggle('warning',!match);
-    el('compat').textContent='颈窝 Ø'+(2*socket).toFixed(1)+' / 颈球 Ø'+(2*ball).toFixed(1)
-        +' mm　'+(match ? '头身同分' : '试装可按同一分数预览');
+    const joint=body.neckType ? 'S 钩脖卡' : '颈窝 Ø'+(2*socket).toFixed(1)+' / 颈球 Ø'+(2*ball).toFixed(1)+' mm';
+    el('compat').textContent=joint+'　'+(match ? '头身同分' : '试装可按同一分数预览');
 }
 
 function updateReading() {
     const group=groups[mode][selectedGroup[mode]];
-    el('reading').textContent=group.measure ? group.measure(settings[mode],parts[0]) : '';
+    const p=settings[mode];
+    if (group.connectors && p.neckType) {
+        const spec=hookSpec(p);
+        el('reading').textContent='长孔　'+spec.length.toFixed(2)+' × '+spec.opening.toFixed(2)+' mm';
+    } else if (group.detail==='双脚') {
+        const foot=parts.find(m=>m.name==='左脚');
+        el('reading').textContent='单脚宽 × 长 × 高　'+dimensions([foot])+' mm';
+    } else el('reading').textContent=group.measure ? group.measure(p,parts[0]) : '';
 }
 
 // The close-up is a display copy. Leave the wrist, pin and export
@@ -2713,14 +3121,7 @@ function handControls(group,fields) {
         const header=document.createElement('div'), choices=document.createElement('div');
         header.className='row handLabel';
         header.textContent=label;
-        const focus=document.createElement('button');
-        focus.className='text';
-        focus.dataset.hand=label;
-        focus.onclick=()=>{
-            focusedHand=focusedHand===label ? '' : label;
-            renderParts(true);
-        };
-        header.append(focus);
+        header.append(focusButton(label));
         choices.id=key;
         choices.className='handChoices';
         choices.setAttribute('role','group');
@@ -2732,8 +3133,9 @@ function handControls(group,fields) {
             button.dataset.gesture=i;
             button.setAttribute('aria-label',label+' · '+name);
             button.onclick=()=>{
-                const reset=focusedHand!==label;
-                focusedHand=label;
+                const reset=detail!==label;
+                detail=label;
+                isolated=false;
                 settings.body[key]=i;
                 mark(key,'gesture',i);
                 rebuild(false,false,reset);
@@ -2746,11 +3148,68 @@ function handControls(group,fields) {
     focusLabels();
 }
 
+function focusButton(label) {
+    const button=document.createElement('button');
+    button.className='text';
+    button.dataset.detail=label;
+    button.onclick=()=>{
+        detail=detail===label ? '' : label;
+        isolated=false;
+        renderParts(true);
+    };
+    return button;
+}
+
 function focusLabels() {
-    for (const b of el('fields').querySelectorAll('[data-hand]')) {
-        b.textContent=focusedHand===b.dataset.hand ? '结束放大' : '放大'+b.dataset.hand;
-        b.setAttribute('aria-pressed',String(focusedHand===b.dataset.hand));
+    for (const b of el('fields').querySelectorAll('[data-detail]')) {
+        b.textContent=detail===b.dataset.detail ? '结束放大' : '放大'+b.dataset.detail;
+        b.setAttribute('aria-pressed',String(detail===b.dataset.detail));
     }
+    if (el('phases')) mark('phases','phase',detail==='脖卡' ? hookPhase : '');
+}
+
+function neckControls(group,fields,p) {
+    const choices=document.createElement('div');
+    choices.id='connectors';
+    choices.className='bar';
+    choices.setAttribute('role','group');
+    choices.setAttribute('aria-label','颈部连接方式');
+    group.connectors.forEach((name,i)=>{
+        const button=document.createElement('button');
+        button.dataset.connector=i;
+        button.textContent=name;
+        button.onclick=()=>{
+            if (p.neckType===i) return;
+            p.neckType=i;
+            detail=i ? '脖卡' : '';
+            hookPhase='bare';
+            edit(group);
+            rebuild(false,false,true);
+        };
+        choices.append(button);
+    });
+    fields.append(choices);
+    mark('connectors','connector',p.neckType);
+    if (!p.neckType) return;
+    el('instructions').textContent='外宽量挂钩最宽处，线径量金属丝。装头时将脖卡移入同分头壳，浅槽朝上。青色挂钩需另配。';
+    const phases=document.createElement('div');
+    phases.id='phases';
+    phases.className='bar';
+    phases.setAttribute('role','group');
+    phases.setAttribute('aria-label','挂钩安装示意');
+    for (const [phase,name] of [['bare','仅脖卡'],['feed','穿入'],['turn','转 90°'],['seat','落槽']]) {
+        const button=document.createElement('button');
+        button.textContent=name;
+        button.dataset.phase=phase;
+        button.onclick=()=>{
+            hookPhase=phase;
+            detail='脖卡';
+            isolated=false;
+            renderParts(true);
+        };
+        phases.append(button);
+    }
+    fields.append(phases);
 }
 
 function edit(group) {
@@ -2778,7 +3237,23 @@ function edit(group) {
     fields.replaceChildren();
     el('instructions').textContent=group.hint;
     if (group.choices) return handControls(group,fields);
-    for (const [key,label,min,max,initial,unit='%',step=1] of group.fields) {
+    if (group.connectors) {
+        neckControls(group,fields,p);
+        if (!p.neckType) return;
+    }
+    if (group.detail || group.connectors) {
+        const row=document.createElement('div');
+        row.className='row handLabel';
+        row.textContent=group.detail ? '双脚尺寸' : '挂钩尺寸';
+        row.append(focusButton(group.detail || '脖卡'));
+        fields.append(row);
+        focusLabels();
+    }
+    for (const [key,label,low,high,initial,unit='%',step=1] of group.fields) {
+        if (key==='neckType') continue;
+        const hardware=key==='hookWidth' || key==='hookWire';
+        const mm=value=>hardware ? hookSize(value,p.scale) : value;
+        const min=mm(low), max=mm(high);
         const row=document.createElement('div');
         row.className='param';
         row.innerHTML='<label></label><input type="range"><span class="amount"><input type="number"></span>';
@@ -2795,19 +3270,22 @@ function edit(group) {
             slider.style.setProperty('--value',(slider.valueAsNumber-min)/(max-min)*100+'%');
         }
         function change(quick=false) {
-            p[key]=slider.valueAsNumber;
+            // Keep the reference size within range when a rounded
+            // millimetre endpoint is converted back to the 1/3 scale.
+            const value=slider.valueAsNumber;
+            p[key]=hardware ? Math.max(low,Math.min(high,value*13.2/neckRadius(p.scale))) : value;
             fill();
             showShape();
             if (quick) {
                 if (!pending) pending=requestAnimationFrame(()=>rebuild(false,true));
             } else rebuild();
         }
-        slider.value=p[key];
+        slider.value=mm(p[key]);
         fill();
         // Lower the sampling density only while scrubbing a slider.
         slider.oninput=()=>change(true);
         slider.onchange=()=>change();
-        slider.ondblclick=()=>{ slider.value=initial; change(); };
+        slider.ondblclick=()=>{ slider.value=mm(initial); change(); };
         number.onchange=()=>{
             if (!number.value) return fill();
             slider.value=number.value;
@@ -2822,18 +3300,20 @@ function edit(group) {
 function openGroup(index) {
     selectedGroup[mode]=index;
     mark('groups','group',index);
-    edit(groups[mode][index]);
+    const group=groups[mode][index];
+    detail=group.detail || (group.connectors && settings.body.neckType ? '脖卡' : '');
+    edit(group);
 }
 
 function loadMode(next) {
-    focusedHand='';
     mode=next;
     if (mode==='fit' && settings.body.scale===settings.head.scale) settings.fit.scale=settings.body.scale;
     mark('modes','mode',mode);
     mark('sizes','size',Math.round(1/settings[mode].scale));
     el('partTitle').textContent=mode==='fit' ? '关节试装' : partNames[mode]+'参数';
     el('groups').hidden=mode==='fit';
-    el('exportHint').textContent=mode==='fit' ?
+    el('exportHint').textContent=mode==='head' && settings.body.neckType ?
+        '头壳已配 S 钩座。脖卡随身体导出，请选同一分数。' : mode==='fit' ?
         '按同一分数导出分件，姿势仅供预览。请选择空盘并检查朝向与支撑。' :
         '请选空盘并检查朝向与支撑。盘面不足时，可选择单件导入。';
     el('groups').replaceChildren();
@@ -2842,12 +3322,13 @@ function loadMode(next) {
         button.textContent=group.name;
         button.dataset.group=i;
         button.onclick=()=>{
-            if (focusedHand && selectedGroup[mode]!==i) {
-                focusedHand='';
-                renderParts(true);
-            }
+            if (selectedGroup[mode]===i) return;
+            const previous=detail;
             openGroup(i);
-            updateReading();
+            if (previous || detail) {
+                isolated=false;
+                renderParts(true);
+            } else updateReading();
         };
         el('groups').append(button);
     });
@@ -2859,6 +3340,8 @@ for (const button of el('sizes').children) button.onclick=()=>{
     const size=button.dataset.size;
     settings[mode].scale=1/Number(size);
     mark('sizes','size',size);
+    const group=groups[mode][selectedGroup[mode]];
+    if (group.connectors) edit(group);
     rebuild(true);
 };
 el('reset').onclick=()=>{ settings[mode]=defaults(mode); loadMode(mode); };
@@ -2880,8 +3363,8 @@ el('explode').onclick=()=>{
 };
 el('output').onchange=()=>{
     const index=Number(el('output').value);
-    if (focusedHand) {
-        focusedHand='';
+    if (detail) {
+        detail='';
         isolated=false;
         renderParts(true);
     } else if (isolated) {
@@ -2935,7 +3418,7 @@ function send(cmd) {
         const flat=el('flat').checked;
         window.orca.postMessage({cmd,parts:chosen.map(part=>({
             name:part.name,
-            positions:encode(flat ? printPositions(part) : part.positions),
+            positions:encode(printPositions(part,flat)),
             indices:encode(part.indices)
         }))});
     } catch (error) {

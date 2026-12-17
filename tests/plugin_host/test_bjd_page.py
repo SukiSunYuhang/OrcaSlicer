@@ -111,13 +111,15 @@ class BjdPageTest(unittest.TestCase):
         body = [(87.61, 70.21), (98.87, 67.98)]
         for pair in [(42.98, 32), (20.44, 20.81), (32.05, 31.09), (45.73, 49.02), (29.08, 30.13), (35.81, 38.37)]:
             body.extend((pair, pair))
-        feet_and_head = [(29.7, 70.63)] * 2 + [(64.7, 60.92), (54.41, 46.4)]
-        hands = [(23.97, 38.73), (26.09, 34.30), (30.46, 32.27), (37.70, 42.97), (26.66, 32.00)]
-        for left in hands:
-            for right in hands:
-                with self.subTest(left=left, right=right):
-                    footprint = self.check_layout(body + [left, right] + feet_and_head)
-                    self.assertLessEqual(max(footprint), 250)
+        feet = [(30.12, 69.62)] * 2
+        head = [(64.7, 60.92), (54.41, 46.4)]
+        hands = [(23.97, 38.73), (26.09, 34.30), (30.45, 32.27), (37.70, 42.97), (26.66, 32.00)]
+        for plate in [[], [(21.99, 15.97)]]:
+            for left in hands:
+                for right in hands:
+                    with self.subTest(plate=plate, left=left, right=right):
+                        footprint = self.check_layout(body + [left, right] + feet + plate + head)
+                        self.assertLessEqual(max(footprint), 250)
 
     def check_layout(self, sizes):
         meshes = [SimpleNamespace(width=w, depth=d) for w, d in sizes]
