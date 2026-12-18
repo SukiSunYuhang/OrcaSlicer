@@ -1,4 +1,4 @@
-# BJD 生成器 1.5.0
+# BJD 生成器 1.6.0
 
 在支持 Pages 插件的 Snapmaker Orca 中打开 **File → Plugins → Install local plugin**，选择 [bjd_generator.py](bjd_generator.py)。启用插件和页面能力后，从顶栏打开「BJD 生成器」。
 

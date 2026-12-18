@@ -104,6 +104,21 @@ class BjdPageTest(unittest.TestCase):
         self.assertTrue(abs(boxes[0][0] - boxes[1][0]) >= 15 or abs(boxes[0][1] - boxes[1][1]) >= 17)
         self.assertEqual(reply["footprint"], (abs(boxes[0][0] - boxes[1][0]) + 4, abs(boxes[0][1] - boxes[1][1]) + 6))
 
+    def test_magnetic_head_and_replacement_ears_export_independent_objects(self):
+        for style in ("猫耳", "兔耳"):
+            ears = ["左" + style, "右" + style]
+            for names in (["头壳", "头盖"] + ears, ears):
+                with self.subTest(parts=names):
+                    reply = self.ask(cmd="save", parts=[tetrahedron(name) for name in names])
+                    self.assertTrue(reply["ok"], reply)
+                    folder = Path(reply["folder"])
+                    self.assertEqual(reply["files"], [f"{i:02}-{name}.stl" for i, name in enumerate(names, 1)])
+                    with ZipFile(folder / reply["project"]) as archive:
+                        model = ET.fromstring(archive.read("3D/3dmodel.model"))
+                    objects = model.findall("{*}resources/{*}object")
+                    self.assertEqual([obj.get("name") for obj in objects], names)
+                    self.assertEqual(len(model.findall("{*}build/{*}item")), len(names))
+
     def test_3mf_materials_reuse_each_tint_without_changing_stl_geometry(self):
         original = self.ask(cmd="save", parts=[tetrahedron()])
         parts = [tetrahedron("下身"), dict(tetrahedron(), color="#1a009f"), dict(tetrahedron("头盖"), color="#1A009F")]
@@ -143,6 +158,11 @@ class BjdPageTest(unittest.TestCase):
                 with self.subTest(plate=plate, ears=ears):
                     parts = body + [hands[0]] * 2 + feet + plate + [(shell, 60.92), (cap, 46.4)]
                     self.assertLessEqual(max(self.check_layout(parts)), 250)
+
+            for ears, width in [("cat", 17.22), ("rabbit", 26.64)]:
+                with self.subTest(plate=plate, detachable=ears):
+                    parts = body + [hands[0]] * 2 + feet + plate + [(54.59, 60.92), (54.41, 46.40)]
+                    self.assertLessEqual(max(self.check_layout(parts + [(width, 14.78)] * 2)), 250)
 
     def check_layout(self, sizes):
         meshes = [SimpleNamespace(width=w, depth=d) for w, d in sizes]

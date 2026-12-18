@@ -10,8 +10,8 @@ const code = ['options', 'head', 'body', 'assembly'].map(id => {
     const start = '<script id="bjd-' + id + '">';
     return plugin.split(start)[1].split('</script>')[0];
 }).join('\n');
-const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor} =
-    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor})');
+const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, earMagnetSpec, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor} =
+    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, earMagnetSpec, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor})');
 
 function inspect({name, positions: p, indices}) {
     const count = p.length / 3;
@@ -80,7 +80,7 @@ for (const [mode, make, count, heights, denominator] of [
 
     test(mode + ' controls deform the exported mesh individually', () => {
         for (const group of groups[mode]) {
-            const settings = group.connectors ? {...base,neckType:1} : group.ears ? {...base,earType:1} : base;
+            const settings = group.connectors ? {...base,neckType:1} : group.ears ? {...base,earType:2,earMount:1} : base;
             const original = make(settings);
             for (const [key,,min,max] of group.fields) {
                 const tweaked = make({...settings, [key]:settings[key]===max ? min : max});
@@ -286,17 +286,38 @@ test('upper and lower lip thickness and contours act on opposite sides of the mo
     assert.ok(delta(.21,-18.9)<-.25 && delta(2.33,-18.4)>.06 && delta(-2.33,-18.4)>.06);
 });
 
-test('the two recessed nostrils retain their lining as depth and alar width change', () => {
-    const face = edits => makeHead({...defaults('head'), ...edits})[0];
-    const shallow = face({nostrilDepth:50}), deep = face({nostrilDepth:150});
-    const narrow = face({alarWidth:85}), wide = face({alarWidth:115});
-    for (const sign of [-1,1]) {
-        const a=crossings(shallow,1,-10.22,sign*1.51), b=crossings(deep,1,-10.22,sign*1.51);
-        assert.ok(b[0]-a[0]>.55 && b[1]-b[0]>5);
-        assert.equal(a[1],b[1]);
-        const wing = m => crossings(m,1,-9.51,sign*2.62)[0];
-        assert.ok(wing(narrow)-wing(wide)>.7);
-        assert.ok(crossings(deep,1,-9.1,sign*.53)[0]<b[0]-2);
+test('natural nose and lips keep the 1.4 sections and can approach the reference separately', () => {
+    const sample = edits => {
+        const [face] = makeHead({...defaults('head'),...edits});
+        return [[.53,-9.10],[1.61,-10.64],[2.62,-9.51],[1.19,-14.83],[.23,-15.92],[.31,-17.67],[.23,-18.81]]
+            .map(([x,z])=>crossings(face,1,z,x)[0]);
+    };
+    const classic=sample({});
+    const previous=[-17.43991,-14.76709,-14.92616,-15.19853,-14.85425,-13.91883,-12.11981];
+    previous.forEach((y,i)=>assert.ok(Math.abs(classic[i]-y)<.001));
+    const nose=sample({noseBlend:100}), lips=sample({lipBlend:100});
+    const both=sample({noseBlend:100,lipBlend:100}), mid=sample({noseBlend:50,lipBlend:50});
+    assert.ok(nose[2]<classic[2]-.7 && lips[6]<classic[6]-.7);
+    assert.deepEqual(nose.slice(3),classic.slice(3));
+    assert.deepEqual(lips.slice(0,3),classic.slice(0,3));
+    for (const i of [2,4,6]) {
+        assert.ok(Math.min(both[i],classic[i])<mid[i] && mid[i]<Math.max(both[i],classic[i]));
+    }
+});
+
+test('both nose profiles retain two recessed nostrils and their inner lining', () => {
+    for (const [noseBlend,x,z] of [[0,1.61,-10.64],[100,1.41,-10.14]]) {
+        const face=edits=>makeHead({...defaults('head'),noseBlend,...edits})[0];
+        const shallow=face({nostrilDepth:50}), deep=face({nostrilDepth:150});
+        const narrow=face({alarWidth:85}), wide=face({alarWidth:115});
+        for (const sign of [-1,1]) {
+            const a=crossings(shallow,1,z,sign*x), b=crossings(deep,1,z,sign*x);
+            assert.ok(b[0]-a[0]>.7 && b[1]-b[0]>5);
+            assert.equal(a[1],b[1]);
+            const wing = m => crossings(m,1,-9.51,sign*2.62)[0];
+            assert.ok(wing(narrow)-wing(wide)>.7);
+            assert.ok(crossings(deep,1,-9.1,sign*.53)[0]<b[0]-2);
+        }
     }
 });
 
@@ -363,6 +384,90 @@ test('printable ear lengths and splay angles work on each attachment and fit the
         assert.ok(extent(spread,0)>extent(long,0)+3);
         assert.ok(bytes(body)+bytes(spread)<=12*1024*1024);
         assert.deepEqual(spread.map(inspect),[-4,2]);
+    }
+});
+
+test('magnetic cats and rabbits share a cap, even when length and splay change', () => {
+    for (const scale of [1/6,1/4,1/3]) {
+        const p={...defaults('head'),scale,earMount:1};
+        const cat=makeHead({...p,earType:2,earAngle:18,earLength:80});
+        const rabbit=makeHead({...p,earType:3,earAngle:-12,earLength:125});
+        assert.deepEqual(cat.map(m=>m.name),['头壳','头盖','左猫耳','右猫耳']);
+        assert.deepEqual(rabbit.map(m=>m.name),['头壳','头盖','左兔耳','右兔耳']);
+        for (const i of [0,1]) {
+            assert.deepEqual(cat[i].positions,rabbit[i].positions);
+            assert.deepEqual(cat[i].indices,rabbit[i].indices);
+        }
+        for (const i of [2,3]) {
+            assert.deepEqual(cat[i].earFrame,rabbit[i].earFrame);
+            assert.deepEqual(cat[i].earSeat,rabbit[i].earSeat);
+            assert.ok(extent([rabbit[i]],2)>extent([cat[i]],2)+10);
+        }
+        assert.deepEqual(cat.map(inspect),[-4,2,2,2]);
+        assert.deepEqual(rabbit.slice(2).map(inspect),[2,2]);
+    }
+    for (const earType of [0,1]) {
+        const p={...defaults('head'),earType};
+        assert.deepEqual(makeHead({...p,earMount:1}),makeHead(p));
+    }
+});
+
+test('ear seats have coaxial blind bores, a keyed flat and a level print surface', () => {
+    for (const [scale,diameter,thickness,gap,d,t] of [
+        [1/4,3,1,.1,3,1], [1/6,2,.5,.05,2,.5], [1/6,8,3,.2,4,2], [1/4,8,3,.2,6,2.5], [1/3,8,3,.2,8,3]
+    ]) {
+        const p={...defaults('head'),earType:3,earMount:1,scale,magnetDiameter:diameter,magnetThickness:thickness,magnetGap:gap};
+        const spec=earMagnetSpec(p);
+        const r=d/2+gap, depth=t+.05;
+        assert.equal(spec.bore,2*r);
+        assert.equal(spec.depth,depth);
+        const [,cap,...ears]=makeHead(p);
+        const equal=(a,b)=>assert.ok(Math.abs(a-b)<.0001,a+' ≠ '+b);
+        for (const ear of ears) {
+            const frame=ear.earFrame;
+            const foot={...ear,positions:printPositions(ear)};
+            const crown={...cap,positions:printPositions({...cap,earFrame:frame})};
+            assert.equal(inspect(foot),2);
+            const z=foot.positions.filter((_,i)=>i%3===2);
+            const floor=Math.min(...z);
+            assert.ok(z.filter(v=>v===floor).length>80);
+            // Project the nominal seating centre, independently of both hole meshes.
+            const [x,y,top]=frame.map(axis=>axis.reduce((a,v,i)=>a+v*ear.earSeat.origin[i],0));
+            const at=(m,r,a)=>crossings(m,2,x+r*Math.cos(a),y+r*Math.sin(a));
+            for (const a of [.13,1.48,2.62,3.29,4.67,5.91]) {
+                const bottom=at(crown,r-.02,a), roof=at(foot,r-.02,a);
+                equal(bottom.at(-1),top-depth);
+                equal(roof[0],top+.08+depth);
+                assert.ok(bottom.at(-1)-bottom.at(-2)>.85 && roof[1]-roof[0]>.85);
+                equal(at(crown,r+.28,a).at(-1),top);
+                equal(at(foot,r+.28,a)[0],top+.08);
+            }
+            // A horizontal section through the D-key: the rear flat
+            // stops short of the circular arc and has room to slide on.
+            const mid=top-.55*neckRadius(scale)/9;
+            const key=crossings(crown,1,mid,x+.012);
+            const hole=crossings(foot,1,mid,x+.012);
+            assert.ok((y-key[0])-(key.at(-1)-y)>.4);
+            assert.ok(Math.abs(key[0]-hole[1]-.20)<.012);
+            assert.ok(Math.abs(hole.at(-2)-key.at(-1)-.20)<.012);
+        }
+    }
+});
+
+test('loose ears follow the assembled head without changing the stored print meshes', () => {
+    const head={...defaults('head'),earType:3,earMount:1};
+    const fit={...defaults('fit'),turn:42};
+    for (const neckType of [0,1]) {
+        const parts=makeAssembly({head,body:{...defaults('body'),neckType},fit});
+        assert.equal(parts.length,22+neckType);
+        assert.ok(parts.reduce((n,m)=>n+m.positions.byteLength+m.indices.byteLength,0)<=12*1024*1024);
+        const saved=parts.slice(-2).map(m=>printPositions(m)), turned=pose(parts,fit);
+        for (let i=0;i<2;i++) {
+            const ear=parts.at(i-2);
+            assert.deepEqual(ear.joints,parts.at(-3).joints);
+            assert.notEqual(ear.positions[0],turned.at(i-2).positions[0]);
+            assert.deepEqual(printPositions(ear,false),saved[i]);
+        }
     }
 });
 
