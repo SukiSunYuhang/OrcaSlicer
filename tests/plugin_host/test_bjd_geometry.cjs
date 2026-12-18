@@ -10,8 +10,8 @@ const code = ['options', 'head', 'body', 'assembly'].map(id => {
     const start = '<script id="bjd-' + id + '">';
     return plugin.split(start)[1].split('</script>')[0];
 }).join('\n');
-const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge} =
-    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge})');
+const {groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor} =
+    vm.runInThisContext(code + '\n;({groups, defaults, makeHead, makeBody, makeAssembly, pose, printPositions, neckRadius, neckPoint, plateSeat, hookGauge, palette, rgb, hexColor, parseColor})');
 
 function inspect({name, positions: p, indices}) {
     const count = p.length / 3;
@@ -476,4 +476,146 @@ test('one plate moves from the open neck to the skull ledge and turns with the h
         assert.deepEqual(moved[0].positions,parts[0].positions);
         for (const i of [18,19,20]) assert.notEqual(moved[i].positions[0],parts[i].positions[0]);
     }
+});
+
+test('palette colours round trip through RGB and pasted hex values', () => {
+    assert.deepEqual(palette.map(([name])=>name),['纯白','MIA 白','MIA 粉','粉白','黄白','普肌','浅烧','咖啡','烧肌']);
+    assert.equal(new Set(palette.map(([,hex])=>hex)).size,palette.length);
+    for (const [,hex] of palette) {
+        assert.equal(parseColor(hex),hex);
+        assert.equal(hexColor(rgb(hex)),hex);
+    }
+    assert.equal(parseColor(' 0a0Bff '),'#0A0BFF');
+    assert.equal(hexColor([0,1,255]),'#0001FF');
+    for (const bad of ['','aaa','#ABCDEF00','0xFF00ff','#GG0000','#ab cde'])
+        assert.equal(parseColor(bad),null);
+    const parts=makeAssembly({head:defaults('head'),body:{...defaults('body'),neckType:1},fit:defaults('fit')});
+    const posed=pose(parts,{...defaults('fit'),turn:18,sit:90});
+    assert.deepEqual(posed.filter(m=>m.isHead).map(m=>m.name),['头壳','头盖']);
+    assert.equal(posed.filter(m=>!m.isHead).length,19);
+});
+
+test('leg lengths move the knee and hip independently of the ankle and the opposite segment', () => {
+    for (const scale of [1/3,1/4,1/6]) {
+        const p={...defaults('body'),scale,height:95,legLength:109};
+        const unit=3*scale*.95, body=makeBody(p);
+        for (const [thighLength,calfLength] of [[115,100],[100,85],[85,115]]) {
+            const edited=makeBody({...p,thighLength,calfLength});
+            const [lower,upper,hip]=edited[12].joints.map(j=>j.center[2]);
+            const knee=(lower+upper)/2, ankle=27*unit, factor=unit*1.09/100;
+            assert.ok(Math.abs(hip-knee-146*thighLength*factor)<1e-5);
+            assert.ok(Math.abs(knee-ankle-142*calfLength*factor)<1e-5);
+            assert.deepEqual(edited[16].positions,body[16].positions);
+            assert.deepEqual(edited[17].positions,body[17].positions);
+            assert.ok(pointsOnSphere(edited[8],edited[8].joints[0].center,21.2*unit)>1000);
+            for (const [index,length] of [[8,thighLength],[12,calfLength]]) {
+                const delta=extent([edited[index]],2)-extent([body[index]],2);
+                const expected=(index===8 ? 146 : 142)*(length-100)*factor;
+                assert.ok(Math.abs(delta-expected)<.001);
+            }
+        }
+    }
+});
+
+test('leg slider previews match the printable parts without moving the saved body', () => {
+    const p={...defaults('body'),neckType:1,hips:107,legLength:110,footLength:94};
+    const body=makeBody(p);
+    const lower=body[1].positions.slice();
+    for (const [thighLength,calfLength] of [[85,90],[112,115],[100,100]]) {
+        const edit={...p,thighLength,calfLength,thighWidth:115,calfWidth:85};
+        const preview=makeBody(edit,false,body);
+        const output=makeBody(edit);
+        const expected=[1,8,9,10,11,12,13,16,17].map(i=>output[i]);
+        assert.deepEqual(preview.map(m=>m.name),expected.map(m=>m.name));
+        for (const [i,part] of preview.entries()) {
+            assert.deepEqual(part.indices,expected[i].indices);
+            assert.equal(part.positions.length,expected[i].positions.length);
+            // Translating the pelvis after the Float32 conversion can
+            // round its height differently by one unit in the last place.
+            assert.ok(part.positions.every((v,j)=>Math.abs(v-expected[i].positions[j])<.00005),part.name);
+        }
+        assert.deepEqual(body[1].positions,lower);
+    }
+});
+
+test('local girth edits preserve the ball, sockets, joint passages and the rest of the doll', () => {
+    const p=defaults('body'), base=makeBody(p);
+    for (const [key,index] of [['thighWidth',8],['calfWidth',12]]) {
+        for (const value of [85,115]) {
+            const edited=makeBody({...p,[key]:value});
+            for (const [i,m] of edited.entries()) {
+                if (i!==index && i!==index+1) {
+                    assert.deepEqual(m.positions,base[i].positions,m.name);
+                    continue;
+                }
+                const v=m.positions, original=base[i].positions;
+                assert.deepEqual(m.indices,base[i].indices);
+                assert.deepEqual(m.joints,base[i].joints);
+                const mid=index===8 ? 255.16 : 98.34;
+                const width=part=>{
+                    const hits=crossings(part,0,.04,mid);
+                    assert.equal(hits.length,4);
+                    return hits.at(-1)-hits[0];
+                };
+                assert.ok((width(m)-width(base[i]))*Math.sign(value-100)>3);
+                const limits=index===8 ? [187,300] : [36,150];
+                for (let j=0;j<v.length;j+=3) {
+                    assert.equal(v[j+2],original[j+2]);
+                    if (v[j+2]<limits[0] || v[j+2]>limits[1]) {
+                        assert.equal(v[j],original[j]);
+                        assert.equal(v[j+1],original[j+1]);
+                    }
+                }
+            }
+        }
+    }
+});
+
+test('pelvis has a rounded rear rim and a smooth transition into the waist', () => {
+    const lower=makeBody(defaults('body'))[1];
+    const preview=makeBody(defaults('body'),true)[1];
+    assert.deepEqual(preview.positions,lower.positions);
+    assert.deepEqual(preview.indices,lower.indices);
+    checkSize(lower,[98.87,67.98,103.32],.02);
+
+    const center=[25.6,0,315];
+    assert.ok(pointsOnSphere(lower,center,21.5)>700);
+    // Follow the outer lip at a fixed radius from the joint axis.
+    const rim=t=>crossings(lower,2,center[0]+22.76*Math.sin(t),22.76*Math.cos(t))[0]-center[2];
+    const bottom=rim(.004);
+    assert.ok(bottom>1.6 && bottom<2.2);
+    for (const side of [-1,1]) {
+        let previous=bottom;
+        for (const a of [.24,.48,.72]) {
+            const h=rim(a*side);
+            assert.ok(h>previous+.08 && h-previous<2.5);
+            previous=h;
+        }
+    }
+    // Check one-millimetre sections on each lobe, across the patch join.
+    for (const x of [13.1,16.4,19.1,23.1]) {
+        const y=Array.from({length:24},(_,i)=>crossings(lower,1,329.21+i,x).at(-1));
+        assert.ok(Math.max(...y)>32 && y[6]-y.at(-1)>2);
+        for (let i=0;i<y.length;i++) {
+            const opposite=crossings(lower,1,329.21+i,-x).at(-1);
+            assert.ok(Math.abs(opposite-y[i])<.0001);
+        }
+        for (let i=3;i<y.length;i++) {
+            const change=y[i]-3*y[i-1]+3*y[i-2]-y[i-3];
+            assert.ok(Math.abs(change)<.05);
+        }
+    }
+});
+
+test('the folded thumb clears a wide thigh even when both girth controls are at maximum', () => {
+    const body=makeBody({...defaults('body'),hips:110,shoulders:90,armLength:85,limbWidth:115,thighWidth:115,leftHand:3});
+    // A plane parallel to Z separates every triangle, including the thumb tip.
+    function boundary(part,side) {
+        const v=part.positions;
+        let far=-Infinity;
+        for (let i=0;i<v.length;i+=3)
+            far=Math.max(far,side*(v[i]*Math.cos(.67)-v[i+1]*Math.sin(.67)));
+        return side*far;
+    }
+    assert.ok(boundary(body[14],-1)-boundary(body[8],1)>1);
 });

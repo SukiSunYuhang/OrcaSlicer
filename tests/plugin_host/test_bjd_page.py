@@ -33,6 +33,7 @@ def tetrahedron(name="头壳"):
 
     return {
         "name": name,
+        "color": "#F9EBEA",
         "positions": encoded("<12f", 10, -3, 4, 14, -3, 4, 10, 3, 4, 10, -3, 6),
         "indices": encoded("<12I", 0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3),
     }
@@ -103,6 +104,22 @@ class BjdPageTest(unittest.TestCase):
         self.assertTrue(abs(boxes[0][0] - boxes[1][0]) >= 15 or abs(boxes[0][1] - boxes[1][1]) >= 17)
         self.assertEqual(reply["footprint"], (abs(boxes[0][0] - boxes[1][0]) + 4, abs(boxes[0][1] - boxes[1][1]) + 6))
 
+    def test_3mf_materials_reuse_each_tint_without_changing_stl_geometry(self):
+        original = self.ask(cmd="save", parts=[tetrahedron()])
+        parts = [tetrahedron("下身"), dict(tetrahedron(), color="#1a009f"), dict(tetrahedron("头盖"), color="#1A009F")]
+        reply = self.ask(cmd="save", parts=parts)
+        self.assertTrue(reply["ok"], reply)
+        with ZipFile(Path(reply["folder"]) / reply["project"]) as archive:
+            model = ET.fromstring(archive.read("3D/3dmodel.model"))
+        group = model.find("{*}resources/{*}basematerials")
+        self.assertEqual([base.get("displaycolor") for base in group], ["#F9EBEA", "#1A009F"])
+        objects = model.findall("{*}resources/{*}object")
+        self.assertNotIn(group.get("id"), [obj.get("id") for obj in objects])
+        self.assertEqual([obj.get("pid") for obj in objects], [group.get("id")] * 3)
+        self.assertEqual([obj.get("pindex") for obj in objects], ["0", "1", "1"])
+        stl = (Path(reply["folder"]) / reply["files"][1]).read_bytes()
+        self.assertEqual(stl, (Path(original["folder"]) / original["files"][0]).read_bytes())
+
     def test_mixed_parts_stay_inside_reported_footprint_with_space_for_supports(self):
         self.check_layout([(88, 70), (99, 71), (65, 61), (54, 46)] + [(43, 32), (21, 21), (18, 34), (30, 71)] * 4)
 
@@ -147,6 +164,7 @@ class BjdPageTest(unittest.TestCase):
             [dict(part, indices=base64.b64encode(struct.pack("<12I", *([4] * 12))).decode())],
             [part, dict(part, indices="A" * 64)],
         ]
+        invalid.extend([dict(part, color=color)] for color in (None, 0, "#abc", "#12345g", "#ffffff00", '#fff"/>'))
         for parts in invalid:
             with self.subTest(parts=parts):
                 self.assertFalse(self.ask(cmd="import", parts=parts)["ok"])

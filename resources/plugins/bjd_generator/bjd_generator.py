@@ -2,9 +2,9 @@
 # requires-python = ">=3.12"
 # [tool.orcaslicer.plugin]
 # name = "BJD 生成器"
-# description = "分别设计球关节娃娃的头部与身体，预览分件，保存 STL 和 3MF 或加入当前项目。"
+# description = "设计球关节娃娃的头部和身体，调色并试装，保存 STL 和 3MF 或加入当前项目。"
 # author = "BJD Generator contributors"
-# version = "1.3.0"
+# version = "1.4.0"
 # ///
 
 import base64
@@ -29,6 +29,7 @@ _FACET = struct.Struct("<12fH")
 
 class _Mesh(NamedTuple):
     name: str
+    color: str
     vertices: list[tuple[float, float, float]]
     indices: bytes
     width: float
@@ -44,6 +45,10 @@ def _decode_parts(parts):
         name = part.get("name") if isinstance(part, dict) else None
         if not isinstance(name, str) or not re.fullmatch(r"[\w ()（）+·-]{1,40}", name) or not name.strip():
             raise ValueError("零件名称无效")
+
+        color = part.get("color")
+        if not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            raise ValueError(f"{name} 的颜色应为六位十六进制色值")
 
         buffers = []
         for field in ("positions", "indices"):
@@ -70,7 +75,7 @@ def _decode_parts(parts):
         width, depth = max(xs) - x0, max(ys) - y0
         cx, cy = x0 + width / 2, y0 + depth / 2
         vertices = [(x - cx, y - cy, z - z0) for x, y, z in points]
-        meshes.append(_Mesh(name, vertices, indices, width, depth))
+        meshes.append(_Mesh(name, color.upper(), vertices, indices, width, depth))
     return meshes
 
 
@@ -157,8 +162,17 @@ def _write_3mf(path, meshes):
         archive.writestr("_rels/.rels", _RELATIONSHIPS)
         with archive.open("3D/3dmodel.model", "w") as xml:
             xml.write(b'<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>')
+            # One core material group carries the preview colours. Keep object
+            # IDs and the build layout independent of the selected palette.
+            group = len(meshes) + 1
+            colors = list(dict.fromkeys(mesh.color for mesh in meshes))
+            xml.write(f'<basematerials id="{group}">'.encode())
+            for color in colors:
+                xml.write(f'<base name="BJD {color}" displaycolor="{color}"/>'.encode())
+            xml.write(b"</basematerials>")
             for i, mesh in enumerate(meshes, 1):
-                xml.write(f'<object id="{i}" type="model" name="{mesh.name}"><mesh><vertices>'.encode())
+                material = colors.index(mesh.color)
+                xml.write(f'<object id="{i}" type="model" name="{mesh.name}" pid="{group}" pindex="{material}"><mesh><vertices>'.encode())
                 xml.write(b"".join(b'<vertex x="%.9g" y="%.9g" z="%.9g"/>\n' % p for p in mesh.vertices))
                 xml.write(b"</vertices><triangles>")
                 xml.write(b"".join(b'<triangle v1="%d" v2="%d" v3="%d"/>\n' % t for t in struct.iter_unpack("<3I", mesh.indices)))
@@ -321,11 +335,51 @@ canvas:active { cursor:grabbing }
 .dims { font-size:12px; font-variant-numeric:tabular-nums; line-height:1.75 }
 .dims strong { display:block; font-size:14px; font-weight:600 }
 .controls { align-self:center; font-size:12px; opacity:.78 }
+.cropped ~ .stage-bottom .controls { display:none }
+.cropped ~ .stage-bottom .dims { color:var(--ink); background:var(--bg); padding:6px 11px; border-radius:9px; opacity:.94 }
 aside { display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--line) }
 .settings { flex:1; min-height:0; overflow-y:auto; padding:18px var(--gutter) 12px }
 h2 { font-size:16px; font-weight:650; gap:8px }
 .text { border:none; color:var(--faint); height:27px; font-size:12px; padding:0 5px; gap:4px; font-weight:450 }
 .text svg { width:15px; height:15px }
+#paletteToggle { height:30px; padding:0 9px; font-size:13px; gap:6px; margin-left:auto }
+#paletteToggle[aria-expanded=true] { border-color:var(--accent); color:var(--accent); background:var(--active) }
+.chip {
+    display:inline-block; flex:none; width:17px; height:17px; border-radius:50%;
+    box-shadow:inset 0 0 0 1px #25383530, 0 1px 2px #0001;
+}
+#palette { margin-top:14px }
+#scope { height:36px }
+#scope label { display:flex; align-items:center; gap:7px; cursor:pointer }
+#syncColors { accent-color:var(--accent); width:16px; height:16px; margin:0 }
+#scopeText { font-size:12px; color:var(--faint) }
+#targets button { padding:0 11px; font-size:13px }
+#swatches {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
+    margin:14px 0 18px;
+}
+#swatches button { justify-content:flex-start; height:47px; font-size:13px; padding:0 6%; font-weight:500 }
+#swatches .chip { height:27px; width:27px }
+#swatches [aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:var(--active); font-weight:650 }
+#colorRow { display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); padding-top:16px; margin-bottom:8px }
+#colorRow label { font-size:12px; color:var(--faint) }
+#picker {
+    appearance:none; -webkit-appearance:none; height:34px; width:43px; border:0; border-radius:7px;
+    padding:0; background:none; cursor:pointer; overflow:hidden;
+}
+#picker::-webkit-color-swatch-wrapper { padding:0 }
+#picker::-webkit-color-swatch { border:1px solid #213d3c36; border-radius:7px }
+#hex {
+    width:94px; height:33px; padding:0 8px; letter-spacing:.3px; font:14px ui-monospace,monospace;
+    border-radius:7px; border:1px solid var(--line); background:var(--bg); user-select:text;
+}
+#hex[aria-invalid=true] { border-color:var(--warn) }
+#hexError { color:var(--warn) }
+#recall { margin-left:auto; padding:0 2px; color:var(--accent) }
+#channels .param { grid-template-columns:35px minmax(0,1fr) 52px; min-height:40px }
+#channels input[type=range] { height:7px; box-shadow:inset 0 0 0 1px #213d3c17 }
+#channels input[type=range]::-webkit-slider-thumb { height:16px; width:16px; border:2px solid var(--bg); background:var(--accent); box-shadow:0 0 0 1px var(--accent) }
+#colorHint { margin-top:10px }
 #sizes { display:flex; gap:8px; margin:13px 0 18px }
 #sizes button { flex:1; height:42px; gap:7px; padding:0 5px }
 #sizes small { color:var(--faint); font-size:12px; font-weight:400 }
@@ -403,9 +457,16 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
     .param { min-height:38px } #groups { margin-bottom:10px } #presets { margin-bottom:8px }
     .export { padding-top:10px; padding-bottom:10px } .export p { margin:6px 0 8px }
 }
+@media (max-height:760px) {
+    #palette { margin-top:8px } #swatches { margin:8px 0 11px; gap:5px }
+    #swatches button { height:38px } #swatches .chip { height:23px; width:23px }
+    #colorRow { padding-top:10px; margin-bottom:3px }
+    #channels .param { min-height:33px } #colorHint { margin-top:6px }
+}
 @media (max-height:650px) {
     .settings { padding-top:7px } .param { min-height:35px } #hint { margin-top:6px }
     #connectors,#phases,.handLabel { margin-bottom:5px }
+    #swatches button { height:34px } #colorHint { margin-top:3px }
     #sizes button { height:34px } #groups button { height:34px }
     .export { padding-top:8px; padding-bottom:8px } .export .hint { line-height:1.45 }
 }
@@ -420,6 +481,13 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
     h1 { font-size:15px; gap:6px } h1 svg { display:none }
     #modes button { min-width:52px; padding:0 5px } #modes svg { display:none }
     .stage .bar button { padding:0 6px } #explode { padding:0 8px }
+}
+@media (max-width:380px) {
+    #groups { gap:4px } #groups button { font-size:13px }
+    #swatches button { gap:5px; font-size:12px } #swatches .chip { width:21px; height:21px }
+    #paletteToggle { padding:0 6px } #colorRow { gap:5px }
+    .stage-bottom { gap:4px } .cropped ~ .stage-bottom .dims { padding:4px 6px }
+    #picker { width:32px } #hex { width:85px }
 }
 </style>
 </head>
@@ -461,17 +529,42 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
         <section class="settings">
             <div class="row">
                 <h2 id="partTitle"></h2>
-                <button id="reset" class="text"><svg viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>恢复默认</button>
+                <button id="paletteToggle" aria-expanded="false" aria-controls="palette">
+                    <span class="chip" id="tint"></span><span id="toggleText">调色盘</span>
+                </button>
+                <button id="reset" class="text"><svg viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg><span id="resetText">恢复默认</span></button>
             </div>
-            <div id="sizes" aria-label="基础尺寸">
-                <button data-size="3">三分 <small>1/3</small></button>
-                <button data-size="4">四分 <small>1/4</small></button>
-                <button data-size="6">六分 <small>1/6</small></button>
+            <div id="shapePanel">
+                <div id="sizes" aria-label="基础尺寸">
+                    <button data-size="3">三分 <small>1/3</small></button>
+                    <button data-size="4">四分 <small>1/4</small></button>
+                    <button data-size="6">六分 <small>1/6</small></button>
+                </div>
+                <div id="groups" aria-label="调整部位"></div>
+                <div id="presets" class="bar" aria-label="造型预设"></div>
+                <div id="fields"></div>
+                <p id="hint" class="hint"><span id="reading"></span><span id="instructions"></span></p>
             </div>
-            <div id="groups" aria-label="调整部位"></div>
-            <div id="presets" class="bar" aria-label="造型预设"></div>
-            <div id="fields"></div>
-            <p id="hint" class="hint"><span id="reading"></span><span id="instructions"></span></p>
+            <section id="palette" aria-label="调色盘" hidden>
+                <div class="row" id="scope">
+                    <label title="勾选后，头部和身体都会使用当前颜色"><input id="syncColors" type="checkbox" checked>头身同色</label>
+                    <span id="scopeText"></span>
+                    <div id="targets" class="bar" role="group" aria-label="单独调色" hidden>
+                        <button data-zone="head"><span class="chip"></span>头部</button>
+                        <button data-zone="body"><span class="chip"></span>身体</button>
+                    </div>
+                </div>
+                <div id="swatches" role="group" aria-label="参考肤色"></div>
+                <div id="colorRow">
+                    <input type="color" id="picker" aria-label="自定义颜色" title="打开系统取色器">
+                    <label for="hex">HEX</label>
+                    <input id="hex" spellcheck="false" autocomplete="off" aria-describedby="hexError" aria-label="十六进制色值">
+                    <button class="text" id="recall" hidden><span class="chip"></span>上次自调</button>
+                </div>
+                <p class="hint" id="hexError" role="alert" hidden>请输入六位色值，例如 #F0F4FE。按 Esc 恢复当前颜色。</p>
+                <div id="channels"></div>
+                <p id="colorHint" class="hint">色卡为屏幕近似色。3MF 记录显示色，STL 只含形状。打印颜色取决于实际材料。</p>
+            </section>
         </section>
         <section class="export">
             <div class="row">
@@ -527,7 +620,7 @@ const groups = {
     ],
     body: [
         {
-            name:'躯干', fields:[
+            name:'躯干', focus:'臀胯', fields:[
                 ['height','体型比例',90,110,100], ['shoulders','肩宽',90,110,100], ['chest','胸部深度',85,115,100],
                 ['waist','腰围',82,118,100], ['hips','胯宽',90,110,100]
             ],
@@ -539,7 +632,19 @@ const groups = {
                 ['armLength','臂长',85,115,100], ['legLength','腿长',85,115,100], ['limbWidth','四肢粗细',85,115,100]
             ],
             shapes:{标准:[100,100,100], 修长:[106,111,92], 短圆:[90,89,108]},
-            hint:'左右同步调节。四肢粗细会同时调整关节球和相配的球窝。'
+            hint:'腿长同步调整大腿和小腿，分段微调请用「腿部」。四肢粗细会同时调整关节球和对应的球窝。'
+        },
+        {
+            name:'腿部', detail:'双腿', fields:[
+                ['thighLength','大腿长度',85,115,100], ['thighWidth','大腿粗细',85,115,100],
+                ['calfLength','小腿长度',85,115,100], ['calfWidth','小腿粗细',85,115,100]
+            ],
+            shapes:{均衡:[100,100,100,100], 长小腿:[96,100,110,94], 丰盈:[100,110,100,105]},
+            measure:p=>{
+                const {thigh,calf}=legLengths(p), unit=3*p.scale*p.height/100;
+                return '髋至膝 '+(thigh*unit).toFixed(1)+' mm　膝至踝 '+(calf*unit).toFixed(1)+' mm';
+            },
+            hint:'长度按站姿关节中心的高度差计算。以「四肢」设置为基准，左右同步微调。粗细只改变腿型，关节尺寸不变。'
         },
         {
             name:'关节', fields:[
@@ -590,6 +695,11 @@ function defaults(mode) {
     for (const {fields} of groups[mode]) for (const [key,,,,value] of fields) p[key]=value;
     return p;
 }
+// Vertical distances to the midpoint of the double knee hinge, before
+// scaling. Overall leg length and the two local edits are multiplicative.
+function legLengths(p) {
+    return {thigh:146*p.legLength*p.thighLength/10000, calf:142*p.legLength*p.calfLength/10000};
+}
 // The neck sets the interface independently of body proportions.
 function neckRadius(scale) {
     return scale===1/3 ? 13.2 : 36*scale;
@@ -626,6 +736,25 @@ function basis(t) {
     const u=1-t;
     return [u*u*u/6,2/3-t*t*(1-.5*t),2/3-u*u*(1-.5*u),t*t*t/6];
 }
+
+// Screen references sampled from published doll resin comparisons.
+// Keep the hex triplets independent of lighting, scale and printable geometry.
+const palette = [
+    ['纯白','#FFFFFF'], ['MIA 白','#F0F4FE'], ['MIA 粉','#FCF2F0'],
+    ['粉白','#F9EBEA'], ['黄白','#F6F1DE'], ['普肌','#F9E2C6'],
+    ['浅烧','#E4BCB2'], ['咖啡','#CBA98C'], ['烧肌','#885F49']
+];
+const baseColor = '#F9EBEA';
+function rgb(hex) {
+    return [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+}
+function hexColor(channels) {
+    return '#'+channels.map(c=>c.toString(16).padStart(2,'0')).join('').toUpperCase();
+}
+function parseColor(input) {
+    const text=input.trim();
+    return /^#?[0-9A-Fa-f]{6}$/.test(text) ? '#'+text.slice(-6).toUpperCase() : null;
+}
 </script>
 <script id="bjd-head">
 // The quarter-scale head is modelled upright, looking along -Y.
@@ -657,7 +786,7 @@ function makeHead(p,draft=false) {
         }
     }
     function finish(name) {
-        const mesh={name,positions:new Float32Array(vertices),indices:new Uint32Array(triangles)};
+        const mesh={name,isHead:true,positions:new Float32Array(vertices),indices:new Uint32Array(triangles)};
         vertices=[];
         triangles=[];
         return mesh;
@@ -1237,12 +1366,13 @@ function makeHead(p,draft=false) {
 <script id="bjd-body">
 // The 1/3 pattern uses millimetres. Only the finished radial clearance is
 // independent of doll size. The neck matches the head across body proportions.
-function makeBody(p,draft=false) {
+function makeBody(p,draft=false,legPreviewBase) {
     const {sqrt, sin, cos, exp, asin, acos, PI, min, max, abs, hypot} = Math;
     const unit = 3*p.scale*p.height/100, gap = p.clearance/unit;
     const bore = p.cord*50/p.height, neck = neckRadius(p.scale)/unit;
     const w = p.limbWidth/100, fullness = (p.chest-100)/15, waist = p.waist/100, hips = p.hips/100;
-    const ankleZ = 27, kneeZ = ankleZ+142*p.legLength/100, hipZ = kneeZ+146*p.legLength/100;
+    const lengths = legLengths(p);
+    const ankleZ = 27, kneeZ = ankleZ+lengths.calf, hipZ = kneeZ+lengths.thigh;
     const baseZ = hipZ+84, shoulderZ = baseZ+54.35, neckZ = baseZ+109.06, neckY = 2.8;
     const elbowZ = shoulderZ-102*p.armLength/100, wristZ = elbowZ-91*p.armLength/100;
     const hipX = 25.6*hips, shoulderX = 51.325*p.shoulders/100;
@@ -1275,11 +1405,12 @@ function makeBody(p,draft=false) {
         faces = [];
     }
     const circle = (n,phase=0) => Array.from({length:n},(_,i) => phase+2*PI*i/n);
-    function join(a,b) {
+    function join(a,b,flipFrom=Infinity) {
         for (let i=0;i<a.length;i++) {
             const j = (i+1)%a.length;
-            if (a[i]!==null && a[j]!==null && b[i]!==null && b[j]!==null)
-                faces.push(a[i],a[j],b[j], a[i],b[j],b[i]);
+            if (a[i]===null || a[j]===null || b[i]===null || b[j]===null) continue;
+            if (i<flipFrom) faces.push(a[i],a[j],b[j], a[i],b[j],b[i]);
+            else faces.push(a[i],a[j],b[i], a[j],b[j],b[i]);
         }
     }
     function oval(angles,x,y,z,rx,ry=rx) {
@@ -1298,15 +1429,15 @@ function makeBody(p,draft=false) {
     }
     // A run of rings goes up the outside, around the ball, down the
     // continuous elastic channel and back through the matching concave seat.
-    function tube() {
+    function tube(flipFrom) {
         let first, last;
         return {
             add(ring) {
-                if (last) join(last,ring);
+                if (last) join(last,ring,flipFrom);
                 else first=ring;
                 last=ring;
             },
-            close() { join(last,first); }
+            close() { join(last,first,flipFrom); }
         };
     }
     function sphere(angles,loft,x,y,z,r,start,end,count) {
@@ -1367,14 +1498,21 @@ function makeBody(p,draft=false) {
         for (let step=0;step<passes;step++) {
             for (let i=0;i<nodes.length;i++) {
                 const {id,links,weight}=nodes[i];
-                for (let k=0;k<3;k++) {
-                    let sum=0;
-                    for (const j of links) sum+=verts[j+k];
-                    next[3*i+k]=mix(verts[id+k],sum/links.length,weight);
+                let x=0,y=0,z=0;
+                for (const j of links) {
+                    x+=verts[j];
+                    y+=verts[j+1];
+                    z+=verts[j+2];
                 }
+                next[3*i]=mix(verts[id],x/links.length,weight);
+                next[3*i+1]=mix(verts[id+1],y/links.length,weight);
+                next[3*i+2]=mix(verts[id+2],z/links.length,weight);
             }
             for (let i=0;i<nodes.length;i++) {
-                for (let k=0;k<3;k++) verts[nodes[i].id+k]=next[3*i+k];
+                const id=nodes[i].id;
+                verts[id]=next[3*i];
+                verts[id+1]=next[3*i+1];
+                verts[id+2]=next[3*i+2];
             }
         }
     }
@@ -1670,17 +1808,26 @@ function makeBody(p,draft=false) {
         plate.bedNormal=[sin(plateSeat.tilt),-cos(plateSeat.tilt)];
     }
     function pelvis() {
-        const loft=tube();
-        const half=torsoAngles.length/2;
+        // Mirror the quad diagonals around the sagittal plane. Otherwise
+        // the same sparse preview rings leave a ridge on just one side.
+        // Keep this small patch at full resolution during a drag so the
+        // join at the waist remains in the same place on release.
+        const pelvisAngles=circle(144,-PI/2);
+        const half=pelvisAngles.length/2;
+        const loft=tube(half);
         // One shared bridge divides the pelvis into left and right seats.
         // The two smaller inner loops open into the common elastic channel.
+        const rx=46.04*hips, ry=30.5*hips, rise=5.833*hips;
         const belt=[];
+        // Two overlapping lobes give the lower back a horizontal tangent
+        // on the centreline. Share the profile with the first waist ring.
+        const glutes=c=>bell((c-.47)/.34)+bell((c+.47)/.34)-.21*bell(c/.125);
         function split(inner) {
             const h=inner?29:32, z=hipZ+h;
-            const y=inner?15.7:31*hips, x=inner?hipX+10:45.45*hips;
-            const ring=torsoAngles.map(a=>{
+            const y=inner?15.7:ry, x=inner?hipX+10:rx;
+            const ring=pelvisAngles.map(a=>{
                 const s=sin(a), c=cos(a);
-                const back=inner?0:4.55*bell((abs(c)-.5)/.42)*max(0,s);
+                const back=inner?0:rise*glutes(c)*max(0,s);
                 return vertex(x*c,y*s+back,z);
             });
             loft.add(ring);
@@ -1700,9 +1847,9 @@ function makeBody(p,draft=false) {
         const width=25.4*(.28+.72*waist), depth=22.14*(.42+.58*waist);
         const rows=[
             // Half width, half depth, centre Y and lower back fullness.
-            [45.45*hips,31*hips,0,4.55],
-            [42.52*hips,29.22*hips,-1.27,2.29],
-            [35.58*hips,26.18*hips,-3.38,.39],
+            [rx,ry,0,rise],
+            [42.26*hips,29.36*hips,-1.17,2.98*hips],
+            [35.58*hips,26.18*hips,-3.38,.52*hips],
             [width+2.17,depth+.95,-4.79,0],
             [width-.79,depth-.52,-5.94,0],
             [r-2*arc,r-2*arc,waistY,0],
@@ -1718,20 +1865,20 @@ function makeBody(p,draft=false) {
             return (.61+1.79*sin(a)**2)*bell((above+.11)/span)
                 *(1-smooth((above-.035)/.32));
         }
-        const count=draft?4:9;
+        const count=9;
         for (let j=1;j<6*count;j++) {
             const k=Math.floor(j/count), t=j/count-k, z=32+pitch*j/count;
             const b=rows.slice(k,k+4);
             const weights=basis(t);
             const [x,y,dy,back]=b[0].map((_,i)=>b.reduce((sum,row,n)=>sum+weights[n]*row[i],0));
-            const row=torsoAngles.map(a=>{
+            const row=pelvisAngles.map(a=>{
                 const c=cos(a), s=sin(a), u=x*c;
                 const taper=1-smooth((z-57)/23);
                 const navel=1.89*bell(u/2.3)*bell((z-50.2)/2.52);
                 const abdomen=1.46*bell(u/12.36)*bell((z-47.3)/8.91);
                 const oblique=.68*bell((abs(u)-15.2-.44*(55-z))/6.45)*bell((z-58)/11.64);
                 const spine=.91*bell(u/6.7)*bell((z-65)/11.4);
-                const curve=s<0 ? (abdomen-navel+oblique)*taper : back*bell((abs(c)-.5)/.42)-spine*taper;
+                const curve=s<0 ? (abdomen-navel+oblique)*taper : back*glutes(c)-spine*taper;
                 const d=flank(a,hipZ+z);
                 return vertex(u-c*d,dy+(y+curve-d)*s,hipZ+z);
             });
@@ -1740,53 +1887,86 @@ function makeBody(p,draft=false) {
         }
         for (let j=0;j<=26;j++) {
             const t=.907*j/26, z=waistZ+r*sin(t);
-            loft.add(torsoAngles.map(a=>{
+            loft.add(pelvisAngles.map(a=>{
                 const radius=r*cos(t)-flank(a,z);
                 return vertex(radius*cos(a),waistY+radius*sin(a),z);
             }));
         }
-        loft.add(oval(torsoAngles,0,waistY,waistZ+r*.706,16.24,15.35));
+        loft.add(oval(pelvisAngles,0,waistY,waistZ+r*.706,16.24,15.35));
         for (const [z,x,y,dy] of [[86,21.1,18.8,waistY],[65,18.6,13.39,-5.98],
             [52,22.6,15.8,-4],[42,30.2,17.3,-2],[33,hipX+9.4,16.6,0]]) {
-            loft.add(oval(torsoAngles,0,dy,hipZ+z,x,y));
+            loft.add(oval(pelvisAngles,0,dy,hipZ+z,x,y));
         }
         const inner=split(true), patches=[belt];
         for (let i=0;i<2;i++) {
             const side=1-2*i, x=hipX*side, r=hipBall+gap;
             const angles=outer[i].map(id=>Math.atan2(verts[3*id+1],verts[3*id]-x));
-            const leg=tube();
+            const leg=tube(i===0 ? Infinity : 0);
             leg.add(inner[i]);
-            const rim=angles.map(a=>.17+.31*max(0,side*cos(a))+.727*max(0,-sin(a))**2+.245*max(0,-sin(a))*max(0,-side*cos(a)));
+            // The raised front edge clears the thigh in flexion. Sweep
+            // the rear lower in the middle, rising toward both sides.
+            const rim=angles.map(a=>{
+                const c=side*cos(a), s=sin(a), front=max(0,-s);
+                const rear=max(0,s);
+                return .161+.319*max(0,c)**2+.105*max(0,-c)**2-.077*rear*rear+.74*front*front+.228*front*max(0,-c);
+            });
             for (let j=0;j<=17;j++) {
                 leg.add(angles.map((a,k)=>{
                     const phi=mix(acos(.46*hipBall/r),rim[k],j/17);
                     return vertex(x+r*cos(phi)*cos(a),r*cos(phi)*sin(a),hipZ+r*sin(phi));
                 }));
             }
+            // Carry each rear outline from the cup to the waist with a
+            // cubic tangent to the belt. Pull the bridge in more gently
+            // so the two sides meet without a ridge down the centre.
+            const guides=angles.map((a,k)=>{
+                const id=3*outer[i][k], c=side*cos(a), s=sin(a);
+                const lip=min(hipX-.82,r*cos(rim[k])+1.94);
+                const start=[x+side*lip*c,lip*s,hipZ+r*sin(rim[k])];
+                const end=verts.slice(id,id+3), dz=end[2]-start[2];
+                const lower=[start[0]+side*max(0,c)*5.87,start[1]+9.51*max(0,s),start[2]+dz*.224];
+                const upper=end.slice();
+                const weight=smooth((s+.65)/.89)*smooth(side*end[0]/16);
+                if (k<=half) {
+                    const next=3*belt[1][(i*half+k)%pelvisAngles.length];
+                    for (let m=0;m<3;m++) upper[m]+=(end[m]-verts[next+m])*.35*dz*count/pitch;
+                }
+                return t=>{
+                    const h=sin(t*PI), q=1-t;
+                    const curve=m=>q**3*start[m]+3*t*q*(q*lower[m]+t*upper[m])+t**3*end[m];
+                    const u=mix(start[0],end[0],t)+side*3.4*h*max(0,c);
+                    const v=mix(start[1],end[1],t)+s*h*(s>0 ? 6.8 : 1.03);
+                    return [mix(u,curve(0),weight),mix(v,curve(1),weight),mix(mix(start[2],end[2],t),curve(2),weight)];
+                };
+            });
+            // Round only the outside lip. The spherical contact surface and
+            // its edge stay at the selected running clearance.
+            const steps=20;
+            for (let j=0;j<3;j++) {
+                const t=j/3;
+                leg.add(guides.map((sample,k)=>{
+                    const p=sample(0), q=sample(1/steps), a=angles[k];
+                    const d=.91*(1-t)**2;
+                    return vertex(mix(p[0],q[0],t*t)-d*cos(a),mix(p[1],q[1],t*t)-d*sin(a),mix(p[2],q[2],t*t));
+                }));
+            }
             const haunch=[];
-            for (let j=0;j<13;j++) {
-                const t=j/13;
-                const row=angles.map((a,k)=>{
-                    const id=3*outer[i][k], h=sin(t*PI);
-                    const lip=min(hipX-.82,r*cos(rim[k])+1.94);
-                    const u=mix(x+lip*cos(a),verts[id],t)+side*3.55*h*max(0,side*cos(a));
-                    const v=mix(lip*sin(a),verts[id+1],t);
-                    return vertex(u,v+sin(a)*h*(sin(a)>0?5.96:1.03),mix(hipZ+r*sin(rim[k]),verts[id+2],t));
-                });
+            for (let j=1;j<steps;j++) {
+                const row=guides.map(sample=>vertex(...sample(j/steps)));
                 leg.add(row);
-                if (j>=4) haunch.push(row);
+                haunch.push(row);
             }
             leg.add(outer[i]);
             patches.push([outer[i],...haunch.reverse()]);
         }
-        fair(patches,draft?10:24);
+        fair(patches,49);
         finish('下身');
     }
     const angles=circle(draft ? 36 : 72);
     const hip=[hipX,0,hipZ,hipBall], shoulder=[shoulderX,0,shoulderZ,shoulderBall];
     const elbowX=max(shoulderX+15.3,48.8*hips+12.3*w+5.1);
-    // Reserve space beside the thigh for a folded thumb or a bent finger.
-    const wrist=[max(shoulderX+24,elbowX+6.6,hipX+2.5+42.5*w),-7,wristZ,8.85*w];
+    // Leave room for the folded thumb even at the widest thigh setting.
+    const wrist=[max(shoulderX+24,elbowX+6.6,hipX+2.5+47*w),-7,wristZ,8.85*w];
     const ankle=[hipX+6,0,ankleZ,11.65*w];
     const elbowHigh=[elbowX,3.8,elbowZ+6.45*w,10.23*w];
     const elbowLow=[elbowX,3.8,elbowZ-6.45*w,10.23*w];
@@ -1892,7 +2072,7 @@ function makeBody(p,draft=false) {
         loft.add(oval(angles,x,y-.23*r,z+.06*r,.363*r));
         loft.add(oval(angles,x,y,z-.48*r,.38*r));
     }
-    function shaft(name,lower,upper,joints,profile) {
+    function shaft(name,lower,upper,joints,profile,girth=100) {
         const [x,y,z,r]=lower, [u,v,h,R]=upper;
         const acromial=upper===shoulder, proximal=acromial || upper===hip;
         const start=z+.225*(r+gap), end=h-(acromial ? 1.26*R : proximal ? .51*R : .225*(R+gap));
@@ -1908,7 +2088,11 @@ function makeBody(p,draft=false) {
         const cutoff=a=>.074+.596*sin(a)**2;
         sections(skin,draft?2:4,([t,a,b,du,dv])=>{
             const f=smooth(t), cx=mix(x,u,f)+du, cy=mix(y,v,f)+dv;
-            const width=upper===hip ? min(a,cx-1.12) : a;
+            // Fade local shaping to zero before either bearing. The ball,
+            // cup, slot and elastic channel retain their fitted dimensions.
+            const focus=smooth((t-.065)/.36)*smooth((.95-t)/.27);
+            const scale=1+(girth/100-1)*focus;
+            const width=upper===hip ? min(a*scale,cx-1.12) : a*scale;
             const bottom=(r+gap)*(1-smooth(t/.19));
             const top=proximal?0:(R+gap)*(1-smooth((1-t)/.19));
             loft.add(angles.map(angle=>{
@@ -1916,7 +2100,7 @@ function makeBody(p,draft=false) {
                 const relief=upper===hip ? R*smooth((t-.76)/.24) : 0;
                 const d=(bottom+top)*(1-cos(phi))+relief*(cos(.42)-cos(hipCut(angle)));
                 const dz=(bottom-top)*(sin(phi)-.225)+relief*(sin(.42)-sin(hipCut(angle)));
-                return vertex(cx+(width-d)*cos(angle),cy+(b-d)*sin(angle),mix(start,end,t)+dz);
+                return vertex(cx+(width-d)*cos(angle),cy+(b*scale-d)*sin(angle),mix(start,end,t)+dz);
             }));
         });
         function cup(cx,cy,cz,ball,dir) {
@@ -2403,6 +2587,31 @@ function makeBody(p,draft=false) {
         finger(edge,4);
         finish('手',forearm,handSide);
     }
+    function legs() {
+        shaft('大腿',kneeHigh,hip,thigh,[
+            [.108,15.72,16.85,.18,1.42],[.26,16.33,18.14,1.1,.92],[.52,20.14,22,1.68,-1.33],
+            [.72,22.43,24.29,1.46,-.83],[.87,21.92,22.7,.39,.12]
+        ],p.thighWidth);
+        link('膝关节',kneeLow,kneeHigh,1,knee);
+        shaft('小腿',ankle,kneeLow,shin,[
+            [.1,11.13,11.75,.1,.64],[.25,10.73,12.26,-.34,1.94],[.48,13.91,15.8,.46,3.61],
+            [.66,17.26,18.78,1.25,4.45],[.81,16.42,17.06,1.03,2.55]
+        ],p.calfWidth);
+    }
+    // While scrubbing the four leg controls, feet stay fixed and the
+    // pelvis only translates. Reuse their full-resolution geometry from
+    // the last committed body. Never accumulate edits on a previous frame.
+    if (legPreviewBase) {
+        const previous=legPreviewBase.find(m=>m.name==='左大腿');
+        const dz=thigh[0].center[2]-previous.joints[0].center[2];
+        const lowerBody=legPreviewBase.find(m=>m.name==='下身');
+        const positions=lowerBody.positions.slice();
+        for (let i=2;i<positions.length;i+=3) positions[i]+=dz;
+        meshes.push({...lowerBody,positions});
+        legs();
+        meshes.push(...legPreviewBase.filter(m=>m.name.endsWith('脚')));
+        return meshes;
+    }
     trunk();
     pelvis();
     shaft('上臂',elbowHigh,shoulder,arm,[
@@ -2414,15 +2623,7 @@ function makeBody(p,draft=false) {
         [.113,8.61,9.11,.17,.3],[.28,8.21,9.16,-.42,-1.05],[.49,10.29,11.03,0,-1.57],
         [.68,11.79,12.7,.82,-1.07],[.84,11.41,12.22,.85,0]
     ]);
-    shaft('大腿',kneeHigh,hip,thigh,[
-        [.108,15.72,16.85,.18,1.42],[.26,16.33,18.14,1.1,.92],[.52,20.14,22,1.68,-1.33],
-        [.72,22.43,24.29,1.46,-.83],[.87,21.92,22.7,.39,.12]
-    ]);
-    link('膝关节',kneeLow,kneeHigh,1,knee);
-    shaft('小腿',ankle,kneeLow,shin,[
-        [.1,11.13,11.75,.1,.64],[.25,10.73,12.26,-.34,1.94],[.48,13.91,15.8,.46,3.61],
-        [.66,17.26,18.78,1.25,4.45],[.81,16.42,17.06,1.03,2.55]
-    ]);
+    legs();
     if (p.leftHand===p.rightHand) hand(p.leftHand,0);
     else {
         hand(p.leftHand,1);
@@ -2552,13 +2753,14 @@ function hookGauge(spec,radius,phase) {
 // Orthographic preview only. Camera transforms and exploded offsets never change the print meshes.
 function createViewer(canvas) {
     let meshes = [], selected = -1, spread = 0;
+    let headColor, bodyColor, surfaceChanged = true;
     let yaw = 0, pitch = 0, panX = 0, panY = 0, magnification = 1;
-    let span, fitted, drag, frame, geometryChanged, refine;
+    let span, fitted, focus, drag, frame, geometryChanged, refine;
     const gl = canvas.getContext('webgl2', {antialias: false});
     let draw = gl ? webGLRenderer() : softwareRenderer();
     const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
 
-    function mesh({name, positions: p, indices, skinCount=0}) {
+    function mesh({name, positions: p, indices, isHead, skinCount=0}) {
         const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < p.length; ++i) {
             const k = i % 3;
@@ -2567,7 +2769,7 @@ function createViewer(canvas) {
         }
         // Toes and fingers can face the centre without being interior walls.
         const exposed=['左手','右手','左脚','右脚'].includes(name) ? p.length/3 : skinCount;
-        return {p, indices, lo, hi, exposed, skinCount, center: lo.map((v, k) => (v + hi[k]) / 2)};
+        return {p, indices, lo, hi, isHead, exposed, skinCount, center: lo.map((v, k) => (v + hi[k]) / 2)};
     }
 
     function normals({p, indices, center, hi, exposed, skinCount}) {
@@ -2628,12 +2830,16 @@ function createViewer(canvas) {
         });
         const a = lo.map((_,k) => Math.min(...meshes.map(m => m.lo[k] + m.shift[k])));
         const b = hi.map((_,k) => Math.max(...meshes.map(m => m.hi[k] + m.shift[k])));
-        const origin = a.map((v,k) => (v+b[k])/2);
+        const origin = focus ? focus.origin : a.map((v,k) => (v+b[k])/2);
         span = b.map((v,k) => v-a[k]);
         for (const m of meshes) m.offset = m.shift.map((v,k) => v-origin[k]);
     }
 
     function fit() {
+        if (focus) {
+            fitted = focus.span;
+            return;
+        }
         const r = rotation();
         let halfWidth = 0, halfHeight = 0;
         for (const {p, offset} of meshes) {
@@ -2646,8 +2852,13 @@ function createViewer(canvas) {
         fitted = [2*halfWidth,2*halfHeight];
     }
 
-    function requestDraw() {
+    // Colour-only edits can reuse the previous depth, normals and light.
+    function schedule() {
         if (!frame) frame = requestAnimationFrame(render);
+    }
+    function requestDraw() {
+        surfaceChanged = true;
+        schedule();
     }
 
     // Defer screen-space shadows during drags and slider changes.
@@ -2668,19 +2879,21 @@ function createViewer(canvas) {
         if (canvas.width !== width || canvas.height !== height) {
             canvas.width = width;
             canvas.height = height;
+            surfaceChanged = true;
         }
+        canvas.classList.toggle('cropped',!!focus || magnification>1 || !!panX || !!panY);
         if (geometryChanged) for (const m of meshes) m.normal = normals(m);
         // Leave space for the overlaid toolbar and dimensions on short windows.
         const available = Math.max(height*0.6, Math.min(height*0.84, height-122*dpr));
         const scale = magnification * Math.min(width*0.84/fitted[0], available/fitted[1]);
         draw(width, height, rotation(), scale, panX*dpr, panY*dpr);
-        geometryChanged = false;
+        surfaceChanged = geometryChanged = false;
     }
 
     function view(direction) {
         const views = {
             front:[0,0], side:[Math.PI/2,0], back:[Math.PI,0], iso:[.68,.25],
-            feet:[.36,.84], plate:[.48,.84], hook:[.91,.39]
+            hips:[2.59,.065], feet:[.36,.84], plate:[.48,.84], hook:[.91,.39]
         };
         [yaw,pitch] = views[direction];
         magnification = 1;
@@ -2751,10 +2964,11 @@ function createViewer(canvas) {
                 surface = vec4(rotation * normal.xyz, normal.w);
             }`, `
             in vec4 surface;
-            uniform bool selected;
+            uniform float material;
             out vec4 info;
             void main(){
-                info = vec4(normalize(surface.xyz)*0.5+0.5, surface.w*0.48 + (selected ? 0.52 : 0.));
+                // Pack body, head and selection into non-overlapping alpha bands.
+                info = vec4(normalize(surface.xyz)*0.5+0.5, surface.w*.30+material*.34);
             }`);
         const screen = `
             void main(){
@@ -2790,13 +3004,15 @@ function createViewer(canvas) {
             }`);
         const light = program(screen, `
             uniform highp sampler2D info, shade;
+            uniform vec3 headColor, bodyColor;
             out vec4 color;
             void main(){
                 vec4 g = texelFetch(info,ivec2(gl_FragCoord.xy),0);
                 if(g.a == 0.) discard;
                 vec3 n = normalize(g.rgb*2.-1.);
-                bool selected = g.a > 0.5;
-                float ambient = (g.a-(selected ? 0.52 : 0.))/0.48;
+                float material = floor(g.a/.34);
+                float ambient = (g.a-material*.34)/.30;
+                vec3 tint = material == 1. ? headColor : bodyColor;
                 // Bilinear taps smooth the shadow estimate without filtering the original normals.
                 vec2 pixel = 1./vec2(textureSize(shade,0));
                 vec2 uv = gl_FragCoord.xy*pixel;
@@ -2806,14 +3022,14 @@ function createViewer(canvas) {
                 }
                 vec3 key = normalize(vec3(-.55,.74,.58));
                 float diffuse = clamp(.15+.68*max(0.,dot(n,key)*.74+.26)+.22*n.z+.10*n.y,0.,1.);
-                vec3 dark = selected ? vec3(.06,.22,.26) : vec3(.43,.34,.35);
-                vec3 bright = selected ? vec3(.36,.90,.83) : vec3(1.,.94,.88);
+                vec3 bright = material == 2. ? vec3(.36,.90,.83) : tint;
+                vec3 dark = material == 2. ? vec3(.06,.22,.26) : tint*vec3(.43,.37,.40);
                 vec3 body = mix(dark,bright,diffuse);
                 float rim = max(0.,dot(n,normalize(vec3(.9,.25,-.42))));
                 body += vec3(.15,.205,.24)*rim*rim + vec3(.095,.11,.13)*pow(max(0.,1.-n.z),3.);
                 float gloss = max(0.,dot(n,normalize(key+vec3(0.,0.,1.))));
                 body += .068*pow(gloss,23.);
-                color = vec4(mix(vec3(.08,.05,.06),body, max(0.,ambient)),1.);
+                color = vec4(mix(bright*.065,body,clamp(ambient,0.,1.)),1.);
             }`);
         const loc = (p, name) => gl.getUniformLocation(p, name);
         const fb = gl.createFramebuffer(), ao = gl.createFramebuffer();
@@ -2826,8 +3042,19 @@ function createViewer(canvas) {
             buffers.push(b);
             return b;
         }
+        function paint() {
+            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.useProgram(light);
+            gl.uniform3fv(loc(light,'headColor'),headColor.map(c=>c/255));
+            gl.uniform3fv(loc(light,'bodyColor'),bodyColor.map(c=>c/255));
+            gl.uniform1i(loc(light,'info'),1);
+            gl.uniform1i(loc(light,'shade'),2);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+        }
         return (width,height,r,scale,x,y) => {
             if (gl.isContextLost()) return;
+            if (!surfaceChanged) return paint();
             gl.viewport(0,0,width,height);
             if (width !== lastW || height !== lastH) {
                 function target(unit, buffer, storage, format, type, filter, attachment) {
@@ -2867,7 +3094,7 @@ function createViewer(canvas) {
             gl.enableVertexAttribArray(0);
             gl.enableVertexAttribArray(1);
             meshes.forEach((m,i) => {
-                gl.uniform1i(loc(geometry,'selected'),i === selected ? 1 : 0);
+                gl.uniform1f(loc(geometry,'material'),i === selected ? 2 : m.isHead ? 1 : 0);
                 gl.uniform3fv(loc(geometry,'offset'),m.offset);
                 gl.bindBuffer(gl.ARRAY_BUFFER,m.positionBuffer);
                 gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
@@ -2888,24 +3115,32 @@ function createViewer(canvas) {
                 gl.uniform1f(loc(occlusion,'radius'),Math.min(.13*diameter*scale,.23*Math.min(width,height)));
                 gl.drawArrays(gl.TRIANGLES,0,3);
             }
-            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.useProgram(light);
-            gl.uniform1i(loc(light,'info'),1);
-            gl.uniform1i(loc(light,'shade'),2);
-            gl.drawArrays(gl.TRIANGLES,0,3);
+            paint();
         };
     }
 
     // Embedded WebViews can disable GPU contexts. Use the same triangles and camera with a CPU depth buffer.
     function softwareRenderer() {
         const ctx = canvas.getContext('2d');
+        let pixels, lighting;
+        function paint() {
+            const shades=[bodyColor,headColor,[94,225,210]], data=pixels.data;
+            for (let i=0,j=0;i<data.length;i+=4,j+=3) {
+                if (!data[i+3]) continue;
+                const color=shades[lighting[j]], lum=lighting[j+1]/255, shine=lighting[j+2];
+                for (let k=0;k<3;k++) data[i+k]=color[k]*lum+shine;
+            }
+            ctx.putImageData(pixels,0,0);
+        }
         return (w,h,r,scale,x,y) => {
-            const frame = ctx.createImageData(w,h);
+            if (!surfaceChanged) return paint();
+            pixels = ctx.createImageData(w,h);
+            lighting = new Uint8ClampedArray(w*h*3);
             const depth = new Float32Array(w*h).fill(-Infinity);
-            meshes.forEach(({p, offset, normal, indices}, index) => {
+            meshes.forEach(({p, offset, normal, indices, isHead}, index) => {
                 const v = new Float32Array(normal.length);
-                const accent = index === selected;
+                const material = index === selected ? 2 : isHead ? 1 : 0;
+                const highlight = new Float32Array(p.length/3);
                 for (let i = 0, j = 0; i < p.length; i += 3, j += 4) {
                     const a = p[i]+offset[0], b = p[i+1]+offset[1], c = p[i+2]+offset[2];
                     v[j]   = w/2+x + (r[0]*a + r[3]*b + r[6]*c)*scale;
@@ -2917,6 +3152,9 @@ function createViewer(canvas) {
                     const front = r[2]*nx+r[5]*ny+r[8]*nz;
                     const diffuse = Math.max(0, -.36*right+.50*up+.39*front+.26);
                     v[j+3] = normal[j+3]*clamp(.45+.46*diffuse+.13*front+.06*up, .32, 1);
+                    const rim = Math.max(0,.88*right+.24*up-.41*front);
+                    const gloss = Math.max(0,-.286*right+.385*up+.878*front);
+                    highlight[j/4] = normal[j+3]*(36*rim*rim+17*Math.pow(gloss,23));
                 }
                 for (let i = 0; i < indices.length; i += 3) {
                     const a = indices[i]*4, b = indices[i+1]*4, c = indices[i+2]*4;
@@ -2936,15 +3174,16 @@ function createViewer(canvas) {
                             if (z <= depth[k]) continue;
                             depth[k] = z;
                             const lum = s*v[a+3]+t*v[b+3]+u*v[c+3];
-                            frame.data[k*4] = (accent ? 94 : 255)*lum;
-                            frame.data[k*4+1] = (accent ? 225 : 238)*lum;
-                            frame.data[k*4+2] = (accent ? 210 : 224)*lum;
-                            frame.data[k*4+3] = 255;
+                            const specular = s*highlight[a/4]+t*highlight[b/4]+u*highlight[c/4];
+                            lighting[k*3] = material;
+                            lighting[k*3+1] = 255*lum;
+                            lighting[k*3+2] = specular;
+                            pixels.data[k*4+3] = 255;
                         }
                     }
                 }
             });
-            ctx.putImageData(frame,0,0);
+            paint();
         };
     }
 
@@ -2955,7 +3194,13 @@ function createViewer(canvas) {
         requestDraw();
     });
     return {
-        setModel(parts,resetView) {
+        setColors(head,body) {
+            headColor = head;
+            bodyColor = body;
+            schedule();
+        },
+        setModel(parts,resetView,region) {
+            focus = region;
             meshes = parts.map(mesh);
             geometryChanged = true;
             if (resetView) { spread = 0; selected = -1; }
@@ -2965,7 +3210,11 @@ function createViewer(canvas) {
         },
         view, zoom,
         explode(amount) { spread = amount; layout(); fit(); preview(); },
-        highlight(index) { selected = index; requestDraw(); }
+        highlight(index) {
+            if (selected===index) return;
+            selected = index;
+            requestDraw();
+        }
     };
 }
 </script>
@@ -2983,6 +3232,125 @@ function mark(container,attr,value) {
         button.setAttribute('aria-pressed',button.dataset[attr]===String(value));
 }
 
+const colors={head:baseColor,body:baseColor};
+let zone='head', lastCustom;
+function partColor(part) {
+    return part.isHead ? colors.head : colors.body;
+}
+function showColors() {
+    const linked=el('syncColors').checked, pickTarget=mode==='fit' && !linked && !isolated;
+    const current=colors[zone], values=rgb(current);
+    el('scopeText').hidden=pickTarget;
+    el('scopeText').textContent=linked ? '同步应用到头部和身体' : '仅调整'+partNames[zone];
+    el('targets').hidden=!pickTarget;
+    for (const b of el('targets').children)
+        b.firstElementChild.style.background=colors[b.dataset.zone];
+    mark('targets','zone',zone);
+    mark('swatches','color',current);
+    el('tint').style.background=mode==='fit' && !linked ?
+        'linear-gradient(125deg,'+colors.head+' 50%,'+colors.body+' 50%)' : current;
+    el('paletteToggle').title=mode==='fit' && !linked ? '头部 '+colors.head+' · 身体 '+colors.body : current;
+    el('picker').value=current;
+    el('hex').value=current;
+    el('hex').removeAttribute('aria-invalid');
+    el('hexError').hidden=true;
+    el('recall').hidden=!lastCustom || lastCustom===current;
+    if (lastCustom) el('recall').firstElementChild.style.background=lastCustom;
+    channels.forEach(({slider,number},i)=>{
+        slider.value=number.value=values[i];
+        const stops=values.slice();
+        stops[i]=0;
+        const low=hexColor(stops);
+        stops[i]=255;
+        slider.style.background='linear-gradient(90deg,'+low+','+hexColor(stops)+')';
+    });
+    viewer.setColors(rgb(colors.head),rgb(colors.body));
+}
+function applyColor(hex,custom=false) {
+    colors[zone]=hex;
+    if (el('syncColors').checked) colors.head=colors.body=hex;
+    if (custom) lastCustom=hex;
+    showColors();
+}
+for (const [label,hex] of palette) {
+    const button=document.createElement('button');
+    const chip=document.createElement('span');
+    chip.className='chip';
+    chip.style.background=hex;
+    button.append(chip,label);
+    button.dataset.color=hex;
+    button.title=label+'  '+hex;
+    button.onclick=()=>applyColor(hex);
+    el('swatches').append(button);
+}
+for (const b of el('targets').children) b.onclick=()=>{ zone=b.dataset.zone; showColors(); };
+el('syncColors').onchange=()=>applyColor(colors[zone]);
+el('picker').oninput=()=>applyColor(el('picker').value.toUpperCase(),true);
+el('recall').onclick=()=>applyColor(lastCustom);
+el('hex').oninput=()=>{
+    const hex=parseColor(el('hex').value);
+    if (hex) applyColor(hex,true);
+    else {
+        el('hex').setAttribute('aria-invalid','true');
+        el('hexError').hidden=false;
+    }
+};
+el('hex').onkeydown=e=>{
+    if (e.key==='Escape') showColors();
+    if (e.key==='Enter' && parseColor(el('hex').value)) el('hex').blur();
+};
+function rangeRow(key,label,min,max,step,unit='') {
+    const row=document.createElement('div');
+    row.className='param';
+    row.innerHTML='<label></label><input type="range"><span class="amount"><input type="number"></span>';
+    const [slider,number]=row.querySelectorAll('input');
+    slider.id=key;
+    const title=row.querySelector('label');
+    title.textContent=label;
+    title.htmlFor=slider.id;
+    number.setAttribute('aria-label',label+'数值');
+    number.parentElement.append(unit);
+    for (const input of [slider,number]) Object.assign(input,{min,max,step});
+    number.onkeydown=e=>{ if (e.key==='Enter') number.blur(); };
+    return {row,slider,number};
+}
+const channels=['红 R','绿 G','蓝 B'].map((label,i)=>{
+    const {row,slider,number}=rangeRow('rgb'+i,label,0,255,1);
+    for (const input of [slider,number]) {
+        input.oninput=()=>{
+            if (input.value==='' || !input.validity.valid) return;
+            const values=rgb(colors[zone]);
+            values[i]=input.valueAsNumber;
+            applyColor(hexColor(values),true);
+        };
+    }
+    number.onchange=()=>{ number.value=slider.value; };
+    el('channels').append(row);
+    return {slider,number};
+});
+
+// Inspect the actual tint while editing it. The metal hook stays highlighted.
+function highlightPart() {
+    const index=Number(el('output').value);
+    const gauge=detail==='脖卡' && hookPhase!=='bare';
+    viewer.highlight(gauge ? 1 : isolated || detail || !el('palette').hidden ? -1 : index);
+}
+function showPanel(paletteOpen) {
+    el('palette').hidden=!paletteOpen;
+    el('shapePanel').hidden=paletteOpen;
+    el('paletteToggle').setAttribute('aria-expanded',String(paletteOpen));
+    el('toggleText').textContent=paletteOpen ? '返回参数' : '调色盘';
+    el('partTitle').textContent=paletteOpen ? '调色盘' : mode==='fit' ? '关节试装' : partNames[mode]+'参数';
+    el('resetText').textContent=paletteOpen ? '重置颜色' : '恢复默认';
+    el('shapePanel').parentElement.scrollTop=0;
+    showColors();
+}
+el('paletteToggle').onclick=()=>{
+    showPanel(el('palette').hidden);
+    highlightPart();
+};
+
+
 function dimensions(meshes) {
     const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
     for (const {positions:v} of meshes) {
@@ -2999,6 +3367,8 @@ function dimensions(meshes) {
 // so its slot, the two saddles and the wire share a common frame.
 function closeUp() {
     if (!detail) return null;
+    if (detail==='双腿') return display.filter(m=>/下身|大腿|膝关节|小腿|脚/.test(m.name));
+    if (detail==='臀胯') return display.filter(m=>/上身|下身|大腿/.test(m.name));
     if (detail==='双脚') return display.filter(m=>m.name==='左脚' || m.name==='右脚');
     if (detail!=='脖卡') return [palmUp(display.find(part=>part.name===detail))];
     const plate=display.find(m=>m.hook);
@@ -3022,6 +3392,10 @@ function singlePart(index,posed=false) {
 
 function renderParts(reset) {
     const index=Number(el('output').value);
+    if (reset && mode==='fit') {
+        if (isolated) zone=parts[index].isHead ? 'head' : 'body';
+        showColors();
+    }
     display=mode==='fit' ? pose(parts,settings.fit) : parts;
     const closeup=closeUp();
     if (reset) {
@@ -3033,11 +3407,18 @@ function renderParts(reset) {
         el('inspect').setAttribute('aria-pressed',String(isolated));
     }
     const model=isolated ? [singlePart(index,true)] : display;
-    viewer.setModel(closeup || model,reset);
+    let focus;
+    if (detail==='臀胯') {
+        const hip=display.find(m=>m.name==='左大腿').joints[0].center;
+        const unit=3*settings.body.scale*settings.body.height/100;
+        focus={origin:[0,0,hip[2]+20*unit],span:[132*unit,138*unit]};
+    }
+    viewer.setModel(closeup || model,reset,focus);
     if (reset) {
         const hasHook=detail==='脖卡' && hookPhase!=='bare';
-        viewer.highlight(hasHook ? 1 : isolated || closeup ? -1 : index);
-        if (detail==='双脚') setView('feet');
+        highlightPart();
+        if (detail==='臀胯') setView('hips');
+        else if (detail==='双脚') setView('feet');
         else if (detail==='脖卡' || (isolated && parts[index].hook)) setView(hasHook ? 'hook' : 'plate');
         else setView(mode==='fit' && !isolated ? 'iso' : 'front');
     }
@@ -3048,6 +3429,13 @@ function rebuild(reset=false,quick=false,resetView=reset) {
     cancelAnimationFrame(pending);
     pending=0;
     draft=quick && mode!=='fit';
+    if (draft && detail==='双腿') {
+        // Keep the export list intact while only the close-up is changing.
+        const preview=makeBody(settings.body,false,parts);
+        viewer.setModel(preview,false);
+        updateDimensions(preview);
+        return;
+    }
     if (mode==='head') parts=makeHead({...settings.head,neckType:settings.body.neckType},draft);
     else if (mode==='body') parts=makeBody(settings.body,draft);
     else if (reset) parts=makeAssembly(settings);
@@ -3071,9 +3459,11 @@ function updateDimensions(closeup) {
     el('layHead').hidden=index<0 ? !parts.some(part=>part.printNormal) : !parts[index].printNormal;
     updateReading();
     let measure=display;
-    if (closeup) measure=[closeup[0]];
+    if (detail==='双腿') measure=closeup;
+    else if (detail==='臀胯') measure=[display[1]];
+    else if (closeup) measure=[closeup[0]];
     else if (index>=0) measure=[singlePart(index)];
-    const label=detail==='双脚' ? '单脚宽 × 长 × 高' : '宽 × 深 × 高';
+    const label=detail==='双脚' ? '单脚宽 × 长 × 高' : detail==='臀胯' ? '下身件宽 × 深 × 高' : '宽 × 深 × 高';
     el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+label+'　'+dimensions(measure)+' mm';
     const {head,body,fit}=settings;
     const socket=neckRadius(mode==='fit' ? fit.scale : head.scale)+head.clearance;
@@ -3241,11 +3631,11 @@ function edit(group) {
         neckControls(group,fields,p);
         if (!p.neckType) return;
     }
-    if (group.detail || group.connectors) {
+    if (group.detail || group.focus || group.connectors) {
         const row=document.createElement('div');
         row.className='row handLabel';
-        row.textContent=group.detail ? '双脚尺寸' : '挂钩尺寸';
-        row.append(focusButton(group.detail || '脖卡'));
+        row.textContent=group.focus ? '腰胯轮廓' : group.detail==='双腿' ? '分段比例' : group.detail ? '双脚尺寸' : '挂钩尺寸';
+        row.append(focusButton(group.focus || group.detail || '脖卡'));
         fields.append(row);
         focusLabels();
     }
@@ -3254,17 +3644,7 @@ function edit(group) {
         const hardware=key==='hookWidth' || key==='hookWire';
         const mm=value=>hardware ? hookSize(value,p.scale) : value;
         const min=mm(low), max=mm(high);
-        const row=document.createElement('div');
-        row.className='param';
-        row.innerHTML='<label></label><input type="range"><span class="amount"><input type="number"></span>';
-        const [slider,number]=row.querySelectorAll('input');
-        slider.id=key;
-        const title=row.querySelector('label');
-        title.textContent=label;
-        title.htmlFor=key;
-        number.setAttribute('aria-label',label+'数值');
-        number.parentElement.append(unit);
-        for (const input of [slider,number]) Object.assign(input,{min,max,step});
+        const {row,slider,number}=rangeRow(key,label,min,max,step,unit);
         function fill() {
             number.value=slider.value;
             slider.style.setProperty('--value',(slider.valueAsNumber-min)/(max-min)*100+'%');
@@ -3291,7 +3671,6 @@ function edit(group) {
             slider.value=number.value;
             change();
         };
-        number.onkeydown=e=>{ if (e.key==='Enter') number.blur(); };
         fields.append(row);
     }
     showShape();
@@ -3310,7 +3689,9 @@ function loadMode(next) {
     if (mode==='fit' && settings.body.scale===settings.head.scale) settings.fit.scale=settings.body.scale;
     mark('modes','mode',mode);
     mark('sizes','size',Math.round(1/settings[mode].scale));
-    el('partTitle').textContent=mode==='fit' ? '关节试装' : partNames[mode]+'参数';
+    isolated=false;
+    if (mode!=='fit') zone=mode;
+    showPanel(!el('palette').hidden);
     el('groups').hidden=mode==='fit';
     el('exportHint').textContent=mode==='head' && settings.body.neckType ?
         '头壳已配 S 钩座。脖卡随身体导出，请选同一分数。' : mode==='fit' ?
@@ -3344,7 +3725,11 @@ for (const button of el('sizes').children) button.onclick=()=>{
     if (group.connectors) edit(group);
     rebuild(true);
 };
-el('reset').onclick=()=>{ settings[mode]=defaults(mode); loadMode(mode); };
+el('reset').onclick=()=>{
+    if (!el('palette').hidden) return applyColor(baseColor);
+    settings[mode]=defaults(mode);
+    loadMode(mode);
+};
 function setView(direction) {
     mark('views','view',direction);
     viewer.view(direction);
@@ -3372,7 +3757,7 @@ el('output').onchange=()=>{
         renderParts(true);
     } else {
         el('inspect').hidden=index<0;
-        viewer.highlight(index);
+        highlightPart();
         updateDimensions();
     }
 };
@@ -3408,19 +3793,20 @@ function send(cmd) {
     const chosen=idx<0 ? parts : [parts[idx]];
     setBusy(true);
     notify(cmd==='save' ? '正在保存分件…' : '正在保存并导入当前盘…');
-    // The WebView bridge can silently drop a message if its native handler
-    // never connects. Time out delivery only, not a long-running import.
-    receiptTimer=setTimeout(()=>{
-        setBusy(false);
-        notify('未收到 Orca 的确认','请先检查文件和盘面，再重新打开插件。',true);
-    },10000);
     try {
         const flat=el('flat').checked;
-        window.orca.postMessage({cmd,parts:chosen.map(part=>({
-            name:part.name,
+        const payload=chosen.map(part=>({
+            name:part.name, color:partColor(part),
             positions:encode(printPositions(part,flat)),
             indices:encode(part.indices)
-        }))});
+        }));
+        // Large sets take time to encode. Only time out the bridge delivery.
+        // The host acknowledges receipt before starting the export thread.
+        receiptTimer=setTimeout(()=>{
+            setBusy(false);
+            notify('未收到 Orca 的确认','请先检查文件和盘面，再重新打开插件。',true);
+        },30000);
+        window.orca.postMessage({cmd,parts:payload});
     } catch (error) {
         setBusy(false);
         notify('发送模型失败',error.message,true);
