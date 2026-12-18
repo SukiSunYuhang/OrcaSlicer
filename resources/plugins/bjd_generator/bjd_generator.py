@@ -4,7 +4,7 @@
 # name = "BJD 生成器"
 # description = "设计球关节娃娃的头部和身体，调色并试装，保存 STL 和 3MF 或加入当前项目。"
 # author = "BJD Generator contributors"
-# version = "1.4.0"
+# version = "1.5.0"
 # ///
 
 import base64
@@ -103,7 +103,28 @@ def _layout(meshes):
     sizes = [(i, m.width, m.depth) for i, m in enumerate(meshes)]
     longest = _pack(sorted(sizes, key=lambda m: -max(m[1], m[2])))
     broadest = _pack(sorted(sizes, key=lambda m: -m[1] * m[2] * min(m[1], m[2])))
-    return min((longest, broadest), key=lambda item: (max(item[1]), math.prod(item[1])))
+
+    def footprint(layout):
+        return max(layout[1]), math.prod(layout[1])
+
+    best = min(longest, broadest, key=footprint)
+    # Splayed ears can push a third-scale set into the brim allowance
+    # on a 270 mm bed. Try more orders only for the larger footprints.
+    if max(best[1]) <= 250:
+        return best
+
+    candidates = [
+        best,
+        _pack(sorted(sizes, key=lambda m: -min(m[1], m[2]))),
+        _pack(sorted(sizes, key=lambda m: -m[1])),
+    ]
+    # Search from the other axis as well. Transpose the final centres
+    # back so the printed parts keep their original orientation.
+    swapped = [(i, d, w) for i, w, d in sizes]
+    for priority in (lambda m: m[1] * m[2], lambda m: m[1], lambda m: m[1] + m[2]):
+        centers, (depth, width) = _pack(sorted(swapped, key=priority, reverse=True))
+        candidates.append(({i: (x, y) for i, (y, x) in centers.items()}, (width, depth)))
+    return min(candidates, key=footprint)
 
 
 def _pack(ordered):
@@ -395,6 +416,9 @@ h2 { font-size:16px; font-weight:650; gap:8px }
 #connectors,#phases { margin-bottom:10px }
 #phases button { padding:0 2px; font-size:13px }
 #presets button { padding:0 3px; font-size:13px }
+#presets.ears button { height:78px; flex-direction:column; gap:4px }
+#presets.ears svg { width:38px; height:36px; stroke-width:1.65 }
+#presets.ears [aria-pressed=true] path:first-child { fill:var(--active) }
 .handLabel { margin-bottom:7px; font-weight:600 }
 .handLabel button { color:var(--accent); padding-right:0 }
 .handChoices { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; margin-bottom:15px }
@@ -447,12 +471,26 @@ select { background:var(--bg); border:1px solid var(--line); border-radius:6px; 
 #notice.bad { color:var(--warn) }
 #path { display:block; width:100%; font-size:12px; word-break:break-all; color:var(--faint); user-select:text; margin-top:4px }
 [hidden] { display:none!important }
+@media (min-width:700px) and (max-height:925px) {
+    .faceEdit #groups { margin-bottom:10px }
+    .faceEdit #presets { margin-bottom:8px }
+    .faceEdit .handLabel { margin-bottom:2px }
+    .faceEdit .param { min-height:clamp(33px,calc(10vh - 45px),45px) }
+    .faceEdit #hint { margin-top:6px; line-height:1.5 }
+}
+@media (min-width:700px) and (max-height:799px) {
+    .faceEdit #sizes { margin:6px 0 5px }
+    .faceEdit #sizes button,.faceEdit #groups button { height:34px }
+    .faceEdit #groups { margin-bottom:4px }
+    .faceEdit #hint { margin-top:3px }
+    .faceEdit #presets { margin-bottom:4px }
+}
 @media (max-width:1080px) { .controls { display:none } }
 @media (max-width:950px) {
     header { gap:16px } #compat { max-width:200px } #modes button { min-width:64px; padding:0 7px }
     .stage-top,.stage-bottom { left:10px; right:10px } .stage .bar button { padding:0 8px }
 }
-@media (max-height:710px) {
+@media (max-height:745px) {
     body { grid-template-rows:49px 1fr } .settings { padding-top:10px } #sizes { margin:8px 0 }
     .param { min-height:38px } #groups { margin-bottom:10px } #presets { margin-bottom:8px }
     .export { padding-top:10px; padding-bottom:10px } .export p { margin:6px 0 8px }
@@ -595,27 +633,41 @@ const groups = {
             hint:'装配间隙用于颈窝和定位孔，按成品单侧值设置。间隙较大时浅槽会变浅，请按上方尺寸选磁铁。'
         },
         {
-            name:'眼眶', fields:[
-                ['eyeSize','整体大小',85,115,100], ['eyeWidth','横向长度',85,115,100], ['eyeHeight','纵向宽度',75,130,100],
-                ['eyeShape','圆润度',-100,100,0,''], ['eyeTilt','眼尾角度',-12,12,3,'°'], ['eyeSpacing','眼距',92,108,100]
+            name:'眼眶', focus:'眼眶', fields:[
+                ['eyeSize','整体大小',85,115,100], ['eyeWidth','横向长度',85,115,100], ['eyeHeight','纵向宽度',32,130,100],
+                ['eyeShape','圆润度',-100,100,0,''], ['eyeTilt','眼尾角度',-12,12,3,'°'], ['eyeArc','笑眼弧度',0,100,0],
+                ['eyeSpacing','眼距',92,108,100]
             ],
-            shapes:{杏眼:[100,100,100,0,3], 圆眼:[105,91,119,90,0], 上挑:[100,110,90,-55,10], 下垂:[100,102,105,15,-7]},
-            measure:(_,{eye})=>'正面开口 '+eye.width.toFixed(1)+' × '+eye.height.toFixed(1)+' mm　中心距 '+eye.spacing.toFixed(1)+' mm',
-            hint:'圆润度越低，眼角越尖。眼尾角度为正时上扬。'
+            shapes:{杏眼:[100,100,100,0,3,0], 圆眼:[105,91,119,90,0,0], 上挑:[100,110,90,-55,10,0],
+                下垂:[100,102,105,15,-7,0], 眯眯眼:[100,107,35,-45,1,90]},
+            measure:(_,{eye})=>'开口 '+eye.width.toFixed(1)+' × '+eye.height.toFixed(1)+' mm　中央开合 '+eye.gap.toFixed(1)+' mm　眼距 '+eye.spacing.toFixed(1)+' mm',
+            hint:'选「眯眯眼」后，调纵向宽度改变开合，调笑眼弧度改变弯曲程度。'
         },
         {
-            name:'鼻子', fields:[
-                ['noseSize','大小',82,118,100], ['noseHeight','隆起高度',65,130,100], ['noseShape','鼻尖形状',-100,100,0,'']
+            name:'鼻子', focus:'鼻唇', fields:[
+                ['noseSize','大小',82,118,100], ['noseHeight','隆起高度',65,130,100], ['noseShape','鼻尖形状',-100,100,0,''],
+                ['alarWidth','鼻翼宽度',85,115,100], ['nostrilDepth','鼻孔深度',50,150,100]
             ],
-            shapes:{自然:[100,100,0], 小翘鼻:[87,92,84], 直鼻:[103,118,-62]},
-            hint:'大小影响鼻翼和鼻尖。增大鼻尖形状值会使鼻尖更圆、更翘，侧面最容易看出变化。'
+            shapes:{自然:[100,100,0,100,100], 小翘鼻:[87,92,84,95,95], 直鼻:[103,118,-62,98,109]},
+            hint:'鼻尖形状值越大，鼻尖越圆、越翘。向上转动头部可看清鼻翼和鼻孔。鼻孔是表面凹窝，保留内壁。'
         },
         {
-            name:'嘴巴', fields:[
-                ['mouthWidth','嘴宽',80,120,100], ['lipHeight','唇厚',75,125,100], ['smile','嘴角弧度',-100,100,12,'']
+            name:'嘴巴', focus:'鼻唇', fields:[
+                ['mouthWidth','嘴宽',80,120,100], ['lipHeight','整体唇厚',75,125,100], ['smile','嘴角弧度',-100,100,12,''],
+                ['upperLip','上唇厚度',60,140,100], ['lipBow','唇峰起伏',40,160,100],
+                ['lowerLip','下唇厚度',60,140,100], ['lowerCurve','下唇弧度',40,160,100]
             ],
-            shapes:{自然:[100,100,12], 微笑:[110,93,86], 嘟嘴:[84,122,-40]},
-            hint:'弧度为负时嘴角下垂，为正时上扬。唇线保留在头壳表面。'
+            shapes:{自然:[100,100,12,100,100,100,100], 微笑:[110,93,86,95,80,104,100],
+                嘟嘴:[84,114,-40,106,109,111,136], 花瓣唇:[98,100,26,115,150,94,115]},
+            hint:'调「唇峰起伏」突出上唇双峰。增大「下唇弧度」让下唇中间更圆，两侧收拢。'
+        },
+        {
+            name:'耳朵', ears:true, fields:[
+                ['earType','耳型',0,3,0,''], ['earLength','耳长',80,125,100], ['earAngle','外展角度',-12,18,0,'°']
+            ],
+            shapes:{人耳:[0], 精灵耳:[1], 猫耳:[2], 兔耳:[3]},
+            measure:p=>p.earType<2 ? '侧耳 · 与头壳一体' : '头顶 · 与头盖一体',
+            hint:'人耳和精灵耳在头壳两侧。猫耳和兔耳在头盖上。两类互换时请同时导出头壳和头盖。'
         }
     ],
     body: [
@@ -782,7 +834,7 @@ function makeHead(p,draft=false) {
     function join(a,b,flip=false) {
         for (let i=0;i<a.length;i++) {
             const j=(i+1)%a.length;
-            quad(a[i],a[j],b[j],b[i],flip);
+            if (min(a[i],a[j],b[j],b[i])>=0) quad(a[i],a[j],b[j],b[i],flip);
         }
     }
     function finish(name) {
@@ -807,8 +859,8 @@ function makeHead(p,draft=false) {
     const half=steps(0,[[0.056,7,.72],[0.32,30,.67],[0.94,36,.53],[1.4,22],[PI/2,9,2/3],[2.3,36,2/3],[PI,25]]);
     const angles=half.concat(half.slice(1,-1).reverse().map(a=>2*PI-a));
     const n=angles.length;
-    const levels=steps(-22.65,[[-19.5,12,.61],[-12.4,45,.65],[-10,14,.64],[3,47,.55],[10,12,.54],[23.2,21]]);
-    const low=levels.indexOf(-10), high=levels.indexOf(3);
+    const levels=steps(-22.65,[[-19.5,12,.61],[-12.4,45,.65],[-7.8,27,.71],[3,35,.63],[10,12,.54],[23.2,21]]);
+    const low=levels.indexOf(-7.8), high=levels.indexOf(3);
     const left=half.indexOf(0.056), right=half.indexOf(0.94);
     const sy=cos(.6), sz=sin(.6), cy=6.19, cz=6.5;
     const rx=18.55*width, rz=20.235;
@@ -889,31 +941,58 @@ function makeHead(p,draft=false) {
             +1.09*pair(13.3,3.1)*g((z+1.37)/3.48)
             +1.28*pair(9.6,6.3)*g((z+11.45)/6.13)
             +.26*g(u/3.82)*g((z+21.15)/1.92);
-        const x=u*100/p.noseSize, t=(z+9.3)*100/p.noseSize;
-        const tip=p.noseShape/100;
-        const nostril=t+1.36-.36*(x-1.52);
+        // A shallow dome sits over a wider pair of alae. Raise the floor
+        // of each nostril as it recedes to keep the dimple under the tip.
+        const size=p.noseSize/100, tip=p.noseShape/100;
+        const x=u/size, t=(z+9.25)/size;
+        const wing=x/(p.alarWidth/100), nose=t-.42*tip;
+        const side=(a,b)=>g((wing-a)/b)+g((wing+a)/b);
+        const d=wing-1.48, arch=t+1.22-.29*d+.21*d*d-.17*tip;
+        const hole=side(1.48,.67);
         h+=p.noseHeight/100*(
-            2.45*g(x/2.89)*g((t-5.35)/5.25)
-            +1.68*g(x/2.31)*g((t-2.12)/3.27)
-            +3.116*g(x/(2.48+.31*tip))*g((t-.33*tip)/(1.97+.17*tip))
-            +1.16*g((x-2.16)/.92)*g((t+.4)/1.23)
-            +.63*g(x/.74)*g((t+1.5)/.76)
-            -.81*g((x-1.61)/.57)*g(nostril/.44)
-            -.22*g((x-2.96)/.53)*g((t+.63)/1.15)
+            2.26*g(x/2.86)*g((t-5.52)/5.26)
+            +1.69*g(x/2.46)*g((t-2.48)/3.4)
+            +2*g(x/(2.78+.16*tip))*g(nose/(2.08+.12*tip))
+            +1.15*g((x/(2.69+.13*tip))**2)*g((nose+.14)/1.98)
+            +1.49*side(2.34-.11*t,1.03)*g((t+.14)/1.37)
+            +.59*side(1.34,1.31)*g((t-1.55)/1.15)
+            +.45*g(x/1.065)*g((t+1.39)/.81)
+            -.285*g(x/1.42)*g((t+2.34)/.67)
+            -.41*side(3.16-.17*(t+.43)**2,.51)*g((t+.36)/1.29)
+            -.29*side(2.38,.88)*g((t+1.69)/.54)
+            -.71*p.nostrilDepth/100*hole*g(arch/.546)
         );
-        // Philtrum, Cupid's bow, lip seam, lower lip and labiomental fold.
-        h+=.63*g(u/3.6)*g((z+13.68)/2.74)
-            +.066*pair(.84,.71)*g((z+12.79)/.98)
-            -.16*g(u/.59)*g((z+12.39)/.62);
-        const m=u/(3.87*p.mouthWidth/100);
-        const line=-15.59+.285*(g((m-.31)/.22)+g((m+.31)/.22))+(1.93*p.smile/100-.91)*m*m;
-        const lip=(z-line)*100/p.lipHeight;
-        const fade=g((m/.747)**2);
-        h+=fade*(1.57*g((lip-1.05+.11*g(m/.16))/1.3)
-            +1.85*g(((z+17.04-.37*m*m)*100/p.lipHeight)/1.47)
-            -.37*g(lip/.39)-.49*g((z+18.85-.62*m*m)/.69))
-            -.38*g((m-.96)/.236)*g(lip/.88);
-        return h;
+        const lift=size*hole*(.335*g(arch/.51)-.13*g((arch-.62)/.56));
+
+        // Blend the philtrum and the pad beneath both lips into the cheeks.
+        h+=.86*g(u/3.6)*g((z+12.63)/2.65)
+            +.72*g(u/5.42)*g((z+15.92)/2.78)
+            +.16*pair(.915,.63)*g((z+12.41)/.73)
+            +.27*g(u/1.19)*g((z+13.49)/.63)
+            -.22*g(u/.76)*g((z+12.63)/.67);
+        const m=u/(3.94*p.mouthWidth/100);
+        const peaks=g((m-.34)/.27)+g((m+.34)/.27);
+        const line=-15.97+.362*peaks+(1.41*p.smile/100-.75)*m*m;
+        const lip=z-line;
+        // The two deformations vanish with zero slope at the shared
+        // seam. Neither thickness slider moves the opposite lip.
+        const above=smooth(lip/1.16)*fade((-z-10.95)/1.8);
+        const upper=above*(p.lipHeight+p.upperLip-200)/100;
+        const lower=smooth(-lip/1.16)*(p.lipHeight+p.lowerLip-200)/100;
+        const bow=1+above*(p.lipBow/100-1);
+        // Curve the lower vermilion border without shifting the mouth corners.
+        const curve=smooth(-lip/1.4)*(p.lowerCurve/100-1);
+        const edge=curve*(.47-1.95*m*m);
+        const a=lip/(1+.63*upper), b=lip/(1+.56*lower);
+        const top=g((m/.811)**2), bottom=g((m/(.683-.084*curve))**2);
+        h+=top*((1.08+.64*upper)*g((a-1.455+.155*peaks)/1.375)
+                +.31*bow*peaks*g((a-1.77-.23*(bow-1))/.705)
+                -.53*g(lip/.37))
+            +bottom*((.735+.56*lower)*g((b+1.26-.17*m*m+.36*edge)/1.38)
+                +(.926+.47*lower)*g((z+18.24+.58*lower-1.03*m*m+edge)/1.13)
+                -.47*g((z+19.29+.53*lower-.92*m*m+edge)/.55))
+            -.452*g((m-.916)/.211)*g((lip+.21)/.68);
+        return [h,lift];
     }
     const seatY=8.15, seatZ=-17.03;
     function seatEdge(a) {
@@ -1020,7 +1099,9 @@ function makeHead(p,draft=false) {
         }
         if (c>0) {
             const factor=(1-smooth((v-7)/16.2))*fade(c/.83)*fade((v+30.8)/6);
-            p[1]-=factor*(features(abs(s)*row[0],v)+lid+1.89*s*s*g((v-9)/9));
+            const [depth,lift]=features(abs(s)*row[0],v);
+            p[1]-=factor*(depth+lid+1.89*s*s*g((v-9)/9));
+            p[2]+=factor*lift;
         }
         return p;
     }
@@ -1061,8 +1142,15 @@ function makeHead(p,draft=false) {
         const a0=.5*p.eyeSpacing/100, z0=-3.64;
         const w=.211*p.eyeWidth*p.eyeSize/10000, h=1.64*p.eyeHeight*p.eyeSize/10000;
         const tilt=Math.tan(p.eyeTilt*PI/180)*w*15.4;
+        // Bend both edges of the slit together, easing back to zero
+        // before reaching the brow, nose and cheek patch boundaries.
+        function arch(a,z) {
+            const x=(a-a0)/w;
+            const curve=max(0,1-x*x)**1.55;
+            return z+.0105*p.eyeArc*curve*fade((z+7.8)/3.3)*fade((3-z)/4.35);
+        }
         const rays=boundary.map(([a,z])=>{
-            const dx=(a-a0)/w, dy=(z-z0-tilt*dx)/h;
+            const dx=(a-a0)/w, dy=(z-z0-tilt*dx)/max(1.46,h);
             const b=atan2(dy,dx), x=cos(b), y=sin(b);
             const da=w*x, dz=h*(y*(1-(.295-.00235*p.eyeShape)*x*x)+.11*y*y)+tilt*x;
             const u=a0+da, v=z0+dz;
@@ -1075,10 +1163,10 @@ function makeHead(p,draft=false) {
             const t=inside ? u**1.47 : .48*u+.52*smooth(u);
             const ring=rays.map(({a,z,u,v,x,y,span},i)=>{
                 const d=span*t;
-                const b=side*blend(u,a,t), height=blend(v,z,t);
+                const b=side*blend(u,a,t), height=arch(abs(b),blend(v,z,t));
                 if (inside) {
                     const j=eye[i]*3;
-                    const [x0,y0,z0]=skin(side*u,v,true);
+                    const [x0,y0,z0]=skin(side*u,arch(u,v),true);
                     const [x1,y1,z1]=skin(b,height,true);
                     const edge=1-smooth(t);
                     // Keep the eye seat recessed when scaling down the head.
@@ -1100,6 +1188,10 @@ function makeHead(p,draft=false) {
         }
         return last;
     }
+    // Side ears are part of the face. Animal ears replace them on the cap.
+    const crownEars=p.earType>=2;
+    const earAngle=(p.earAngle+[0,51,24,13][p.earType])*PI/180;
+    const earLength=p.earLength/100;
     const earLeft=half.indexOf(1.4), earRight=half.indexOf(2.3);
     const earLow=levels.findIndex(v=>v>=-13.83), earHigh=levels.findIndex(v=>v>=16.28);
     // The pinna grows out of a small recessed attachment. Roll the helix
@@ -1125,9 +1217,19 @@ function makeHead(p,draft=false) {
         // free rim. The upper helix is wider than the rounded lobule.
         function pinna(u,h,d) {
             const lobe=g((h+.84)/.28);
-            const x=18.66+1.49*h-.49*h*h+(2.58+.38*h)*u+.70*d+.20*lobe;
-            const y=8.25+.76*h-1.93*h*h+(3.23-.36*h)*u-.72*d-.025*lobe;
-            const z=-5.67+7.10*h+.42*u;
+            let x=18.66+1.49*h-.49*h*h+(2.58+.38*h)*u+.70*d+.20*lobe;
+            let y=8.25+.76*h-1.93*h*h+(3.23-.36*h)*u-.72*d-.025*lobe;
+            let z=-5.67+7.10*h+.42*u;
+            if (p.earType===1) {
+                // Carry the raised helix and its inner fold out to the point.
+                // Its back slopes forward, clear of the cap's parting plane.
+                const along=max(0,.72*u+.694*h), across=.694*u-.72*h;
+                const length=11.7*earLength*along**2*(1.87-.87*along)*g(across/.79);
+                const rise=length*cos(earAngle);
+                x+=length*sin(earAngle);
+                y-=rise*.72;
+                z+=rise;
+            }
             const lower=smooth((-z-4)/16)*.35;
             return [side*x*width*(1+(p.jaw/100-1)*lower),y,z];
         }
@@ -1170,7 +1272,8 @@ function makeHead(p,draft=false) {
             const bowl=.61*g((u+.21)/.30)*g((h+.073)/.245);
             const d=blend(-.18+helix+antihelix+fork+tragus+lobe-bowl,.95+smooth((-u-.24)/.55)*(.62*g((h+.052)/.19)-.39),
                 smooth((r-.50)/.32));
-            return pinna(u,h,d);
+            const hollow=p.earType===1 ? .57*g((u-h)/.29)*g((u+h-.81)/.205) : 0;
+            return pinna(u,h,d-hollow);
         }
         for (let i=folds;i>0;i--) {
             const r=.82*i/folds;
@@ -1189,20 +1292,16 @@ function makeHead(p,draft=false) {
             const row=section(v,inside);
             return angles.map((a,i)=>{
                 const column=min(i,n-i);
-                if (!inside && j>earLow && j<earHigh && column>earLeft && column<earRight) return -1;
+                if (!inside && !crownEars && j>earLow && j<earHigh && column>earLeft && column<earRight) return -1;
                 if (j>low && j<high && column>left && column<right) return -1;
                 return point(...skin(a,v,inside,row));
             });
         });
         for (let j=1;j<grid.length;j++) {
             const a=grid[j-1], b=grid[j];
-            if (!a) continue;
-            for (let i=0;i<n;i++) {
-                const k=(i+1)%n;
-                if (min(a[i],a[k],b[i],b[k])>=0) quad(a[i],a[k],b[k],b[i],inside);
-            }
+            if (a) join(a,b,inside);
         }
-        if (!inside) for (const s of [1,-1]) ear(grid,s);
+        if (!inside && !crownEars) for (const s of [1,-1]) ear(grid,s);
         return {bottom:grid.find(Boolean),top:grid[grid.length-1],
             eyes:[1,-1].map((s,i)=>orbit(grid,s,inside,inside && eyes[i]))};
     }
@@ -1334,33 +1433,113 @@ function makeHead(p,draft=false) {
     // Measure the projected outer aperture after applying all facial controls.
     const xs=outer.eyes[0].map(i=>face.positions[i*3]);
     const zs=outer.eyes[0].map(i=>face.positions[i*3+2]);
-    face.eye={width:max(...xs)-min(...xs),height:max(...zs)-min(...zs),spacing:max(...xs)+min(...xs)};
+    const spacing=max(...xs)+min(...xs), cuts=[];
+    for (let i=0;i<xs.length;i++) {
+        const j=(i+1)%xs.length, mid=spacing/2;
+        if ((xs[i]<mid)!==(xs[j]<mid)) cuts.push(blend(zs[i],zs[j],(mid-xs[i])/(xs[j]-xs[i])));
+    }
+    face.eye={width:max(...xs)-min(...xs),height:max(...zs)-min(...zs),spacing,gap:max(...cuts)-min(...cuts)};
+    // On the outer dome replace two rectangles with rings growing directly
+    // out of the cap. The inside, locating pins and magnet seats stay fixed.
     function dome(inside) {
-        let first, last;
+        const ears=!inside && crownEars;
         const height=inside ? 17.54 : 20.2;
-        const steps=draft ? 19 : 38;
-        for (let i=0;i<steps;i++) {
-            const b=PI*i/(2*steps), d=height*sin(b), t=smooth((d-1.7)/7);
-            const ring=angles.map(a=>{
+        const count=draft ? 19 : 38, step=PI/(2*count);
+        const rabbit=p.earType===3;
+        const start=half.findIndex(a=>a>=.14), end=half.findIndex(a=>a>=(rabbit ? .96 : 1.36));
+        const bottom=draft ? 1 : 2, top=draft ? 12 : 24;
+        const grid=[];
+        for (let j=0;j<count;j++) {
+            const b=step*j, d=height*sin(b), t=smooth((d-1.7)/7);
+            const ring=angles.map((a,i)=>{
+                const column=min(i,n-i);
+                if (ears && j>bottom && j<top && column>start && column<end) return -1;
                 const [ox,ov]=openingAt(a);
                 const x=inside ? blend(ox,(rx-2.68)*sin(a),t) : rx*sin(a);
                 const v=inside ? blend(ov,(rz-2.68)*cos(a),t) : rz*cos(a);
                 return point(...seam(x*cos(b),v*cos(b),d));
             });
-            if (i) join(last,ring,inside);
-            else first=ring;
-            last=ring;
+            if (j) join(grid[j-1],ring,inside);
+            grid.push(ring);
         }
         const pole=point(...seam(0,0,height));
+        const last=grid[count-1];
         for (let i=0;i<n;i++) {
             const a=last[i], b=last[(i+1)%n];
             if (inside) triangles.push(b,a,pole);
             else triangles.push(a,b,pole);
         }
-        return first;
+        if (ears) for (const side of [1,-1]) crownEar(side);
+        return grid[0];
+
+        function crownEar(side) {
+            const a0=rabbit ? .545 : .76, da=rabbit ? .273 : .438;
+            const b0=rabbit ? .54 : .51, db=rabbit ? .167 : .213;
+            const length=(rabbit ? 34 : 15.7)*earLength;
+            const edge=[];
+            const add=(i,j)=>{
+                const a=half[i], b=step*j;
+                const angle=atan2((b-b0)/db,(a-a0)/da);
+                edge.push({a,b,u:cos(angle),v:sin(angle),id:grid[j][side>0 ? i : n-i]});
+            };
+            for (let i=start;i<end;i++) add(i,bottom);
+            for (let j=bottom;j<top;j++) add(end,j);
+            for (let i=end;i>start;i--) add(i,top);
+            for (let j=top;j>bottom;j--) add(start,j);
+            let row=edge.map(e=>e.id);
+            function layer(fn) {
+                const ring=edge.map(fn);
+                join(row,ring,side<0);
+                row=ring;
+            }
+            function scalp(a,b) {
+                return seam(rx*sin(a)*cos(b),rz*cos(a)*cos(b),height*sin(b));
+            }
+            const steps=draft ? 3 : 6;
+            for (let j=1;j<=steps;j++) {
+                const t=j/steps;
+                layer(({a,b,u,v})=>{
+                    const [x,y,z]=scalp(blend(a,a0+1.21*da*u,t),blend(b,b0+1.21*db*v,t));
+                    return point(side*x,y,z);
+                });
+            }
+            function loft(u,v,t,roll) {
+                const r=roll+(rabbit ? sqrt(1-t**5)*(1+.25*sin(PI*t)+.31*t*t) :
+                    sqrt((1-t)*(1-.38*t))*(1-.075*sin(PI*t)));
+                const hollow=fade((t-.028)/.223)*fade((.973-t)/.184);
+                const front=max(0,-v);
+                const bowl=v+hollow*(1.36*front**5-.14*front**2);
+                const [x,y,z]=scalp(a0+da*u*r,b0+db*bowl*r);
+                const turn=u*r*sin(PI*t)*(rabbit ? 1.25 : 2.05);
+                const spread=length*sin(earAngle)*t+(rabbit ? .67*sin(PI*t) : 0);
+                return point(side*(x+spread),y+(rabbit ? 4.2*t*t : .91*t)-turn,z+length*cos(earAngle)*t);
+            }
+            // Start tangent to the scalp and turn into the ear wall, then
+            // concentrate the last rows around the rounded tip.
+            const fillet=draft ? 5 : 10, rows=draft ? 22 : 53;
+            for (let j=1;j<=fillet;j++) {
+                const a=PI*j/(2*fillet);
+                layer(({u,v})=>loft(u,v,.08*(1-cos(a)),.21*(1-sin(a))));
+            }
+            for (let j=1;j<rows;j++) {
+                const t=.08+.92*sin(PI*j/(2*rows));
+                layer(({u,v})=>loft(u,v,t,0));
+            }
+            const tip=loft(0,0,1,0);
+            for (let i=0;i<row.length;i++) {
+                const a=row[i], b=row[(i+1)%row.length];
+                if (side<0) triangles.push(b,a,tip);
+                else triangles.push(a,b,tip);
+            }
+        }
     }
-    rim(dome(false),dome(true),true);
-    return [face,finish('头盖')];
+    // The front of a cupped ear can face the cap centre. Mark the
+    // complete outer surface so the viewer shades it as exposed skin.
+    const capEdge=dome(false), capSkinCount=vertices.length/3;
+    rim(capEdge,dome(true),true);
+    const cap=finish('头盖');
+    cap.exposedCount=capSkinCount;
+    return [face,cap];
 }
 </script>
 <script id="bjd-body">
@@ -2760,15 +2939,15 @@ function createViewer(canvas) {
     let draw = gl ? webGLRenderer() : softwareRenderer();
     const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
 
-    function mesh({name, positions: p, indices, isHead, skinCount=0}) {
+    function mesh({name, positions: p, indices, isHead, skinCount=0, exposedCount=skinCount}) {
         const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < p.length; ++i) {
             const k = i % 3;
             lo[k] = Math.min(lo[k], p[i]);
             hi[k] = Math.max(hi[k], p[i]);
         }
-        // Toes and fingers can face the centre without being interior walls.
-        const exposed=['左手','右手','左脚','右脚'].includes(name) ? p.length/3 : skinCount;
+        // Cupped ears, toes and fingers can face the centre without being interior walls.
+        const exposed=['左手','右手','左脚','右脚'].includes(name) ? p.length/3 : exposedCount;
         return {p, indices, lo, hi, isHead, exposed, skinCount, center: lo.map((v, k) => (v + hi[k]) / 2)};
     }
 
@@ -3367,6 +3546,7 @@ function dimensions(meshes) {
 // so its slot, the two saddles and the wire share a common frame.
 function closeUp() {
     if (!detail) return null;
+    if (mode==='head') return [display[0]];
     if (detail==='双腿') return display.filter(m=>/下身|大腿|膝关节|小腿|脚/.test(m.name));
     if (detail==='臀胯') return display.filter(m=>/上身|下身|大腿/.test(m.name));
     if (detail==='双脚') return display.filter(m=>m.name==='左脚' || m.name==='右脚');
@@ -3412,6 +3592,10 @@ function renderParts(reset) {
         const hip=display.find(m=>m.name==='左大腿').joints[0].center;
         const unit=3*settings.body.scale*settings.body.height/100;
         focus={origin:[0,0,hip[2]+20*unit],span:[132*unit,138*unit]};
+    } else if (closeup && mode==='head') {
+        const s=neckRadius(settings.head.scale)/9;
+        focus=detail==='眼眶' ? {origin:[0,-10*s,-3.55*s],span:[30*s,15*s]} :
+            {origin:[0,-14.6*s,-13.3*s],span:[19*s,18*s]};
     }
     viewer.setModel(closeup || model,reset,focus);
     if (reset) {
@@ -3463,7 +3647,7 @@ function updateDimensions(closeup) {
     else if (detail==='臀胯') measure=[display[1]];
     else if (closeup) measure=[closeup[0]];
     else if (index>=0) measure=[singlePart(index)];
-    const label=detail==='双脚' ? '单脚宽 × 长 × 高' : detail==='臀胯' ? '下身件宽 × 深 × 高' : '宽 × 深 × 高';
+    const label=mode==='head' && detail ? '头壳宽 × 深 × 高' : detail==='双脚' ? '单脚宽 × 长 × 高' : detail==='臀胯' ? '下身件宽 × 深 × 高' : '宽 × 深 × 高';
     el('measure').textContent=(mode==='fit' && index<0 ? '试装　' : '')+label+'　'+dimensions(measure)+' mm';
     const {head,body,fit}=settings;
     const socket=neckRadius(mode==='fit' ? fit.scale : head.scale)+head.clearance;
@@ -3602,6 +3786,16 @@ function neckControls(group,fields,p) {
     fields.append(phases);
 }
 
+function earIcon(type) {
+    const [outline,fold]=[
+        ['M10 19C7 8 14 3 21 3C30 3 34 11 30 20C27 26 24 27 23 32C22 37 12 37 12 30C12 26 15 25 13 22', 'M14 15C14 5 28 5 27 15C26 21 19 22 18 29M16 16C21 14 23 21 18 22'],
+        ['M5 23C5 16 9 12 15 11C23 9 28 6 35 3C35 10 31 20 24 23C19 26 20 33 15 35C11 37 7 35 7 30', 'M10 20C12 14 21 15 29 10C23 20 15 19 14 29M11 22Q16 21 15 25'],
+        ['M3 25Q9 15 28 4Q32 2 33 7Q36 21 32 33Q18 25 3 25Z', 'M11 22Q17 15 28 9Q30 17 29 27Q24 20 17 20'],
+        ['M8 32C10 20 18 2 26 2C36 2 33 21 19 36Q15 32 8 32Z', 'M13 29C16 16 24 6 26 7C30 9 25 21 19 29']
+    ][type];
+    return '<svg aria-hidden="true" viewBox="0 0 40 39"><path d="'+outline+'"/><path d="'+fold+'"/></svg>';
+}
+
 function edit(group) {
     const p=settings[mode], presets=el('presets'), fields=el('fields');
     function showShape() {
@@ -3612,14 +3806,18 @@ function edit(group) {
     }
     presets.replaceChildren();
     presets.hidden=!group.shapes;
+    presets.classList.toggle('ears',!!group.ears);
+    el('shapePanel').classList.toggle('faceEdit',mode==='head' && !!group.focus);
     if (group.shapes) {
         for (const [name,values] of Object.entries(group.shapes)) {
             const button=document.createElement('button');
             button.textContent=name;
+            if (group.ears) button.insertAdjacentHTML('afterbegin',earIcon(values[0]));
             button.onclick=()=>{
                 values.forEach((value,i)=>p[group.fields[i][0]]=value);
+                if (group.ears) isolated=false;
                 edit(group);
-                rebuild();
+                rebuild(false,false,!!group.ears);
             };
             presets.append(button);
         }
@@ -3634,13 +3832,14 @@ function edit(group) {
     if (group.detail || group.focus || group.connectors) {
         const row=document.createElement('div');
         row.className='row handLabel';
-        row.textContent=group.focus ? '腰胯轮廓' : group.detail==='双腿' ? '分段比例' : group.detail ? '双脚尺寸' : '挂钩尺寸';
-        row.append(focusButton(group.focus || group.detail || '脖卡'));
+        const label=group.focus || group.detail || '脖卡';
+        row.textContent=mode==='head' ? '查看细节' : {臀胯:'腰胯轮廓', 双腿:'分段比例', 双脚:'双脚尺寸', 脖卡:'挂钩尺寸'}[label];
+        row.append(focusButton(label));
         fields.append(row);
         focusLabels();
     }
     for (const [key,label,low,high,initial,unit='%',step=1] of group.fields) {
-        if (key==='neckType') continue;
+        if (key==='neckType' || key==='earType' || (group.ears && !p.earType)) continue;
         const hardware=key==='hookWidth' || key==='hookWire';
         const mm=value=>hardware ? hookSize(value,p.scale) : value;
         const min=mm(low), max=mm(high);
@@ -3706,7 +3905,11 @@ function loadMode(next) {
             if (selectedGroup[mode]===i) return;
             const previous=detail;
             openGroup(i);
-            if (previous || detail) {
+            if (previous && previous===group.focus) {
+                detail=previous;
+                focusLabels();
+                updateReading();
+            } else if (previous || detail) {
                 isolated=false;
                 renderParts(true);
             } else updateReading();

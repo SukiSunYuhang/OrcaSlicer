@@ -80,7 +80,7 @@ for (const [mode, make, count, heights, denominator] of [
 
     test(mode + ' controls deform the exported mesh individually', () => {
         for (const group of groups[mode]) {
-            const settings = group.connectors ? {...base,neckType:1} : base;
+            const settings = group.connectors ? {...base,neckType:1} : group.ears ? {...base,earType:1} : base;
             const original = make(settings);
             for (const [key,,min,max] of group.fields) {
                 const tweaked = make({...settings, [key]:settings[key]===max ? min : max});
@@ -262,6 +262,107 @@ test('the raised helix surrounds a recessed bowl above the lower earlobe', () =>
         assert.ok(rim>21.7 && rim<22.1);
         assert.ok(rim-bowl>3.6);
         assert.ok(lobe>18.1 && lobe<19);
+    }
+});
+
+test('upper and lower lip thickness and contours act on opposite sides of the mouth line', () => {
+    const change = edits => makeHead({...defaults('head'), ...edits})[0];
+    const base = change({});
+    const upper = m => crossings(m,1,-13.82,1.18)[0];
+    const lower = m => crossings(m,1,-17.66,.27)[0];
+    const fullTop = change({upperLip:140});
+    const fullBottom = change({lowerLip:140});
+    assert.ok(upper(fullTop)<upper(base)-.25 && lower(fullBottom)<lower(base)-.25);
+    assert.equal(lower(fullTop),lower(base));
+    assert.equal(upper(fullBottom),upper(base));
+
+    const peaks = change({lipBow:160});
+    const round = change({lowerCurve:160});
+    assert.ok(upper(peaks)<upper(base)-.1);
+    assert.equal(lower(peaks),lower(base));
+    assert.equal(upper(round),upper(base));
+    // A round lower lip extends at the centre and recedes at both sides.
+    const delta = (x,z) => crossings(round,1,z,x)[0]-crossings(base,1,z,x)[0];
+    assert.ok(delta(.21,-18.9)<-.25 && delta(2.33,-18.4)>.06 && delta(-2.33,-18.4)>.06);
+});
+
+test('the two recessed nostrils retain their lining as depth and alar width change', () => {
+    const face = edits => makeHead({...defaults('head'), ...edits})[0];
+    const shallow = face({nostrilDepth:50}), deep = face({nostrilDepth:150});
+    const narrow = face({alarWidth:85}), wide = face({alarWidth:115});
+    for (const sign of [-1,1]) {
+        const a=crossings(shallow,1,-10.22,sign*1.51), b=crossings(deep,1,-10.22,sign*1.51);
+        assert.ok(b[0]-a[0]>.55 && b[1]-b[0]>5);
+        assert.equal(a[1],b[1]);
+        const wing = m => crossings(m,1,-9.51,sign*2.62)[0];
+        assert.ok(wing(narrow)-wing(wide)>.7);
+        assert.ok(crossings(deep,1,-9.1,sign*.53)[0]<b[0]-2);
+    }
+});
+
+test('the squint preset bends both through-openings while keeping a measurable centre gap', () => {
+    const group=groups.head.find(g=>g.shapes?.眯眯眼);
+    const preset=Object.fromEntries(group.shapes.眯眯眼.map((v,i)=>[group.fields[i][0],v]));
+    for (const scale of [1/3,1/4,1/6]) {
+        const p={...defaults('head'),...preset,scale}, unit=neckRadius(scale)/9;
+        for (const draft of [false,true]) {
+            const [face]=makeHead(p,draft);
+            assert.equal(inspect(face),-4);
+            assert.ok(Math.abs(face.eye.gap/unit-1.13)<.04);
+            assert.ok(face.eye.gap<face.eye.height && face.eye.width>6*unit);
+            for (const side of [-1,1]) {
+                const open=(x,z)=>crossings(face,1,z*unit,side*x*unit).every(y=>y>0);
+                assert.ok(open(8.12,-2.68) && !open(8.12,-3.52));
+                assert.ok(open(5.51,-3.4) && !open(5.51,-2.79));
+                assert.ok(open(10.91,-3.4) && !open(10.91,-2.74));
+            }
+        }
+    }
+});
+
+test('side ears attach to the shell, while cat and rabbit ears share a smooth bare shell', () => {
+    const p=defaults('head');
+    const [human,elf,cat,rabbit]=[0,1,2,3].map(earType=>makeHead({...p,earType}));
+    for (const pair of [elf,cat,rabbit]) {
+        assert.deepEqual(pair.map(inspect),[-4,2]);
+        assert.deepEqual(pair[0].pocket,human[0].pocket);
+        assert.deepEqual(pair[0].eye,human[0].eye);
+    }
+    assert.deepEqual(elf[1].positions,human[1].positions);
+    assert.deepEqual(cat[0].positions,rabbit[0].positions);
+    assert.deepEqual(cat[0].indices,rabbit[0].indices);
+    assert.ok(extent([elf[0]],0)>60 && extent([cat[0]],0)<38);
+    assert.ok(extent(cat,2)>59 && extent(rabbit,2)>80);
+    // With the face lying flat, even the extended ear tips clear the rim.
+    const flat = m => printPositions(m).filter((_,i)=>i%3===2);
+    const floor = m => flat(m).reduce((a,b)=>Math.min(a,b),Infinity);
+    assert.equal(floor(elf[0]),floor(human[0]));
+    for (const side of [-1,1]) {
+        for (const [cap,z,left,mid,right] of [[cat[1],29.88,10.7,14,17.3],[rabbit[1],40.47,8.5,12.9,17.3]]) {
+            const front=x=>{
+                const y=crossings(cap,1,z,side*x);
+                assert.equal(y.length,2);
+                assert.ok(y[1]-y[0]>1.2);
+                return y[0];
+            };
+            assert.ok(front(mid)>Math.max(front(left),front(right))+.7);
+        }
+    }
+});
+
+test('printable ear lengths and splay angles work on each attachment and fit the bridge', () => {
+    const body=makeBody({...defaults('body'),neckType:1});
+    const bytes=parts=>parts.reduce((sum,m)=>sum+m.positions.byteLength+m.indices.byteLength,0);
+    for (const earType of [1,2,3]) {
+        const p={...defaults('head'),earType,neckType:1,scale:1/3};
+        const short=makeHead({...p,earAngle:-12,earLength:80});
+        const long=makeHead({...p,earAngle:-12,earLength:125});
+        const spread=makeHead({...p,earAngle:18,earLength:125});
+        const axis=earType===1 ? 0 : 2;
+        assert.ok(extent(long,axis)>extent(short,axis)+3);
+        assert.ok(extent(spread,0)>extent(long,0)+3);
+        assert.ok(bytes(body)+bytes(spread)<=12*1024*1024);
+        assert.deepEqual(spread.map(inspect),[-4,2]);
     }
 });
 

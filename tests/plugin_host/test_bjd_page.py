@@ -138,6 +138,12 @@ class BjdPageTest(unittest.TestCase):
                         footprint = self.check_layout(body + [left, right] + feet + plate + head)
                         self.assertLessEqual(max(footprint), 250)
 
+            # Standard hand pair with each ear style, in print orientation.
+            for ears, shell, cap in [("elf", 90.88, 54.41), ("cat", 54.59, 54.41), ("rabbit", 54.59, 54.74)]:
+                with self.subTest(plate=plate, ears=ears):
+                    parts = body + [hands[0]] * 2 + feet + plate + [(shell, 60.92), (cap, 46.4)]
+                    self.assertLessEqual(max(self.check_layout(parts)), 250)
+
     def check_layout(self, sizes):
         meshes = [SimpleNamespace(width=w, depth=d) for w, d in sizes]
         tolerance = 1e-8
